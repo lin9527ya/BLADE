@@ -2849,11 +2849,13 @@ export interface PromptVersion {
   ts: string;
   note: string;
   template_text: string;
+  append_text?: string;
 }
 
 export interface AgentDetail {
   agent: Agent;
   prompt: string;
+  prompt_append?: string;
   variables: PromptVar[];
   versions: PromptVersion[];
   visibility: { mcp: number[]; skill: string[]; skill_always?: string[] };

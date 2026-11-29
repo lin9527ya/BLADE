@@ -142,3 +142,37 @@ func TestPromptAppendAppliesOnBuiltinAndOverride(t *testing.T) {
 		t.Fatalf("没有追加段时不该多出内容，实际 %q", got)
 	}
 }
+
+func TestPlannerExtrasRenderVarsAndCacheBoundary(t *testing.T) {
+	t.Cleanup(func() { PromptOverride = nil; PromptAppend = nil })
+
+	// Static vars in append_text render into staticPart before DynamicBoundary.
+	PromptAppend = func(k string) (string, bool) {
+		if k == "planner" {
+			return "角色设定：数据目录 {{.DataDir}}", true
+		}
+		return "", false
+	}
+	staticPart, dynamicPart := plannerSystemParts("拿下后台", "/srv/blade-data", "/tmp/run1")
+	if !strings.Contains(staticPart, "角色设定：数据目录 /srv/blade-data") {
+		t.Fatalf("planner staticPart should render DataDir inside PromptAppend, got tail: %q", staticPart[max(0, len(staticPart)-200):])
+	}
+	if strings.Contains(dynamicPart, "角色设定") {
+		t.Fatalf("static PromptAppend should remain in staticPart for KV cache")
+	}
+
+	// Per-task vars in append_text move into dynamicPart to preserve cross-task prefix cache.
+	PromptAppend = func(k string) (string, bool) {
+		if k == "planner" {
+			return "本轮专攻：{{.Goal}}", true
+		}
+		return "", false
+	}
+	staticPart, dynamicPart = plannerSystemParts("拿下后台", "/srv/blade-data", "/tmp/run1")
+	if strings.Contains(staticPart, "本轮专攻") {
+		t.Fatalf("per-task PromptAppend should move out of staticPart")
+	}
+	if !strings.Contains(dynamicPart, "本轮专攻：拿下后台") {
+		t.Fatalf("dynamicPart should render Goal inside per-task PromptAppend, got: %q", dynamicPart)
+	}
+}

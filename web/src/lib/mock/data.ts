@@ -3174,6 +3174,7 @@ export function agentDetail(key: string): AgentDetail {
   return {
     agent: a,
     prompt: `你是 BLADE 的「${a.name}」。\n目标：{{.Goal}}\n资产概览：{{.AssetSummary}}\n路线提示：{{.RouteHint}}\n请基于以上信息推进探索，并通过工具把结果写回图。`,
+    prompt_append: "",
     variables: promptVars,
     versions: promptVersions,
     visibility: { mcp: [1, 2], skill: ["api-recon", "playwright-cli"] },

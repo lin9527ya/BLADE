@@ -551,6 +551,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, _ := pg.CurrentPrompt(a.ID)
+	curAppend, _ := pg.CurrentPromptAppend(a.ID)
 	vars, _ := pg.PromptVars(a.ID)
 	vars = withGlobalVars(vars)
 	vers, _ := pg.ListPromptVersions(a.ID)
@@ -578,7 +579,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, 200, map[string]any{
-		"agent": agentDTO(a), "prompt": cur, "variables": vars, "versions": vers,
+		"agent": agentDTO(a), "prompt": cur, "prompt_append": curAppend, "variables": vars, "versions": vers,
 		"visibility":   map[string]any{"mcp": mcp, "skill": sk, "skill_always": always},
 		"llm_profiles": llmProfiles, // 可绑定的 LLM 配置候选
 
@@ -613,7 +614,12 @@ func (s *Server) pgSavePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	vars, _ := pg.PromptVars(a.ID)
-	if bad := validateTemplate(body.Template, withGlobalVars(vars)); bad != "" {
+	allowedVars := withGlobalVars(vars)
+	if bad := validateTemplate(body.Template, allowedVars); bad != "" {
+		writeErr(w, 400, bad)
+		return
+	}
+	if bad := validateTemplate(body.Append, allowedVars); bad != "" {
 		writeErr(w, 400, bad)
 		return
 	}
@@ -627,6 +633,7 @@ func (s *Server) pgSavePrompt(w http.ResponseWriter, r *http.Request) {
 
 // pgResetPrompt restores an agent's prompt body to the in-code built-in default
 // (段 [A]). Only built-in agents have a code default; custom agents have none.
+// When keep_append=true, any existing append_text is preserved on the new version.
 func (s *Server) pgResetPrompt(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
@@ -635,6 +642,28 @@ func (s *Server) pgResetPrompt(w http.ResponseWriter, r *http.Request) {
 	tmpl, has := agent.BuiltinPromptSeeds()[a.Key]
 	if !has {
 		writeErr(w, 400, "该 agent 无内置默认提示词，无法恢复")
+		return
+	}
+	var body struct {
+		KeepAppend bool `json:"keep_append"`
+	}
+	_ = decode(r, &body)
+	if body.KeepAppend {
+		curAppend, err := pg.CurrentPromptAppend(a.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		note := "恢复内置默认正文"
+		if strings.TrimSpace(curAppend) != "" {
+			note = "恢复内置默认正文（保留追加段）"
+		}
+		ver, err := pg.SavePromptWithAppend(a.ID, tmpl, curAppend, note, "ui")
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"version": ver})
 		return
 	}
 	ver, err := pg.ResetPromptToDefault(a.ID, tmpl)
@@ -778,15 +807,40 @@ func (s *Server) pgPreviewPrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Template string            `json:"template"`
+		Template *string           `json:"template"`
+		Append   *string           `json:"append"`
 		Sample   map[string]string `json:"sample"`
 	}
 	_ = decode(r, &body)
 	vars, _ := pg.PromptVars(a.ID)
-	if body.Template == "" {
-		body.Template, _ = pg.CurrentPrompt(a.ID)
+	tmpl := ""
+	if body.Template == nil {
+		tmpl, _ = pg.CurrentPrompt(a.ID)
+	} else {
+		tmpl = *body.Template
 	}
-	rendered, err := renderPrompt(body.Template, withGlobalVars(vars), body.Sample)
+	if strings.TrimSpace(tmpl) == "" {
+		if def, ok := agent.BuiltinPromptSeeds()[a.Key]; ok {
+			tmpl = def
+		} else if !a.Builtin {
+			tmpl = agent.DefaultAssistantPrompt
+		}
+	}
+	appendText := ""
+	if body.Append == nil {
+		appendText, _ = pg.CurrentPromptAppend(a.ID)
+	} else {
+		appendText = *body.Append
+	}
+	combined := tmpl
+	if strings.TrimSpace(appendText) != "" {
+		if strings.TrimSpace(combined) != "" {
+			combined += "\n\n" + appendText
+		} else {
+			combined = appendText
+		}
+	}
+	rendered, err := renderPrompt(combined, withGlobalVars(vars), body.Sample)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"rendered": "", "error": err.Error()})
 		return

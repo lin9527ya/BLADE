@@ -2709,8 +2709,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "agents" && seg[2] === "triggers" && m === "GET") return { triggers: [] };
   if (seg[0] === "agents" && seg[2] === "prompts") return { versions: D.agentDetail(seg[1]).versions };
   if (seg[0] === "agents" && seg[2] === "variables") return { variables: D.agentDetail(seg[1]).variables };
-  if (seg[0] === "agents" && seg[2] === "prompt" && seg[3] === "preview")
-    return { rendered: String(b.template ?? "").replace(/\{\{\.(\w+)\}\}/g, "«$1»") };
+  if (seg[0] === "agents" && seg[2] === "prompt" && seg[3] === "preview") {
+    const base = String(b.template ?? "").trim() || D.agentDetail(seg[1]).prompt;
+    const append = String(b.append ?? "").trim();
+    const combined = append ? `${base}\n\n${append}` : base;
+    return { rendered: combined.replace(/\{\{\.(\w+)\}\}/g, "«$1»") };
+  }
   if (seg[0] === "agents" && seg[2] === "visibility" && m === "GET") return D.agentDetail(seg[1]).visibility;
 
   // ── conversations ──

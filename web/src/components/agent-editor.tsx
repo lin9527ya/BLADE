@@ -38,6 +38,15 @@ const MAX_ALWAYS_SKILLS = 5;
 
 const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get", "traffic_blob"]);
 
+function formatPromptVersionText(ver?: PromptVersion | null): string {
+  if (!ver) return "";
+  const tmpl = ver.template_text ?? "";
+  const append = ver.append_text?.trim() ?? "";
+  if (!append) return tmpl;
+  const header = "--- [角色设定 / 追加提示词 append_text] ---";
+  return tmpl ? `${tmpl}\n\n${header}\n${ver.append_text}` : `（跟随内置默认正文）\n\n${header}\n${ver.append_text}`;
+}
+
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
 // drawer (and reused full-page for deep links). Tabs: 配置与提示词 / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
@@ -53,6 +62,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [diffVer, setDiffVer] = React.useState<PromptVersion | null>(null);
 
   const [prompt, setPrompt] = React.useState("");
+  const [promptAppend, setPromptAppend] = React.useState("");
+  const [activePromptField, setActivePromptField] = React.useState<"template" | "append">("template");
   const [mcpVisible, setMcpVisible] = React.useState<number[]>([]);
   const [skillVisible, setSkillVisible] = React.useState<string[]>([]);
   // 可见 skill 中的「常驻」子集：正文整段注入 system 稳定段，≤5 条。
@@ -105,6 +116,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       .then((d) => {
         setDetail(d);
         setPrompt(d.prompt ?? "");
+        setPromptAppend(d.prompt_append ?? "");
         setVariables(d.variables ?? []);
         setVersions(d.versions ?? []);
         setMcpVisible(d.visibility?.mcp ?? []);
@@ -135,7 +147,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
   async function doPreview() {
     try {
-      const r = await api.previewAgentPrompt(agentKey, prompt);
+      const r = await api.previewAgentPrompt(agentKey, prompt, undefined, promptAppend);
       setPreview(r.error ? `渲染错误：${r.error}` : r.rendered);
     } catch (e) {
       setPreview(`预览失败：${(e as Error).message}`);
@@ -143,7 +155,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   }
   async function savePrompt() {
     try {
-      const r = await api.saveAgentPrompt(agentKey, prompt);
+      const r = await api.saveAgentPrompt(agentKey, prompt, "", promptAppend);
       toast.success(`已保存为版本 v${r.version}`);
       reload();
       onSaved?.();
@@ -153,8 +165,11 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   }
   async function resetPrompt() {
     try {
-      const r = await api.resetAgentPrompt(agentKey);
-      toast.success(`已恢复为内置默认（v${r.version}）`);
+      const keepAppend = promptAppend.trim().length > 0;
+      const r = await api.resetAgentPrompt(agentKey, keepAppend);
+      toast.success(
+        keepAppend ? `已恢复内置默认正文，并保留角色追加段（v${r.version}）` : `已恢复为内置默认（v${r.version}）`,
+      );
       reload();
     } catch (e) {
       toast.error(`恢复失败：${(e as Error).message}`);
@@ -454,14 +469,19 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           )}
 
           <div className="grid gap-2">
-            <Label className="text-muted-foreground text-xs">变量（点击插入占位符，渲染时由运行时数据替换）</Label>
+            <Label className="text-muted-foreground text-xs">
+              变量（点击插入当前焦点输入框，渲染时由运行时数据替换）
+            </Label>
             <div className="flex flex-wrap gap-2">
               {variables.map((v) => (
                 <Tooltip key={v.name}>
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      onClick={() => setPrompt((p) => `${p}{{.${v.name}}}`)}
+                      onClick={() => {
+                        const setter = activePromptField === "append" ? setPromptAppend : setPrompt;
+                        setter((p) => `${p}{{.${v.name}}}`);
+                      }}
                       className="inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs hover:bg-muted"
                     >
                       {`{{.${v.name}}}`}
@@ -480,13 +500,72 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             </div>
           </div>
 
-          <Textarea
-            className="font-mono text-xs"
-            rows={16}
-            value={prompt}
-            placeholder="留空则使用内置默认提示词"
-            onChange={(e) => setPrompt(e.target.value)}
-          />
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="agent-prompt-template" className="text-xs">
+                主提示词正文（留空则自动跟随最新内置默认）
+              </Label>
+              {detail?.agent?.builtin && prompt.trim() !== "" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] text-muted-foreground"
+                  onClick={() => setPrompt("")}
+                >
+                  清空改用内置正文
+                </Button>
+              )}
+            </div>
+            <Textarea
+              id="agent-prompt-template"
+              className="font-mono text-xs"
+              rows={13}
+              value={prompt}
+              placeholder="留空则使用内置默认提示词（推荐：只需给 Agent 加角色设定/偏置规则时保持留空或内置默认，把定制内容填在下方追加段）"
+              onFocus={() => setActivePromptField("template")}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </div>
+
+          <div className="grid gap-1.5 rounded-md border bg-muted/20 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Label htmlFor="agent-prompt-append" className="text-xs font-medium">
+                  角色设定 / 追加提示词（append_text · 可选）
+                </Label>
+                {promptAppend.trim() && (
+                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                    已启用
+                  </Badge>
+                )}
+              </div>
+              {promptAppend.trim() !== "" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] text-muted-foreground"
+                  onClick={() => setPromptAppend("")}
+                >
+                  清空追加段
+                </Button>
+              )}
+            </div>
+            <p className="text-muted-foreground text-xs leading-relaxed">
+              拼在上方正文（或内置默认正文）之后、平台安全尾段之前；升级内置提示词时仍自动保留，不会分叉漂移。适合为不同
+              Agent 赋予独立角色定位、沟通风格或重点方向。
+            </p>
+            <Textarea
+              id="agent-prompt-append"
+              className="font-mono text-xs bg-background"
+              rows={5}
+              value={promptAppend}
+              placeholder="例：你的角色定位是资深金融业务逻辑安全专家，回复保持简练并在每次验证前先核对资金与权限边界……"
+              onFocus={() => setActivePromptField("append")}
+              onChange={(e) => setPromptAppend(e.target.value)}
+            />
+          </div>
 
           <div className="flex flex-wrap gap-2">
             <Dialog>
@@ -582,7 +661,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 </DialogDescription>
               </DialogHeader>
               <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-mono text-xs">
-                {viewVer?.template_text || "（空）"}
+                {formatPromptVersionText(viewVer) || "（空）"}
               </pre>
               <div className="flex justify-end gap-2">
                 {viewVer && viewVer.version !== versions[0]?.version && (
@@ -604,6 +683,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   onClick={() => {
                     if (viewVer) {
                       setPrompt(viewVer.template_text);
+                      setPromptAppend(viewVer.append_text ?? "");
                       setViewVer(null);
                       toast.success(`已加载 v${viewVer.version} 到编辑器，确认后点「保存为新版本」`);
                     }
@@ -636,7 +716,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   </span>
                 </DialogDescription>
               </DialogHeader>
-              <DiffView oldText={diffVer?.template_text ?? ""} newText={versions[0]?.template_text ?? ""} />
+              <DiffView oldText={formatPromptVersionText(diffVer)} newText={formatPromptVersionText(versions[0])} />
             </DialogContent>
           </Dialog>
         </div>

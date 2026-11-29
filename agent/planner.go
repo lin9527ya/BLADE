@@ -886,14 +886,39 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。简洁、聚焦、高效。`
 
+func renderPlannerExtras(goal, dataDir string) (text string, perTask bool) {
+	extra := promptExtras("planner")
+	if strings.TrimSpace(extra) == "" {
+		return "", false
+	}
+	perTask = strings.Contains(extra, "{{.Goal}}") || strings.Contains(extra, "{{.Scope}}") || strings.Contains(extra, "{{.AssetSummary}}")
+	vars := PlannerVars{DataDir: dataDir, Now: nowStr()}
+	if perTask {
+		vars.Goal = goal
+	}
+	if rendered, err := renderTmpl(extra, vars); err == nil {
+		return rendered, perTask
+	}
+	return extra, perTask
+}
+
 func splitPlannerPromptStatic(raw, goal, dataDir, workDir, codeStaticTail string) (staticPart, dynamicPart string, ok bool) {
 	hasPerTaskVars := strings.Contains(raw, "{{.Scope}}") || strings.Contains(raw, "{{.AssetSummary}}")
 	normalized := strings.Replace(raw, "任务目标：{{.Goal}}", "任务目标见末尾动态上下文段。", 1)
 	if !hasPerTaskVars && !strings.Contains(normalized, "{{.Goal}}") {
 		if out, err := renderTmpl(normalized, PlannerVars{DataDir: dataDir, Now: nowStr()}); err == nil {
-			staticPart = out + promptExtras("planner") + codeStaticTail
+			extraRendered, extraPerTask := renderPlannerExtras(goal, dataDir)
+			if extraPerTask {
+				staticPart = out + codeStaticTail
+				dynamicPart = extraRendered
+			} else {
+				staticPart = out + extraRendered + codeStaticTail
+			}
 			if g := strings.TrimSpace(goal); g != "" {
-				dynamicPart = "当前任务目标：" + g
+				if dynamicPart != "" {
+					dynamicPart += "\n\n"
+				}
+				dynamicPart += "当前任务目标：" + g
 			}
 			dynamicPart += artifactSpec(workDir)
 			return staticPart, dynamicPart, true
@@ -918,7 +943,8 @@ func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart 
 				return sPart, dPart
 			}
 			if out, err := renderTmpl(t, fullVars); err == nil {
-				return codeStaticTail, out + promptExtras("planner") + artifactSpec(workDir)
+				extraRendered, _ := renderPlannerExtras(goal, dataDir)
+				return codeStaticTail, out + extraRendered + artifactSpec(workDir)
 			}
 			log.Printf("[planner] 全局 planner 提示词渲染失败，回退内置模板")
 		}
@@ -927,7 +953,8 @@ func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart 
 	if sPart, dPart, splitOK := splitPlannerPromptStatic(plannerDefaultTmpl, goal, dataDir, workDir, codeStaticTail); splitOK {
 		return sPart, dPart
 	}
-	return plannerDefaultTmpl + promptExtras("planner") + codeStaticTail, artifactSpec(workDir)
+	extraRendered, _ := renderPlannerExtras(goal, dataDir)
+	return plannerDefaultTmpl + extraRendered + codeStaticTail, artifactSpec(workDir)
 }
 
 func plannerSystem(goal, dataDir, workDir string) string {
@@ -954,7 +981,8 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	// ARTEX parity: the editable body owns all exploration guidance. Only safety,
 	// provenance/context and artifact rules stay code-owned; no constraint groups,
 	// hybrid scaffold or policy/override blocks are appended.
-	out := body + promptExtras("planner") +
+	extraRendered, _ := renderPlannerExtras(goal, dataDir)
+	out := body + extraRendered +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
 		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + plannerDialogueBlock

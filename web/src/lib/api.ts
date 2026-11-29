@@ -2520,9 +2520,10 @@ export const api = {
     return post<{ status: string }>(`/conversations/${id}/messages`, { message, attachments });
   },
   stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
-  saveAgentPrompt: (key: string, template: string, note = "") =>
-    put<{ version: number }>(`/agents/${key}/prompt`, { template, note }),
-  resetAgentPrompt: (key: string) => post<{ version: number }>(`/agents/${key}/prompt/reset`, {}),
+  saveAgentPrompt: (key: string, template: string, note = "", append = "") =>
+    put<{ version: number }>(`/agents/${key}/prompt`, { template, append, note }),
+  resetAgentPrompt: (key: string, keepAppend = false) =>
+    post<{ version: number }>(`/agents/${key}/prompt/reset`, { keep_append: keepAppend }),
   // 收尾提示词(超时/步数耗尽的 settlement 提示);prompt 空串=清除覆盖、用内置默认;
   // max_turns 省略则不动、传 0=用内置默认轮数
   saveAgentWrapup: (key: string, prompt: string, maxTurns?: number) =>
@@ -2558,8 +2559,8 @@ export const api = {
       trigger_max_parallel?: number;
     },
   ) => put<{ ok: boolean }>(`/agents/${key}/config`, patch),
-  previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>) =>
-    post<{ rendered: string; error?: string }>(`/agents/${key}/prompt/preview`, { template, sample }),
+  previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>, append = "") =>
+    post<{ rendered: string; error?: string }>(`/agents/${key}/prompt/preview`, { template, append, sample }),
   // skillAlways：可见 skill 中的「常驻」子集（正文整段注入 system 稳定段，≤5 条，后端强制）。
   setAgentVisibility: (key: string, mcp: number[], skill: string[], skillAlways: string[] = []) =>
     put<{ ok: boolean }>(`/agents/${key}/visibility`, { mcp, skill, skill_always: skillAlways }),
