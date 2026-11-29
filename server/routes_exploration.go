@@ -93,6 +93,10 @@ func (s *Server) registerExplorationRoutes(mux routeRegistrar) {
 	mux.HandleFunc("DELETE /api/cost-budgets/{scope}/{id}", s.deleteCostBudget)
 	mux.HandleFunc("GET /api/llm/prices", s.listLLMPrices)
 	mux.HandleFunc("PUT /api/llm/prices", s.saveLLMPrices)
+	mux.HandleFunc("GET /api/llm/holidays", s.listLLMHolidays)
+	mux.HandleFunc("POST /api/llm/holidays", s.upsertLLMHoliday)
+	mux.HandleFunc("POST /api/llm/holidays/reset", s.resetLLMHolidays)
+	mux.HandleFunc("DELETE /api/llm/holidays/{day}", s.deleteLLMHoliday)
 
 	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)

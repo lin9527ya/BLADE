@@ -747,6 +747,14 @@ export const api = {
     del<{ ok: boolean }>(`/cost-budgets/${scopeType}/${scopeID}`),
   llmPrices: () => get<{ items: LLMPrice[] }>("/llm/prices").then((r) => arr(r.items)),
   saveLLMPrices: (items: LLMPrice[]) => put<{ items: LLMPrice[] }>("/llm/prices", { items }).then((r) => arr(r.items)),
+  llmHolidays: (year?: number) =>
+    get<{ items: import("./types").HolidayCalendarEntry[]; years: number[] }>(
+      year ? `/llm/holidays?year=${year}` : "/llm/holidays",
+    ).then((r) => ({ items: arr(r?.items), years: arr(r?.years) })),
+  upsertLLMHoliday: (entry: { day: string; kind: "holiday" | "workday"; name: string }) =>
+    post<{ ok: boolean }>("/llm/holidays", entry),
+  deleteLLMHoliday: (day: string) => del<{ ok: boolean }>(`/llm/holidays/${encodeURIComponent(day)}`),
+  resetLLMHolidays: () => post<{ ok: boolean }>("/llm/holidays/reset", {}),
   // ---- 目标管理（总览）----
   // 本任务全部目标（text/vulnclass/state）。
   taskGoals: (id: string) =>

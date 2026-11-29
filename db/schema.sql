@@ -1589,6 +1589,9 @@ CREATE TABLE IF NOT EXISTS llm_prices (
     offpeak_start          TIME,
     offpeak_end            TIME,
     offpeak_timezone       TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    offpeak_weekends       BOOLEAN NOT NULL DEFAULT false,
+    offpeak_cn_holidays    BOOLEAN NOT NULL DEFAULT false,
+    offpeak_cn_workdays_as_weekend BOOLEAN NOT NULL DEFAULT false,
     offpeak_input_per_million      DOUBLE PRECISION NOT NULL DEFAULT 0,
     offpeak_output_per_million     DOUBLE PRECISION NOT NULL DEFAULT 0,
     offpeak_cache_read_per_million DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -1601,10 +1604,23 @@ CREATE TABLE IF NOT EXISTS llm_prices (
 ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_start TIME;
 ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_end TIME;
 ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai';
+ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_weekends BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_cn_holidays BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_cn_workdays_as_weekend BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_input_per_million DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_output_per_million DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_cache_read_per_million DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE llm_prices ADD COLUMN IF NOT EXISTS offpeak_cache_write_per_million DOUBLE PRECISION NOT NULL DEFAULT 0;
+
+-- 中国法定节假日与调休补班日历：holiday = 全天谷时，workday = 调休补班工作日。
+-- 随版本幂等播种官方日程（2025–2027），并允许通过 API/UI 增删未来年份或自定义优惠日。
+CREATE TABLE IF NOT EXISTS llm_holiday_calendar (
+    day     DATE PRIMARY KEY,
+    kind    TEXT NOT NULL CHECK (kind IN ('holiday', 'workday')),
+    name    TEXT NOT NULL DEFAULT '',
+    builtin BOOLEAN NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS idx_llm_holiday_calendar_kind_day ON llm_holiday_calendar(kind, day);
 
 -- 一个模型可以有多个不相连的谷时时段（如 DeepSeek 的两段优惠时间）。
 -- start > end 表示跨午夜；时区沿用 llm_prices.offpeak_timezone。

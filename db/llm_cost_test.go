@@ -380,3 +380,185 @@ func TestTokenByModelIncludesCostAndUnpriced(t *testing.T) {
 		t.Fatalf("unpriced row = %+v, want model=%s calls=1 priced=false cost=0", got[1], unpricedModel)
 	}
 }
+
+func TestCNHolidaySeedValidity(t *testing.T) {
+	entries := builtinCNHolidayEntries()
+	if len(entries) < 70 {
+		t.Fatalf("expected 2025-2027 holiday+workday entries, got %d", len(entries))
+	}
+	seen := map[string]string{}
+	for _, e := range entries {
+		dt, err := time.Parse("2006-01-02", e.Day)
+		if err != nil {
+			t.Fatalf("bad seeded date %q: %v", e.Day, err)
+		}
+		if prev, dup := seen[e.Day]; dup {
+			t.Fatalf("duplicate calendar date %s (%s vs %s)", e.Day, prev, e.Kind)
+		}
+		seen[e.Day] = e.Kind
+		if e.Kind == "workday" && dt.Weekday() != time.Saturday && dt.Weekday() != time.Sunday {
+			t.Fatalf("seeded makeup workday %s (%s) falls on %s, want Saturday/Sunday", e.Day, e.Name, dt.Weekday())
+		}
+	}
+	for _, mustHoliday := range []string{"2025-01-28", "2026-02-16", "2026-10-05", "2027-02-05", "2027-06-09"} {
+		if seen[mustHoliday] != "holiday" {
+			t.Fatalf("expected %s to be seeded holiday, got %q", mustHoliday, seen[mustHoliday])
+		}
+	}
+	for _, mustWorkday := range []string{"2025-01-26", "2026-02-14", "2026-10-10", "2027-01-31", "2027-10-09"} {
+		if seen[mustWorkday] != "workday" {
+			t.Fatalf("expected %s to be seeded workday, got %q", mustWorkday, seen[mustWorkday])
+		}
+	}
+}
+
+func TestCostSummaryWeekendsAndCNHolidays(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer d.Close()
+
+	model := "cost-test-deepseek-calendar"
+	taskID := "cost-test-deepseek-calendar-task"
+	cleanup := func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE model=$1`, model)
+		_, _ = d.Exec(`DELETE FROM llm_prices WHERE model=$1`, model)
+		_, _ = d.Exec(`DELETE FROM llm_holiday_calendar WHERE day='2026-11-25'::date`)
+	}
+	cleanup()
+	defer cleanup()
+
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each call uses 1M input / 500k output:
+	//   Peak price:    1M*10 + 0.5M*20 = 20
+	//   Offpeak price: 1M*4  + 0.5M*8  = 8
+	// Dates chosen relative to "now" (all within recent 3660-day CostSummary window):
+	//  - 2026-11-26 14:00 (Thu normal workday daytime)      -> peak
+	//  - 2026-11-29 14:00 (Sun normal weekend daytime)      -> offpeak (weekend)
+	//  - 2026-02-16 14:00 (Mon Spring Festival holiday)     -> offpeak (CN holiday)
+	//  - 2026-02-14 14:00 (Sat makeup workday daytime)      -> peak by default, offpeak if workdays_as_weekend=true
+	//  - 2026-02-14 03:00 (Sat makeup workday night window) -> offpeak (00:30-08:30 window)
+	entries := []struct {
+		worker string
+		at     time.Time
+	}{
+		{"w-weekday-day", time.Date(2026, 11, 26, 14, 0, 0, 0, loc).UTC()},
+		{"w-weekend-day", time.Date(2026, 11, 29, 14, 0, 0, 0, loc).UTC()},
+		{"w-holiday-mon-day", time.Date(2026, 2, 16, 14, 0, 0, 0, loc).UTC()},
+		{"w-makeup-sat-day", time.Date(2026, 2, 14, 14, 0, 0, 0, loc).UTC()},
+		{"w-makeup-sat-night", time.Date(2026, 2, 14, 3, 0, 0, 0, loc).UTC()},
+	}
+	for _, e := range entries {
+		if err := d.InsertLLMUsage(&LLMUsage{
+			TaskID: taskID, Worker: e.worker, Model: model, ProfileName: "ds-test",
+			InputTokens: 1_000_000, OutputTokens: 500_000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`UPDATE llm_usage SET ts=$1 WHERE model=$2 AND worker=$3`, e.at, model, e.worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1) Weekends + CN holidays + daily night window (makeup Sat treated as workday by default)
+	if err := d.ReplaceLLMPrices([]LLMPrice{{
+		Model: model, InputPerMillion: 10, OutputPerMillion: 20,
+		OffpeakWindows:         []LLMOffpeakWindow{{Start: "00:30", End: "08:30"}},
+		OffpeakTimezone:        "Asia/Shanghai",
+		OffpeakWeekends:        true,
+		OffpeakCNHolidays:      true,
+		OffpeakInputPerMillion: 4, OffpeakOutputPerMillion: 8,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := d.CostSummary(3650)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row *CostModel
+	for i := range sum.ByModel {
+		if sum.ByModel[i].Model == model {
+			row = &sum.ByModel[i]
+			break
+		}
+	}
+	if row == nil {
+		t.Fatalf("model missing from summary")
+	}
+	// Peak: Thu day + Makeup Sat day = 2 * 20 = 40
+	// Offpeak: Sun day + Mon holiday + Makeup Sat night = 3 * 8 = 24
+	if math.Abs(row.PeakCostUSD-40) > 0.0001 || math.Abs(row.OffpeakCostUSD-24) > 0.0001 {
+		t.Fatalf("calendar mode peak/offpeak = %.2f/%.2f, want 40/24", row.PeakCostUSD, row.OffpeakCostUSD)
+	}
+	byTask, err := d.TokenByModel(taskID)
+	if err != nil || len(byTask) != 1 || math.Abs(byTask[0].CostUSD-64) > 0.0001 {
+		t.Fatalf("TokenByModel = %+v (err=%v), want cost=64", byTask, err)
+	}
+
+	// 2) Setting offpeak_cn_workdays_as_weekend=true turns Makeup Sat daytime into offpeak too.
+	if err := d.ReplaceLLMPrices([]LLMPrice{{
+		Model: model, InputPerMillion: 10, OutputPerMillion: 20,
+		OffpeakWindows:             []LLMOffpeakWindow{{Start: "00:30", End: "08:30"}},
+		OffpeakTimezone:            "Asia/Shanghai",
+		OffpeakWeekends:            true,
+		OffpeakCNHolidays:          true,
+		OffpeakCNWorkdaysAsWeekend: true,
+		OffpeakInputPerMillion:     4, OffpeakOutputPerMillion: 8,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	sum, err = d.CostSummary(3650)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row = nil
+	for i := range sum.ByModel {
+		if sum.ByModel[i].Model == model {
+			row = &sum.ByModel[i]
+			break
+		}
+	}
+	if math.Abs(row.PeakCostUSD-20) > 0.0001 || math.Abs(row.OffpeakCostUSD-32) > 0.0001 {
+		t.Fatalf("workdays-as-weekend peak/offpeak = %.2f/%.2f, want 20/32", row.PeakCostUSD, row.OffpeakCostUSD)
+	}
+
+	// 3) Weekend/Holiday-only pricing WITHOUT daily windows must still apply offpeak prices!
+	if err := d.ReplaceLLMPrices([]LLMPrice{{
+		Model: model, InputPerMillion: 10, OutputPerMillion: 20,
+		OffpeakTimezone:        "Asia/Shanghai",
+		OffpeakWeekends:        true,
+		OffpeakCNHolidays:      true,
+		OffpeakInputPerMillion: 4, OffpeakOutputPerMillion: 8,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// Custom holiday added on 2026-11-25 (Wednesday) should make a call on 2026-11-25 14:00 offpeak.
+	if err := d.UpsertHolidayCalendarEntry(HolidayCalendarEntry{Day: "2026-11-25", Kind: "holiday", Name: "公司调休测试"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.InsertLLMUsage(&LLMUsage{
+		TaskID: taskID, Worker: "w-custom-holiday", Model: model, ProfileName: "ds-test",
+		InputTokens: 1_000_000, OutputTokens: 500_000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE llm_usage SET ts=$1 WHERE model=$2 AND worker='w-custom-holiday'`,
+		time.Date(2026, 11, 25, 14, 0, 0, 0, loc).UTC(), model); err != nil {
+		t.Fatal(err)
+	}
+	byTask, err = d.TokenByModel(taskID)
+	if err != nil || len(byTask) != 1 {
+		t.Fatalf("TokenByModel err=%v rows=%+v", err, byTask)
+	}
+	// Without daily windows:
+	//  Peak: Thu day + Makeup Sat day + Makeup Sat night = 3 * 20 = 60
+	//  Offpeak: Sun day + Mon holiday + Custom Wed holiday = 3 * 8 = 24
+	//  Total = 84
+	if math.Abs(byTask[0].CostUSD-84) > 0.0001 {
+		t.Fatalf("weekend/holiday-only without daily windows = %.2f, want 84", byTask[0].CostUSD)
+	}
+}

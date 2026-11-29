@@ -2020,11 +2020,21 @@ export interface LLMPrice {
   cache_write_per_million: number;
   offpeak_windows?: LLMOffpeakWindow[];
   offpeak_timezone?: string;
+  offpeak_weekends?: boolean;
+  offpeak_cn_holidays?: boolean;
+  offpeak_cn_workdays_as_weekend?: boolean;
   offpeak_input_per_million: number;
   offpeak_output_per_million: number;
   offpeak_cache_read_per_million: number;
   offpeak_cache_write_per_million: number;
   updated_at?: string;
+}
+
+export interface HolidayCalendarEntry {
+  day: string;
+  kind: "holiday" | "workday";
+  name: string;
+  builtin: boolean;
 }
 
 export interface CostTotals {

@@ -24,9 +24,12 @@ type LLMPrice struct {
 	OutputPerMillion     float64 `json:"output_per_million"`
 	CacheReadPerMillion  float64 `json:"cache_read_per_million"`
 	CacheWritePerMillion float64 `json:"cache_write_per_million"`
-	// 谷时时段（HH:MM，可多个；空 = 不启用）。基础价格即峰时/窗口外价格。
+	// 谷时时段（HH:MM，可多个；空 = 不启用每日固定时段）。基础价格即峰时/窗口外价格。
 	OffpeakWindows              []LLMOffpeakWindow `json:"offpeak_windows"`
 	OffpeakTimezone             string             `json:"offpeak_timezone,omitempty"`
+	OffpeakWeekends             bool               `json:"offpeak_weekends"`
+	OffpeakCNHolidays           bool               `json:"offpeak_cn_holidays"`
+	OffpeakCNWorkdaysAsWeekend  bool               `json:"offpeak_cn_workdays_as_weekend"`
 	OffpeakInputPerMillion      float64            `json:"offpeak_input_per_million"`
 	OffpeakOutputPerMillion     float64            `json:"offpeak_output_per_million"`
 	OffpeakCacheReadPerMillion  float64            `json:"offpeak_cache_read_per_million"`
@@ -106,6 +109,7 @@ const (
 func (d *DB) ListLLMPrices() ([]*LLMPrice, error) {
 	rows, err := d.Query(`SELECT model,input_per_million,output_per_million,cache_read_per_million,cache_write_per_million,
 COALESCE(offpeak_timezone,'Asia/Shanghai'),
+offpeak_weekends,offpeak_cn_holidays,offpeak_cn_workdays_as_weekend,
 offpeak_input_per_million,offpeak_output_per_million,offpeak_cache_read_per_million,offpeak_cache_write_per_million,
 updated_at
 FROM llm_prices ORDER BY (model='default') DESC, model`)
@@ -119,6 +123,7 @@ FROM llm_prices ORDER BY (model='default') DESC, model`)
 		var p LLMPrice
 		if err := rows.Scan(&p.Model, &p.InputPerMillion, &p.OutputPerMillion, &p.CacheReadPerMillion, &p.CacheWritePerMillion,
 			&p.OffpeakTimezone,
+			&p.OffpeakWeekends, &p.OffpeakCNHolidays, &p.OffpeakCNWorkdaysAsWeekend,
 			&p.OffpeakInputPerMillion, &p.OffpeakOutputPerMillion, &p.OffpeakCacheReadPerMillion, &p.OffpeakCacheWritePerMillion,
 			&p.UpdatedAt); err != nil {
 			return nil, err
@@ -233,10 +238,11 @@ func (d *DB) ReplaceLLMPrices(items []LLMPrice) error {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO llm_prices(model,input_per_million,output_per_million,cache_read_per_million,cache_write_per_million,
-offpeak_timezone,offpeak_input_per_million,offpeak_output_per_million,offpeak_cache_read_per_million,offpeak_cache_write_per_million)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+offpeak_timezone,offpeak_weekends,offpeak_cn_holidays,offpeak_cn_workdays_as_weekend,
+offpeak_input_per_million,offpeak_output_per_million,offpeak_cache_read_per_million,offpeak_cache_write_per_million)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 			model, normalized.InputPerMillion, normalized.OutputPerMillion, normalized.CacheReadPerMillion, normalized.CacheWritePerMillion,
-			normalized.OffpeakTimezone,
+			normalized.OffpeakTimezone, normalized.OffpeakWeekends, normalized.OffpeakCNHolidays, normalized.OffpeakCNWorkdaysAsWeekend,
 			normalized.OffpeakInputPerMillion, normalized.OffpeakOutputPerMillion, normalized.OffpeakCacheReadPerMillion, normalized.OffpeakCacheWritePerMillion); err != nil {
 			return err
 		}
@@ -275,17 +281,37 @@ const (
   LIMIT 1
 ) pr ON true`
 
-	costPeriodExprSQL = `CASE WHEN EXISTS (
-  SELECT 1 FROM llm_price_offpeak_windows w
-  WHERE w.model = pr.model AND (
-    CASE WHEN w.start_time < w.end_time
-      THEN (u.ts AT TIME ZONE pr.offpeak_timezone)::time >= w.start_time
-           AND (u.ts AT TIME ZONE pr.offpeak_timezone)::time < w.end_time
-      ELSE (u.ts AT TIME ZONE pr.offpeak_timezone)::time >= w.start_time
-           OR (u.ts AT TIME ZONE pr.offpeak_timezone)::time < w.end_time
-    END
+	costPeriodExprSQL = `CASE WHEN
+  (COALESCE(pr.offpeak_cn_holidays, false) AND EXISTS (
+    SELECT 1 FROM llm_holiday_calendar h
+    WHERE h.day = (u.ts AT TIME ZONE COALESCE(pr.offpeak_timezone, 'Asia/Shanghai'))::date
+      AND h.kind = 'holiday'
+  ))
+  OR (
+    COALESCE(pr.offpeak_weekends, false)
+    AND EXTRACT(ISODOW FROM (u.ts AT TIME ZONE COALESCE(pr.offpeak_timezone, 'Asia/Shanghai'))) IN (6, 7)
+    AND (
+      COALESCE(pr.offpeak_cn_workdays_as_weekend, false)
+      OR NOT COALESCE(pr.offpeak_cn_holidays, false)
+      OR NOT EXISTS (
+        SELECT 1 FROM llm_holiday_calendar h
+        WHERE h.day = (u.ts AT TIME ZONE COALESCE(pr.offpeak_timezone, 'Asia/Shanghai'))::date
+          AND h.kind = 'workday'
+      )
+    )
   )
-) THEN 'offpeak' ELSE 'peak' END`
+  OR EXISTS (
+    SELECT 1 FROM llm_price_offpeak_windows w
+    WHERE w.model = pr.model AND (
+      CASE WHEN w.start_time < w.end_time
+        THEN (u.ts AT TIME ZONE pr.offpeak_timezone)::time >= w.start_time
+             AND (u.ts AT TIME ZONE pr.offpeak_timezone)::time < w.end_time
+        ELSE (u.ts AT TIME ZONE pr.offpeak_timezone)::time >= w.start_time
+             OR (u.ts AT TIME ZONE pr.offpeak_timezone)::time < w.end_time
+      END
+    )
+  )
+THEN 'offpeak' ELSE 'peak' END`
 )
 
 func (d *DB) costRows(days int) ([]costUsageRow, error) {
@@ -365,6 +391,10 @@ func (d *DB) llmPriceMap() (map[string]LLMPrice, error) {
 	return out, nil
 }
 
+func hasOffpeakRule(p LLMPrice) bool {
+	return len(p.OffpeakWindows) > 0 || p.OffpeakWeekends || p.OffpeakCNHolidays
+}
+
 func pricedFor(model string, prices map[string]LLMPrice, period string) (LLMPrice, bool) {
 	p, exact := prices[model]
 	if !exact {
@@ -378,7 +408,7 @@ func pricedFor(model string, prices map[string]LLMPrice, period string) (LLMPric
 			return LLMPrice{}, false
 		}
 	}
-	if period == "offpeak" && len(p.OffpeakWindows) > 0 {
+	if period == "offpeak" && hasOffpeakRule(p) {
 		p.InputPerMillion = p.OffpeakInputPerMillion
 		p.OutputPerMillion = p.OffpeakOutputPerMillion
 		p.CacheReadPerMillion = p.OffpeakCacheReadPerMillion

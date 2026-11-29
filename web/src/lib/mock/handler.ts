@@ -2647,6 +2647,48 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/llm" && m === "GET") return D.llmConfig;
   if (path === "/llm" && m === "POST") return { ok: true };
+  if (path === "/llm/prices" && m === "GET") {
+    return {
+      items: [
+        {
+          model: "deepseek-chat",
+          input_per_million: 0.28,
+          output_per_million: 0.42,
+          cache_read_per_million: 0.028,
+          cache_write_per_million: 0,
+          offpeak_windows: [{ start: "00:30", end: "08:30" }],
+          offpeak_timezone: "Asia/Shanghai",
+          offpeak_weekends: true,
+          offpeak_cn_holidays: true,
+          offpeak_cn_workdays_as_weekend: false,
+          offpeak_input_per_million: 0.14,
+          offpeak_output_per_million: 0.21,
+          offpeak_cache_read_per_million: 0.014,
+          offpeak_cache_write_per_million: 0,
+        },
+      ],
+    };
+  }
+  if (path === "/llm/prices" && m === "PUT") return { items: b.items ?? [] };
+  if (path === "/llm/holidays" && m === "GET") {
+    const sample = [
+      { day: "2026-02-14", kind: "workday", name: "2026 春节调休补班", builtin: true },
+      { day: "2026-02-15", kind: "holiday", name: "2026 春节", builtin: true },
+      { day: "2026-10-01", kind: "holiday", name: "2026 国庆节", builtin: true },
+      { day: "2026-10-10", kind: "workday", name: "2026 国庆节调休补班", builtin: true },
+      { day: "2027-01-01", kind: "holiday", name: "2027 元旦", builtin: true },
+    ];
+    const reqYear = Number(q.get("year") ?? "0");
+    return {
+      years: [2027, 2026],
+      items: reqYear > 0 ? sample.filter((x) => x.day.startsWith(String(reqYear))) : sample,
+    };
+  }
+  if (
+    (path === "/llm/holidays" && m === "POST") ||
+    (path.startsWith("/llm/holidays/") && (m === "POST" || m === "DELETE"))
+  )
+    return { ok: true };
   if (path === "/llm/test")
     return { ok: true, latency_ms: 128, model: String(b.model ?? "claude-opus-4-8"), reply: "OK" };
   if (path === "/llm/profiles" && m === "GET") return { profiles: D.llmProfiles };
