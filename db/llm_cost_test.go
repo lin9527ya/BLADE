@@ -582,20 +582,23 @@ func TestSessionAndConversationTokensByModel(t *testing.T) {
 
 	taskID := "session-conv-cost-task"
 	model := "session-cost-model"
+	conv, err := d.CreateConversation("assistant", "cost-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup := func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1 OR session_id=$2`, taskID, fmt.Sprintf("conv-%d", conv.ID))
+		_ = d.DeleteConversation(conv.ID)
+		_ = d.ReplaceLLMPrices(restorePrices)
+	}
+	_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1 OR model=$2`, taskID, model)
+	defer cleanup()
+
 	if err := d.ReplaceLLMPrices([]LLMPrice{{
 		Model: model, InputPerMillion: 10, OutputPerMillion: 20, CacheReadPerMillion: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	conv, err := d.CreateConversation("assistant", "cost-test", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = d.ReplaceLLMPrices(restorePrices)
-		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1 OR session_id=$2`, taskID, fmt.Sprintf("conv-%d", conv.ID))
-		_ = d.DeleteConversation(conv.ID)
-	})
 
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	ts := time.Date(2026, 11, 26, 14, 0, 0, 0, loc).UTC()

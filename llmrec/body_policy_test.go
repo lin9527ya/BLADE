@@ -25,7 +25,7 @@ func TestAuditBodyProtectsWireAndBounds(t *testing.T) {
 	}
 }
 
-type failingAuditFixture struct{ completeProvider }
+type failingAuditFixture struct{}
 
 func (failingAuditFixture) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	return llm.Message{}, "", llm.Usage{InputTokens: 7}, errors.New("Authorization: Bearer sk-fixture-token-123")
