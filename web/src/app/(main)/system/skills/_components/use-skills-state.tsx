@@ -55,6 +55,7 @@ export function useSkillsState() {
   const [mcpOptions, setMcpOptions] = React.useState<MCPServer[]>([]);
   const [creatingSkill, setCreatingSkill] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
+  const [downloading, setDownloading] = React.useState<string | null>(null);
   const uploadRef = React.useRef<HTMLInputElement>(null);
 
   // skill detail — MCP edit state (optimistic, rolls back on error)
@@ -116,12 +117,17 @@ export function useSkillsState() {
     load();
   }, [load]);
 
-  // ── Upload a .zip skill ───────────────────────────────────────────────────
+  // ── Upload / Download .zip skills ─────────────────────────────────────────
   async function uploadZip(file: File, overwrite = false) {
     setUploading(true);
     try {
       const r = await api.uploadSkill(file, overwrite);
-      toast.success(`已安装 Skill：${r.name}（${r.files} 个文件）`);
+      const count = r.names?.length ?? 1;
+      toast.success(
+        count > 1
+          ? `已安装 ${count} 个 Skill（共 ${r.files} 个文件）：${r.names?.join("、")}`
+          : `已安装 Skill：${r.name}（${r.files} 个文件）`,
+      );
       load();
     } catch (e) {
       const msg = (e as Error).message;
@@ -136,6 +142,29 @@ export function useSkillsState() {
       }
     } finally {
       setUploading(false);
+    }
+  }
+  async function downloadSkill(name: string) {
+    setDownloading(name);
+    try {
+      await api.downloadSkill(name);
+      toast.success(`已开始下载 ${name}.zip`);
+    } catch (e) {
+      toast.error(`下载失败：${(e as Error).message}`);
+    } finally {
+      setDownloading(null);
+    }
+  }
+  async function downloadAllSkills() {
+    if (skills.length === 0) return;
+    setDownloading("__all__");
+    try {
+      await api.downloadAllSkills();
+      toast.success(`已打包导出全部 ${skills.length} 个 Skill`);
+    } catch (e) {
+      toast.error(`导出失败：${(e as Error).message}`);
+    } finally {
+      setDownloading(null);
     }
   }
   function onUploadPick(e: React.ChangeEvent<HTMLInputElement>) {
@@ -595,6 +624,7 @@ export function useSkillsState() {
     setCreatingSkill,
     uploading,
     setUploading,
+    downloading,
     uploadRef,
     detailMcps,
     setDetailMcps,
@@ -623,6 +653,8 @@ export function useSkillsState() {
     renderTree,
     selectedSkill,
     uploadZip,
+    downloadSkill,
+    downloadAllSkills,
     commitCreate,
     deletePath,
     deleteSkill,

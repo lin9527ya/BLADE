@@ -2684,9 +2684,9 @@ export const api = {
     mcps?: string[];
     instructions?: string;
   }) => post<{ name: string }>("/skills", s),
-  // uploadSkill installs a skill from a .zip (multipart). Surfaces the backend
+  // uploadSkill installs one or more skills from a .zip (multipart). Surfaces the backend
   // error text (e.g. 已存在 / 缺少 SKILL.md) so the UI can show a precise message.
-  uploadSkill: async (file: File, overwrite = false): Promise<{ name: string; files: number }> => {
+  uploadSkill: async (file: File, overwrite = false): Promise<{ name: string; files: number; names?: string[] }> => {
     if (MOCK) return { name: file.name.replace(/\.zip$/i, ""), files: 1 };
     const fd = new FormData();
     fd.append("file", file);
@@ -2699,6 +2699,16 @@ export const api = {
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body?.error || `上传失败(${r.status})`);
     return body;
+  },
+  downloadSkill: async (name: string) => {
+    if (MOCK) return;
+    await downloadAuthedBlob(`/api/skills/${encodeURIComponent(name)}/download`, `${name}.zip`);
+  },
+  downloadAllSkills: async (names?: string[]) => {
+    if (MOCK) return;
+    const q = names?.length ? `?names=${encodeURIComponent(names.join(","))}` : "";
+    const fallback = names?.length === 1 ? `${names[0]}.zip` : "blade-skills.zip";
+    await downloadAuthedBlob(`/api/skills/download${q}`, fallback);
   },
   deleteSkill: (name: string) => del<{ deleted: string }>(`/skills/${name}`),
   updateSkillMeta: (

@@ -240,3 +240,111 @@ func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
 		t.Fatalf("name = %q, want 中文技能", got)
 	}
 }
+
+func TestDownloadSingleSkillAndRoundTripUpload(t *testing.T) {
+	src := t.TempDir()
+	skillDir := filepath.Join(src, "中文技能")
+	if err := os.MkdirAll(filepath.Join(skillDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skillDir, "empty-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(zhSkillMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{skillDir: src}
+	req := httptest.NewRequest(http.MethodGet, "/api/skills/中文技能/download", nil)
+	req.SetPathValue("name", "中文技能")
+	rr := httptest.NewRecorder()
+	srv.fsDownloadSkill(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("download status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("Content-Type = %q, want application/zip", ct)
+	}
+	if cd := rr.Header().Get("Content-Disposition"); !strings.Contains(cd, "filename*=UTF-8''") {
+		t.Fatalf("Content-Disposition = %q, expected UTF-8 filename*", cd)
+	}
+
+	dst := t.TempDir()
+	upRR, out := uploadZip(t, dst, "中文技能.zip", rr.Body.Bytes())
+	if upRR.Code != 201 {
+		t.Fatalf("roundtrip upload status = %d, body = %s", upRR.Code, upRR.Body.String())
+	}
+	if out["name"] != "中文技能" {
+		t.Fatalf("uploaded name = %v, want 中文技能", out["name"])
+	}
+	scriptInfo, err := os.Stat(filepath.Join(dst, "中文技能", "scripts", "run.sh"))
+	if err != nil {
+		t.Fatalf("missing uploaded script: %v", err)
+	}
+	if scriptInfo.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("script executable bit lost on roundtrip: %v", scriptInfo.Mode().Perm())
+	}
+
+	// Missing skill returns 404; invalid name returns 400.
+	missReq := httptest.NewRequest(http.MethodGet, "/api/skills/no-such-skill/download", nil)
+	missReq.SetPathValue("name", "no-such-skill")
+	missRR := httptest.NewRecorder()
+	srv.fsDownloadSkill(missRR, missReq)
+	if missRR.Code != 404 {
+		t.Fatalf("missing skill status = %d, want 404", missRR.Code)
+	}
+	badReq := httptest.NewRequest(http.MethodGet, "/api/skills/../download", nil)
+	badReq.SetPathValue("name", "../bad")
+	badRR := httptest.NewRecorder()
+	srv.fsDownloadSkill(badRR, badReq)
+	if badRR.Code != 400 {
+		t.Fatalf("bad skill name status = %d, want 400", badRR.Code)
+	}
+}
+
+func TestDownloadAllSkillsAndMultiSkillUploadRoundTrip(t *testing.T) {
+	src := t.TempDir()
+	for name, body := range map[string]string{
+		"alpha-recon": "---\nname: alpha-recon\ndescription: a\n---\nbody a\n",
+		"beta-audit":  "---\nname: beta-audit\ndescription: b\n---\nbody b\n",
+	} {
+		dir := filepath.Join(src, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv := &Server{skillDir: src}
+	rr := httptest.NewRecorder()
+	srv.fsDownloadSkills(rr, httptest.NewRequest(http.MethodGet, "/api/skills/download", nil))
+	if rr.Code != 200 {
+		t.Fatalf("bundle download status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	dst := t.TempDir()
+	upRR, out := uploadZip(t, dst, "blade-skills.zip", rr.Body.Bytes())
+	if upRR.Code != 201 {
+		t.Fatalf("multi-skill upload status = %d, body = %s", upRR.Code, upRR.Body.String())
+	}
+	names, _ := out["names"].([]any)
+	if len(names) != 2 {
+		t.Fatalf("installed names = %v, want 2 skills", out)
+	}
+	for _, n := range []string{"alpha-recon", "beta-audit"} {
+		if _, err := os.Stat(filepath.Join(dst, n, "SKILL.md")); err != nil {
+			t.Fatalf("missing multi-installed skill %s: %v", n, err)
+		}
+	}
+
+	// Re-uploading without overwrite returns 409 conflict listing existing skills.
+	up2RR, out2 := uploadZip(t, dst, "blade-skills.zip", rr.Body.Bytes())
+	if up2RR.Code != 409 {
+		t.Fatalf("conflict upload status = %d, want 409 (%v)", up2RR.Code, out2)
+	}
+}

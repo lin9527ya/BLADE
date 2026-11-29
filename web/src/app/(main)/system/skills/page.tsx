@@ -3,6 +3,7 @@
 import {
   AlertTriangleIcon,
   ChevronRightIcon,
+  DownloadIcon,
   EyeIcon,
   FilePlusIcon,
   FileTextIcon,
@@ -84,6 +85,7 @@ export default function SkillsPage() {
     mcpOptions,
     creatingSkill,
     uploading,
+    downloading,
     uploadRef,
     detailMcps,
     pendingDelete,
@@ -101,6 +103,8 @@ export default function SkillsPage() {
     inlineInputJSX,
     renderTree,
     selectedSkill,
+    downloadSkill,
+    downloadAllSkills,
     runPendingDelete,
     saveFile,
     toggleSkillMcp,
@@ -158,17 +162,28 @@ export default function SkillsPage() {
               className="hidden"
               onChange={onUploadPick}
             />
-            <Button
-              size="sm"
-              variant="outline"
-              className="w-full"
-              disabled={uploading}
-              onClick={() => uploadRef.current?.click()}
-              title="上传包含 SKILL.md 的 .zip 压缩包"
-            >
-              <UploadIcon className="size-3.5" />
-              {uploading ? "上传中…" : "上传压缩包"}
-            </Button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={uploading}
+                onClick={() => uploadRef.current?.click()}
+                title="上传包含 SKILL.md 的单个或多个 Skill .zip 压缩包"
+              >
+                <UploadIcon className="size-3.5" />
+                {uploading ? "上传中…" : "上传压缩包"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={downloading !== null || skills.length === 0}
+                onClick={() => void downloadAllSkills()}
+                title="将全部 Skill 打包为一个 .zip 下载，可直接上传到 VPS 上的 BLADE 或解压到 skills/ 目录"
+              >
+                <DownloadIcon className="size-3.5" />
+                {downloading === "__all__" ? "打包中…" : "全部下载"}
+              </Button>
+            </div>
             <div className="relative">
               <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -290,6 +305,19 @@ export default function SkillsPage() {
                           size="icon"
                           variant="ghost"
                           className="size-5"
+                          title="下载压缩包"
+                          disabled={downloading !== null}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void downloadSkill(s.name);
+                          }}
+                        >
+                          <DownloadIcon className="size-3 text-muted-foreground" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="size-5"
                           title="删除 Skill"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -332,23 +360,35 @@ export default function SkillsPage() {
 
           {selected && selected.path === null && selectedSkill && (
             <div className="max-w-5xl space-y-5">
-              <div>
-                <h2 className="font-mono font-semibold text-base">{selectedSkill.name}</h2>
-                {selectedSkill.description && (
-                  <p className="mt-1 text-muted-foreground text-sm">{selectedSkill.description}</p>
-                )}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {selectedSkill.license && (
-                    <Badge variant="outline" className="font-normal text-xs">
-                      License: {selectedSkill.license}
-                    </Badge>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-mono font-semibold text-base">{selectedSkill.name}</h2>
+                  {selectedSkill.description && (
+                    <p className="mt-1 text-muted-foreground text-sm">{selectedSkill.description}</p>
                   )}
-                  {selectedSkill.compatibility && (
-                    <Badge variant="secondary" className="font-normal text-xs">
-                      {selectedSkill.compatibility}
-                    </Badge>
-                  )}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {selectedSkill.license && (
+                      <Badge variant="outline" className="font-normal text-xs">
+                        License: {selectedSkill.license}
+                      </Badge>
+                    )}
+                    {selectedSkill.compatibility && (
+                      <Badge variant="secondary" className="font-normal text-xs">
+                        {selectedSkill.compatibility}
+                      </Badge>
+                    )}
+                  </div>
                 </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={downloading !== null}
+                  onClick={() => void downloadSkill(selectedSkill.name)}
+                  title="将该 Skill 打包为 .zip 压缩包下载，可直接上传或解压安装到其他 BLADE"
+                >
+                  <DownloadIcon className="size-3.5" />
+                  {downloading === selectedSkill.name ? "打包中…" : "下载压缩包"}
+                </Button>
               </div>
 
               {/* frontmatter 体检：硬错误（写入会被拒）红、软警告（缺字段）琥珀。

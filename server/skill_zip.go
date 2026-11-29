@@ -6,7 +6,14 @@ import (
 	"compress/bzip2"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
 	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -127,4 +134,187 @@ func checkSkillZipMethods(entries []skillZipEntry) error {
 		}
 	}
 	return nil
+}
+
+// discoverSkillZipRoots returns the top-most skill directories containing a SKILL.md
+// inside an archive, supporting both single-skill zips and multi-skill bundles while
+// preventing nested SKILL.md fixtures inside a skill from splitting it into duplicates.
+func discoverSkillZipRoots(entries []skillZipEntry) []string {
+	seen := map[string]bool{}
+	var candidates []string
+	for i := range entries {
+		if path.Base(entries[i].name) != "SKILL.md" {
+			continue
+		}
+		root := path.Dir(entries[i].name)
+		if root == "." {
+			return []string{"."}
+		}
+		if !seen[root] {
+			seen[root] = true
+			candidates = append(candidates, root)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		di, dj := strings.Count(candidates[i], "/"), strings.Count(candidates[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		return candidates[i] < candidates[j]
+	})
+	var roots []string
+	for _, c := range candidates {
+		nested := false
+		for _, r := range roots {
+			if strings.HasPrefix(c+"/", r+"/") {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			roots = append(roots, c)
+		}
+	}
+	return roots
+}
+
+func asciiSkillZipFilename(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' && c != '/' {
+			b.WriteByte(c)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" || out == ".zip" {
+		return "skills.zip"
+	}
+	if !strings.HasSuffix(strings.ToLower(out), ".zip") {
+		return out + ".zip"
+	}
+	return out
+}
+
+func collectSkillDirNames(skillDir string) ([]string, error) {
+	entries, err := os.ReadDir(skillDir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() || !validSkillName(e.Name()) {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// buildSkillsZip packages one or more skill directories under skillDir into a zip
+// archive whose entries live under "<skillName>/..." so the archive works both with
+// POST /api/skills/upload and direct CLI unzip into skills/.
+func buildSkillsZip(skillDir string, names []string) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	var totalBytes int64
+	totalEntries := 0
+
+	for _, name := range names {
+		dirPath := filepath.Join(skillDir, name)
+		err := filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			base := d.Name()
+			if base == ".DS_Store" || base == "__MACOSX" {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			rel, err := filepath.Rel(dirPath, p)
+			if err != nil {
+				return err
+			}
+			if rel == "." {
+				return nil
+			}
+			archiveRel := path.Join(name, filepath.ToSlash(rel))
+			if d.IsDir() {
+				sub, err := os.ReadDir(p)
+				if err == nil && len(sub) == 0 {
+					_, err = zw.Create(archiveRel + "/")
+					return err
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if totalEntries++; totalEntries > maxSkillEntries {
+				return fmt.Errorf("压缩包文件数量超出上限（最多 %d 个）", maxSkillEntries)
+			}
+			if info.Size() > maxSkillFileBytes {
+				return fmt.Errorf("文件过大（单文件上限 %dMB）：%s", maxSkillFileBytes>>20, rel)
+			}
+			totalBytes += info.Size()
+			if totalBytes > maxSkillTotalBytes {
+				return fmt.Errorf("压缩包总大小超出上限（最多 %dMB）", maxSkillTotalBytes>>20)
+			}
+			fh, err := zip.FileInfoHeader(info)
+			if err != nil {
+				return err
+			}
+			fh.Name = archiveRel
+			fh.Method = zip.Deflate
+			w, err := zw.CreateHeader(fh)
+			if err != nil {
+				return err
+			}
+			f, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(w, io.LimitReader(f, maxSkillFileBytes+1))
+			closeErr := f.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			return closeErr
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeSkillsArchive(w http.ResponseWriter, skillDir string, names []string, archiveName string) {
+	blob, err := buildSkillsZip(skillDir, names)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition",
+		fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s",
+			asciiSkillZipFilename(archiveName), url.PathEscape(archiveName)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(blob)))
+	w.WriteHeader(200)
+	_, _ = w.Write(blob)
 }

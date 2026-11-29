@@ -209,7 +209,9 @@ GET /api/settings/intel/queries	server.(*Server).listIntelQueries-fm
 GET /api/settings/searxng	server.(*Server).getSearxngStatus-fm
 GET /api/side-questions/{requestID}/events	server.(*Server).sideEvents-fm
 GET /api/skills	server.(*Server).fsListSkills-fm
+GET /api/skills/download	server.(*Server).fsDownloadSkills-fm
 GET /api/skills/missing	server.(*Server).fsMissingSkills-fm
+GET /api/skills/{name}/download	server.(*Server).fsDownloadSkill-fm
 GET /api/skills/{name}/files	server.(*Server).fsListFiles-fm
 GET /api/skills/{name}/files/{file...}	server.(*Server).fsReadFile-fm
 GET /api/skills/{name}/usage	server.(*Server).fsSkillUsage-fm
