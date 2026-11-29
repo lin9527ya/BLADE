@@ -108,6 +108,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     sseLive,
     liveTaskTokens,
     taskCost,
+    sessionCost,
     retrySession,
     loadOlderIntents,
     intentsHasMore,
@@ -288,7 +289,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                   输入 {liveTaskTokens.input_tokens.toLocaleString()} · 输出{" "}
                   {liveTaskTokens.output_tokens.toLocaleString()} · 缓存读取{" "}
                   {liveTaskTokens.cache_read_tokens.toLocaleString()} · 缓存写入{" "}
-                  {liveTaskTokens.cache_write_tokens.toLocaleString()} · LLM 成本 {taskCost.text}
+                  {liveTaskTokens.cache_write_tokens.toLocaleString()} · 成本 {taskCost.text}
                 </TooltipContent>
               </Tooltip>
             )}
@@ -480,7 +481,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                 </span>
               )}
               <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-muted-foreground text-xs max-sm:w-full max-sm:flex-wrap">
-                {tokenTotal.any && (
+                {(tokenTotal.any || (!!sessionCost && sessionCost.text !== "—")) && (
                   <Tooltip>
                     {/* 手机端用短标签（入/缓/出）：长标签会把这一行撑成两行，进一步压缩记录区。 */}
                     <TooltipTrigger asChild>
@@ -489,6 +490,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                           input={tokenTotal.i}
                           cache={tokenTotal.cr}
                           output={tokenTotal.o}
+                          cost={sessionCost}
                           labels="short"
                           className="sm:hidden"
                         />
@@ -496,6 +498,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                           input={tokenTotal.i}
                           cache={tokenTotal.cr}
                           output={tokenTotal.o}
+                          cost={sessionCost}
                           labels="long"
                           className="max-sm:hidden"
                         />
@@ -506,6 +509,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                       {activeTokens.output_tokens.toLocaleString()} · 缓存读取{" "}
                       {activeTokens.cache_read_tokens.toLocaleString()} · 缓存写入{" "}
                       {activeTokens.cache_write_tokens.toLocaleString()}
+                      {sessionCost ? ` · 成本 ${sessionCost.text}` : ""}
                     </TooltipContent>
                   </Tooltip>
                 )}

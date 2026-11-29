@@ -2,8 +2,10 @@ package db
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -55,6 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_exp   ON llm_usage(exploration_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_session ON llm_usage(worker, session_id);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_session_id ON llm_usage(session_id);
 -- 数据保留按 ts 清理。上面三个索引前导列都不是时间，全表扫；本表是 always-on
 -- 写的（每次 LLM 调用一行），是无限增长的主力，必须能按时间走索引。
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts    ON llm_usage(ts);
@@ -127,6 +130,62 @@ func (d *DB) TokenByModel(taskID string) ([]ModelTokenStat, error) {
 	if taskID == "" {
 		return []ModelTokenStat{}, nil
 	}
+	return d.tokenByModelWhere("WHERE u.task_id = $1", taskID)
+}
+
+// SessionTokensByModel aggregates LLM token usage and estimated USD cost for a
+// task's interactive Main Agent segment ("main" / "main:<seg>") or Planner ("plan").
+// Scoped strictly to that session so worker sub-runs are not folded in.
+func (d *DB) SessionTokensByModel(taskID string, expID int64, sessionKey string) ([]ModelTokenStat, error) {
+	taskID = strings.TrimSpace(taskID)
+	sessionKey = strings.TrimSpace(sessionKey)
+	if taskID == "" || sessionKey == "" {
+		return []ModelTokenStat{}, nil
+	}
+	if expID <= 0 {
+		expID = ParseExpID(taskID)
+	}
+	switch {
+	case sessionKey == "plan":
+		if expID > 0 {
+			return d.tokenByModelWhere(
+				"WHERE u.task_id = $1 AND (u.worker IN ('planner', 'goals') OR u.session_id = $2 OR u.session_id LIKE $3)",
+				taskID, fmt.Sprintf("exp%d-planner", expID), fmt.Sprintf("exp%d-planner-s%%", expID),
+			)
+		}
+		return d.tokenByModelWhere("WHERE u.task_id = $1 AND u.worker IN ('planner', 'goals')", taskID)
+	case sessionKey == "main" || strings.HasPrefix(sessionKey, "main:"):
+		seg := 0
+		if strings.HasPrefix(sessionKey, "main:") {
+			parsed, err := strconv.Atoi(strings.TrimPrefix(sessionKey, "main:"))
+			if err != nil || parsed < 0 {
+				return nil, fmt.Errorf("invalid main session key %q", sessionKey)
+			}
+			seg = parsed
+		}
+		if expID <= 0 {
+			return []ModelTokenStat{}, nil
+		}
+		sid := fmt.Sprintf("exp%d-main", expID)
+		if seg > 0 {
+			sid = fmt.Sprintf("exp%d-main-s%d", expID, seg)
+		}
+		return d.tokenByModelWhere("WHERE u.task_id = $1 AND u.session_id = $2", taskID, sid)
+	default:
+		return []ModelTokenStat{}, nil
+	}
+}
+
+// ConversationTokensByModel aggregates LLM token usage and estimated USD cost
+// for a single standalone /chat conversation (llm_usage.session_id = "conv-<id>").
+func (d *DB) ConversationTokensByModel(convID int64) ([]ModelTokenStat, error) {
+	if convID <= 0 {
+		return []ModelTokenStat{}, nil
+	}
+	return d.tokenByModelWhere("WHERE u.session_id = $1", fmt.Sprintf("conv-%d", convID))
+}
+
+func (d *DB) tokenByModelWhere(whereSQL string, args ...any) ([]ModelTokenStat, error) {
 	prices, err := d.llmPriceMap()
 	if err != nil {
 		return nil, err
@@ -139,8 +198,8 @@ SELECT COALESCE(NULLIF(u.model,''),'(unknown)') AS model,
        COALESCE(SUM(u.cache_read),0), COALESCE(SUM(u.cache_write),0)
 FROM llm_usage u
 `+costPriceJoinSQL+`
-WHERE u.task_id = $1
-GROUP BY 1, 2`, taskID)
+`+whereSQL+`
+GROUP BY 1, 2`, args...)
 	if err != nil {
 		return nil, err
 	}

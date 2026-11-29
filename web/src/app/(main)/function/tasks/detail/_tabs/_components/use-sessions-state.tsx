@@ -267,6 +267,10 @@ export function useSessionsState(taskId: string) {
   // Whole-task token total (all agents), polled from the backend aggregate.
   const [tokenAccounting, setTokenAccounting] = React.useState(emptyTokenAccounting);
   const [modelTokens, setModelTokens] = React.useState<ModelTokenStat[]>([]);
+  const [sessionCostModels, setSessionCostModels] = React.useState<{ scope: string; models: ModelTokenStat[] }>({
+    scope: "",
+    models: [],
+  });
   const [llmResolutions, setLLMResolutions] = React.useState<TaskLLMResolutions | null>(null);
   // Pending intercept requests for this task — used to show warning icons on sessions.
   const [pendingIntercepts, setPendingIntercepts] = React.useState<InterceptApprovalRow[]>([]);
@@ -434,6 +438,8 @@ export function useSessionsState(taskId: string) {
   // ── task token total (whole task, all agents) ───────────────────────────────────
   usePolling(
     async (alive) => {
+      const targetSession = activeKeyRef.current;
+      const wantSessionCost = targetSession === "plan" || targetSession.startsWith("main:");
       await Promise.all([
         api
           .tokenStats(taskId)
@@ -453,6 +459,19 @@ export function useSessionsState(taskId: string) {
           .catch(() => {
             // 按模型计费台账不可用时保留现有成本，不阻断 token 快照轮询。
           }),
+        ...(wantSessionCost
+          ? [
+              api
+                .tokensByModel(taskId, targetSession)
+                .then((r) => {
+                  if (!alive() || activeKeyRef.current !== targetSession) return;
+                  setSessionCostModels({ scope: `${taskId}|${targetSession}`, models: r.models });
+                })
+                .catch(() => {
+                  // 单会话成本台账不可用时保留现有值。
+                }),
+            ]
+          : []),
       ]);
     },
     5000,
@@ -552,6 +571,7 @@ export function useSessionsState(taskId: string) {
     setHasLoadedOlderIntentsPage(false);
     setTokenAccounting(emptyTokenAccounting());
     setModelTokens([]);
+    setSessionCostModels({ scope: "", models: [] });
     setLLMResolutions(null);
     setSseLive(false);
     setPlannerMessage("");
@@ -1093,10 +1113,30 @@ export function useSessionsState(taskId: string) {
     }
   }, [activeKey]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mainBusy and plannerBusy refresh session cost as turns finish.
+  React.useEffect(() => {
+    if (!isMain && !isPlanner) return;
+    let alive = true;
+    const targetSession = activeKey;
+    api
+      .tokensByModel(taskId, targetSession)
+      .then((r) => {
+        if (!alive) return;
+        setSessionCostModels({ scope: `${taskId}|${targetSession}`, models: r.models });
+      })
+      .catch(() => {
+        // 单会话成本台账不可用时保留当前展示。
+      });
+    return () => {
+      alive = false;
+    };
+  }, [taskId, activeKey, isMain, isPlanner, mainBusy, plannerBusy]);
+
   // MAX_KEEP bounds one session; this bounds the whole open-session set.
   // Check at most every two seconds: summing every session on every SSE frame
   // would make the memory guard itself a source of render work.
   const capCheckedAtRef = React.useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: store updates drive throttled session eviction checks.
   React.useEffect(() => {
     const now = Date.now();
     if (now - capCheckedAtRef.current < 2000) return;
@@ -1199,6 +1239,17 @@ export function useSessionsState(taskId: string) {
   const taskCost = React.useMemo(
     () => formatTaskCostSummary(summarizeModelTokens(modelTokens), { compact: true }),
     [modelTokens],
+  );
+  const sessionScope = `${taskId}|${activeKey}`;
+  const sessionCost = React.useMemo(
+    () =>
+      isMain || isPlanner
+        ? formatTaskCostSummary(
+            summarizeModelTokens(sessionCostModels.scope === sessionScope ? sessionCostModels.models : []),
+            { compact: true },
+          )
+        : undefined,
+    [isMain, isPlanner, sessionCostModels, sessionScope],
   );
   const tokenTotal = {
     i: activeTokens.input_tokens,
@@ -1594,6 +1645,7 @@ export function useSessionsState(taskId: string) {
     latestTodoSeq,
     tokenForSession,
     activeTokens,
+    sessionCost,
     tokenTotal,
     runDuration,
     contentRef,

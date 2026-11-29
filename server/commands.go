@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,12 +87,41 @@ func (s *Server) pgTokenByModel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "missing task")
 		return
 	}
+	sess := strings.TrimSpace(r.URL.Query().Get("session"))
+	if strings.HasPrefix(sess, "main:") {
+		seg, err := strconv.Atoi(strings.TrimPrefix(sess, "main:"))
+		if err != nil || seg < 0 {
+			writeErr(w, 400, "invalid session")
+			return
+		}
+	}
 	pg := s.m.PG()
 	if pg == nil {
 		writeJSON(w, 200, map[string]any{"models": []db.ModelTokenStat{}})
 		return
 	}
-	models, err := pg.TokenByModel(id)
+	var (
+		models []db.ModelTokenStat
+		err    error
+	)
+	if sess == "" {
+		models, err = pg.TokenByModel(id)
+	} else if sess == "plan" || sess == "main" || strings.HasPrefix(sess, "main:") {
+		taskID := id
+		expID := db.ParseExpID(id)
+		if t := s.m.ResolveTask(id); t != nil {
+			taskID = t.ID
+			expID = t.ExpID
+			if sess == "main" && t.Store != nil {
+				if curSeg, segErr := t.Store.CurrentMainSeg(); segErr == nil && curSeg >= 0 {
+					sess = fmt.Sprintf("main:%d", curSeg)
+				}
+			}
+		}
+		models, err = pg.SessionTokensByModel(taskID, expID, sess)
+	} else {
+		models = []db.ModelTokenStat{}
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

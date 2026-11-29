@@ -148,6 +148,21 @@ func (s *Server) pgGetConversation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, conversationListItem{Conversation: c, Running: running})
 }
 
+// pgConversationTokensByModel returns per-model token usage and USD cost for one
+// standalone conversation, sourced from the always-on llm_usage ledger.
+func (s *Server) pgConversationTokensByModel(w http.ResponseWriter, r *http.Request) {
+	pg, c, ok := s.convByID(w, r)
+	if !ok {
+		return
+	}
+	models, err := pg.ConversationTokensByModel(c.ID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"models": models})
+}
+
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {

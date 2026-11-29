@@ -85,6 +85,7 @@ GET /api/conversations/{id}/events	server.(*Server).conversationEvents-fm
 GET /api/conversations/{id}/messages	server.(*Server).pgConversationMessages-fm
 GET /api/conversations/{id}/messages/{seq}	server.(*Server).pgConversationMsgDetail-fm
 GET /api/conversations/{id}/side-questions	server.(*Server).registerSideRoutes.func1
+GET /api/conversations/{id}/tokens	server.(*Server).pgConversationTokensByModel-fm
 GET /api/cost-budgets	server.(*Server).listCostBudgets-fm
 GET /api/costs	server.(*Server).costSummary-fm
 GET /api/credential-attempts	server.(*Server).listCredentialAttempts-fm

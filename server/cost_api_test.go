@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -134,5 +135,64 @@ func TestLLMPriceOffpeakCalendarAndHolidaysAPI(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("deepseek-chat-test missing in /api/costs response: %v", byModel)
+	}
+
+	// 4. Verify per-session (?session=plan|main:0) and per-conversation (/api/conversations/{id}/tokens) cost APIs
+	conv, err := m.pg.CreateConversation("assistant", "api-cost-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convSID := fmt.Sprintf("conv-%d", conv.ID)
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM llm_usage WHERE task_id='88' OR session_id=$1`, convSID)
+		_ = m.pg.DeleteConversation(conv.ID)
+	})
+	for _, u := range []db.LLMUsage{
+		{TaskID: "88", ExplorationID: 88, Worker: "planner", SessionID: "exp88-planner", Model: "deepseek-chat-test", InputTokens: 1_000_000},
+		{TaskID: "88", ExplorationID: 88, Worker: "main", SessionID: "exp88-main", Model: "deepseek-chat-test", OutputTokens: 500_000},
+		{TaskID: "88", ExplorationID: 88, Worker: "worker", SessionID: "exp88-worker-i1", Model: "deepseek-chat-test", InputTokens: 2_000_000},
+		{Worker: "assistant", SessionID: convSID, Model: "deepseek-chat-test", InputTokens: 1_000_000},
+	} {
+		if err := m.pg.InsertLLMUsage(&u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	thu := time.Date(2026, 10, 8, 14, 0, 0, 0, loc).UTC()
+	if _, err := m.pg.Exec(`UPDATE llm_usage SET ts=$1 WHERE task_id='88' OR session_id=$2`, thu, convSID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url      string
+		wantCode int
+		wantCost float64
+		empty    bool
+	}{
+		{"/api/llm/records/by-model?task=88&session=plan", 200, 10, false},
+		{"/api/llm/records/by-model?task=88&session=main:0", 200, 10, false},
+		{"/api/llm/records/by-model?task=88&session=intent:1", 200, 0, true},
+		{"/api/llm/records/by-model?task=88&session=main:bad", 400, 0, true},
+		{fmt.Sprintf("/api/conversations/%d/tokens", conv.ID), 200, 10, false},
+	} {
+		c, resp := do("GET", tc.url, nil)
+		if c != tc.wantCode {
+			t.Fatalf("GET %s = %d, want %d (%v)", tc.url, c, tc.wantCode, resp)
+		}
+		if tc.wantCode != 200 {
+			continue
+		}
+		models, _ := resp["models"].([]any)
+		if tc.empty {
+			if len(models) != 0 {
+				t.Fatalf("GET %s expected empty models, got %v", tc.url, models)
+			}
+			continue
+		}
+		if len(models) != 1 {
+			t.Fatalf("GET %s expected 1 model row, got %v", tc.url, models)
+		}
+		row := models[0].(map[string]any)
+		if math.Abs(row["cost_usd"].(float64)-tc.wantCost) > 0.0001 {
+			t.Fatalf("GET %s cost_usd = %v, want %v", tc.url, row["cost_usd"], tc.wantCost)
+		}
 	}
 }

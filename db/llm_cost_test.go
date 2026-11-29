@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -560,5 +561,80 @@ func TestCostSummaryWeekendsAndCNHolidays(t *testing.T) {
 	//  Total = 84
 	if math.Abs(byTask[0].CostUSD-84) > 0.0001 {
 		t.Fatalf("weekend/holiday-only without daily windows = %.2f, want 84", byTask[0].CostUSD)
+	}
+}
+
+func TestSessionAndConversationTokensByModel(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer d.Close()
+
+	oldPrices, err := d.ListLLMPrices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restorePrices := make([]LLMPrice, 0, len(oldPrices))
+	for _, p := range oldPrices {
+		restorePrices = append(restorePrices, *p)
+	}
+
+	taskID := "session-conv-cost-task"
+	model := "session-cost-model"
+	if err := d.ReplaceLLMPrices([]LLMPrice{{
+		Model: model, InputPerMillion: 10, OutputPerMillion: 20, CacheReadPerMillion: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := d.CreateConversation("assistant", "cost-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.ReplaceLLMPrices(restorePrices)
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1 OR session_id=$2`, taskID, fmt.Sprintf("conv-%d", conv.ID))
+		_ = d.DeleteConversation(conv.ID)
+	})
+
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	ts := time.Date(2026, 11, 26, 14, 0, 0, 0, loc).UTC()
+	rows := []LLMUsage{
+		{TaskID: taskID, ExplorationID: 77, Worker: "goals", SessionID: "exp77-goals", Model: model, InputTokens: 1_000_000},
+		{TaskID: taskID, ExplorationID: 77, Worker: "planner", SessionID: "exp77-planner", Model: model, InputTokens: 2_000_000},
+		{TaskID: taskID, ExplorationID: 77, Worker: "verify_evidence", SessionID: "exp77-planner-s1", Model: model, InputTokens: 500_000},
+		{TaskID: taskID, ExplorationID: 77, Worker: "main", SessionID: "exp77-main", Model: model, InputTokens: 1_000_000},
+		{TaskID: taskID, ExplorationID: 77, Worker: "main", SessionID: "exp77-main-s1", Model: model, OutputTokens: 500_000},
+		{TaskID: taskID, ExplorationID: 77, Worker: "worker", SessionID: "exp77-worker-i9", Model: model, InputTokens: 4_000_000},
+		{Worker: "assistant", SessionID: fmt.Sprintf("conv-%d", conv.ID), Model: model, OutputTokens: 1_000_000},
+	}
+	for i := range rows {
+		if err := d.InsertLLMUsage(&rows[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`UPDATE llm_usage SET ts=$1 WHERE task_id=$2 OR session_id=$3`, ts, taskID, fmt.Sprintf("conv-%d", conv.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	planStats, err := d.SessionTokensByModel(taskID, 77, "plan")
+	if err != nil || len(planStats) != 1 || math.Abs(planStats[0].CostUSD-35) > 0.0001 {
+		t.Fatalf("plan cost = %+v (err=%v), want $35", planStats, err)
+	}
+	main0Stats, err := d.SessionTokensByModel(taskID, 77, "main:0")
+	if err != nil || len(main0Stats) != 1 || math.Abs(main0Stats[0].CostUSD-10) > 0.0001 {
+		t.Fatalf("main:0 cost = %+v (err=%v), want $10", main0Stats, err)
+	}
+	main1Stats, err := d.SessionTokensByModel(taskID, 77, "main:1")
+	if err != nil || len(main1Stats) != 1 || math.Abs(main1Stats[0].CostUSD-10) > 0.0001 {
+		t.Fatalf("main:1 cost = %+v (err=%v), want $10", main1Stats, err)
+	}
+	workerStats, err := d.SessionTokensByModel(taskID, 77, "intent:9")
+	if err != nil || len(workerStats) != 0 {
+		t.Fatalf("worker session query should return empty, got %+v (err=%v)", workerStats, err)
+	}
+	convStats, err := d.ConversationTokensByModel(conv.ID)
+	if err != nil || len(convStats) != 1 || math.Abs(convStats[0].CostUSD-20) > 0.0001 {
+		t.Fatalf("conversation cost = %+v (err=%v), want $20", convStats, err)
 	}
 }

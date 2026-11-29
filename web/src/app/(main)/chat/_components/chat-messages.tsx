@@ -24,8 +24,8 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { pollConversationTail } from "@/lib/conversation-tail";
 import { rememberInputHistory } from "@/lib/input-history";
 import { isBtwCommand } from "@/lib/side-questions";
-import { cacheHitRate } from "@/lib/token-stats";
-import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
+import { cacheHitRate, formatTaskCostSummary, summarizeModelTokens } from "@/lib/token-stats";
+import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile, ModelTokenStat } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { fmtBytes, fmtTokens, HISTORY_PAGE } from "./chat-helpers";
@@ -659,6 +659,29 @@ export function ChatView({
     return { i: I, o: O, cr: CR, turns, any: I + O + CR > 0 };
   }, [messages]);
 
+  const [sessionCostState, setSessionCostState] = React.useState<{ convId: number; models: ModelTokenStat[] }>({
+    convId: 0,
+    models: [],
+  });
+  const sessionModels = sessionCostState.convId === conv.id ? sessionCostState.models : [];
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tokenTotal.turns and running trigger fresh cost loads when turns progress or settle.
+  React.useEffect(() => {
+    const controller = new AbortController();
+    api
+      .conversationTokensByModel(conv.id, controller.signal)
+      .then((r) => {
+        if (!controller.signal.aborted) setSessionCostState({ convId: conv.id, models: r.models ?? [] });
+      })
+      .catch(() => {
+        // 按模型计费台账不可用时保留当前成本，不影响对话流展示。
+      });
+    return () => controller.abort();
+  }, [conv.id, tokenTotal.turns, running]);
+  const convCost = React.useMemo(
+    () => formatTaskCostSummary(summarizeModelTokens(sessionModels), { compact: true }),
+    [sessionModels],
+  );
+
   // pickFiles uploads into this conversation's session dir (sessions/conv-<id>/
   // uploads/) and queues the returned metadata to send with the next message.
   async function pickFiles(files: File[]) {
@@ -734,13 +757,16 @@ export function ChatView({
               {tokenTotal.turns} 轮
             </span>
           )}
-          {tokenTotal.any && (
+          {(tokenTotal.any || sessionModels.length > 0) && (
             <span
-              title="输入 / 缓存读取 / 输出 Token（缓存命中率 = 缓存读 / 输入）"
-              className="min-w-0 truncate tabular-nums"
+              title="输入 / 缓存读取 / 输出 Token（命中 = 缓存读 / 输入）"
+              className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-2 tabular-nums"
             >
-              输入 {fmtTokens(tokenTotal.i)} · 缓存 {fmtTokens(tokenTotal.cr)} · 输出 {fmtTokens(tokenTotal.o)} ·
-              缓存命中 {cacheHitRate(tokenTotal.cr, tokenTotal.i)}
+              <span>
+                输入 {fmtTokens(tokenTotal.i)} · 缓存 {fmtTokens(tokenTotal.cr)} · 输出 {fmtTokens(tokenTotal.o)} · 命中{" "}
+                {cacheHitRate(tokenTotal.cr, tokenTotal.i)}
+              </span>
+              <span title={convCost.title}>· 成本 {convCost.text}</span>
             </span>
           )}
         </div>

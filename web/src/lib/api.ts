@@ -2527,6 +2527,8 @@ export const api = {
     await checkManualImages("session", String(id), attachments);
     return post<{ status: string }>(`/conversations/${id}/messages`, { message, attachments });
   },
+  conversationTokensByModel: (id: number, signal?: AbortSignal) =>
+    get<{ models: ModelTokenStat[] }>(`/conversations/${id}/tokens`, { signal }),
   stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "", append = "") =>
     put<{ version: number }>(`/agents/${key}/prompt`, { template, append, note }),
@@ -2907,8 +2909,11 @@ export const api = {
   llmRecordsDeleteTask: (task: string) => del<{ deleted: number }>(`/llm/records?task=${encodeURIComponent(task)}`),
   // 按模型聚合本任务的 token 用量（来自常开的 llm_usage 计量账本，逐次调用精确，
   // per-agent 绑定 / 轮询 / 中断消耗都覆盖）。
-  tokensByModel: (task: string) =>
-    get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+  tokensByModel: (task: string, session?: string) => {
+    const q = new URLSearchParams({ task });
+    if (session) q.set("session", session);
+    return get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?${q.toString()}`);
+  },
 
   // ---- 一键更新 ----
   // 检查以后端为准：下载是后端做的，浏览器能连 GitHub 而服务器连不上的情况很常见

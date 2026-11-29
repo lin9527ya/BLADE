@@ -1885,32 +1885,42 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
 
-  // ── 按模型 token 用量（demo：一条示例）──
-  if (path === "/llm/records/by-model")
+  // ── 按模型 token 用量（demo：整任务与单会话示例）──
+  if (path === "/llm/records/by-model") {
+    const sess = q.get("session") ?? "";
+    if (sess && sess !== "plan" && !sess.startsWith("main")) {
+      return { models: [] };
+    }
+    const factor = sess === "plan" ? 0.35 : sess.startsWith("main") ? 0.12 : 1;
     return {
       models: [
         {
           model: "claude-opus-4-6",
-          calls: 42,
-          input_tokens: 1250000,
-          output_tokens: 86000,
-          cache_read_tokens: 940000,
-          cache_write_tokens: 120000,
-          cost_usd: 11.45,
+          calls: Math.max(1, Math.round(42 * factor)),
+          input_tokens: Math.round(1250000 * factor),
+          output_tokens: Math.round(86000 * factor),
+          cache_read_tokens: Math.round(940000 * factor),
+          cache_write_tokens: Math.round(120000 * factor),
+          cost_usd: Number((11.45 * factor).toFixed(4)),
           priced: true,
         },
-        {
-          model: "claude-haiku-4-5",
-          calls: 18,
-          input_tokens: 320000,
-          output_tokens: 24000,
-          cache_read_tokens: 180000,
-          cache_write_tokens: 20000,
-          cost_usd: 0.27,
-          priced: true,
-        },
+        ...(factor === 1
+          ? [
+              {
+                model: "claude-haiku-4-5",
+                calls: 18,
+                input_tokens: 320000,
+                output_tokens: 24000,
+                cache_read_tokens: 180000,
+                cache_write_tokens: 20000,
+                cost_usd: 0.27,
+                priced: true,
+              },
+            ]
+          : []),
       ],
     };
+  }
 
   // ── 工作空间文件管理器（demo：静态示例树；写/建/删走下方写兜底 {ok:true}）──
   if (path === "/workspace/list") return D.workspaceList(q.get("path") ?? "");
@@ -2833,6 +2843,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const msgs = mockRetestMessages[Number(seg[1])] ?? D.conversationMessages[Number(seg[1])] ?? [];
     const a = msgs.find((x) => x.seq === Number(seg[3]));
     return { detail: a?.detail ?? a?.summary ?? "" };
+  }
+  if (seg[0] === "conversations" && seg[2] === "tokens" && seg.length === 3 && m === "GET") {
+    return {
+      models: [
+        {
+          model: "claude-opus-4-6",
+          calls: 6,
+          input_tokens: 48000,
+          output_tokens: 3200,
+          cache_read_tokens: 36000,
+          cache_write_tokens: 4000,
+          cost_usd: 0.42,
+          priced: true,
+        },
+      ],
+    };
   }
   if (seg[0] === "conversations" && seg[2] === "messages" && m === "POST") return { status: "ok" };
   if (seg[0] === "conversations" && seg[2] === "stop") {
