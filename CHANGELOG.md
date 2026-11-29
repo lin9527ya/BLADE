@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+## [0.9.35] - 2026-11-29
+
+### LLM 峰谷计费、节假日日历与会话成本可视化
+
+- **周末与法定节假日全天谷时计费**：新增模型级 `offpeak_weekends`、`offpeak_cn_holidays` 与调休补班日策略（内置 2025–2027 年国务院放假与调休安排），支持按各模型配置时区判定全天谷时或日内谷时窗口；前端模型价格表新增「套用 DeepSeek 峰谷规则」预设与节假日日历管理弹窗，支持自定义添加/覆盖年份与日期。
+- **单会话 / 对话成本与全中文统计栏**：按 `llm_usage` 台账分别为任务内主 Agent 会话、Planner 会话及独立 `/chat` 对话补充精确「成本」核算接口与右上角展示（Worker 保持仅展示 token 与命中率），并将对话与会话详情页右上角英文/混合标签统一为中文「输入 / 缓存 / 输出 / 命中 / 成本」。
+
+### Agent 提示词增强、Skill 打包导出与控制台能力扩展
+
+- **Agent 角色追加提示词全链路支持**：前端开放角色 `PromptAppend` 配置编辑、生效预览与一键复位（可选仅还原基础模板而保留角色追加设定）。
+- **Skill 压缩包下载与多包批量安装**：新增单 Skill 下载（`GET /api/skills/{name}/download`）与全部打包导出（`GET /api/skills/download`），保留脚本权限与 UTF-8 文件名，并升级 `POST /api/skills/upload` 支持直接导入含多个 Skill 的压缩包，方便跨主机迁移与同步至 VPS。
+- **控制台与黑板能力增强**：新增管理端 HTTPS / TLS、LLM 请求/响应审计记录策略、升级进度恢复、人工聊天读图、移动端隔离样本核验、任务总览目标证据复核，并减少黑板概览及事件分页重复查询。
+
+### 依赖安全与 CI 修复
+
+- 将 `golang.org/x/image` 由 `v0.35.0` 升级至 `v0.48.0`，解决 `govulncheck` 检出的 `GO-2026-6222`、`GO-2026-5061`、`GO-2026-4961` 漏洞。
+- 修复 `llmrec/body_policy_test.go` 未使用嵌入字段触发的 `staticcheck` `U1000` 告警与 `TestSessionAndConversationTokensByModel` 清理顺序问题，保证本地与 GitHub Actions CI 全流程通过。
+
 ## [0.9.34] - 2026-11-28
 
 ### 移动 APP 与微信小程序全流程渗透
