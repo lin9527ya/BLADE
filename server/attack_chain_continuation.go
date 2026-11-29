@@ -69,7 +69,7 @@ func (sc *Scheduler) fireAttackChainContinuation(events []db.TaskEvent) {
 			continue
 		}
 		evs := byTask[taskID]
-		t.NotifyHint([]string{attackChainContinuationText(evs)})
+		t.NotifyAttackChainHint(attackChainContinuationText(evs))
 		sc.s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",

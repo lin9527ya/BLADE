@@ -374,7 +374,7 @@ func (e *Engine) sweepExpiredLeases(t *Task) {
 		e.emitActivity(t, db.Activity{NodeID: &uid, Worker: "system", Kind: "system",
 			Summary: "意图租约到期回收",
 			Detail:  fmt.Sprintf("owner=%s 心跳停止超过 %s，意图已退回 open 重新领取（worker 从既有 transcript 续跑，已写入的产出保留）", l.Owner, db.IntentLeaseTTL)})
-		t.Notify() // 图里出现了重新可领的意图 → 唤醒 planner
+		t.NotifyRequeued(l.IntentID, "意图租约到期回收，退回 open 重新领取") // 图里出现了重新可领的意图 → 结构化唤醒 planner & workers
 	}
 }
 

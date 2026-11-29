@@ -606,6 +606,15 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 		case "capability_fact", "lead_fact":
 			label := map[string]string{"capability_fact": "高价值能力事实", "lead_fact": "旁路线索事实"}[ev.Kind]
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d 写回了%s #%d：%s。这是高优先级发散信号，优先判断是否立即补方向/并行验证。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
+		case "surface_fact":
+			b.WriteString(fmt.Sprintf("\n- 意图 #%d 记录了新暴露面观察 #%d：%s。结合现有态势评估是否值得补新入口意图。", ev.IntentID, ev.FactID, clipLine(ev.Summary, 240)))
+		case "candidate_closed", "open_proof_gap":
+			label := map[string]string{"candidate_closed": "候选闭合", "open_proof_gap": "存疑待补证候选"}[ev.Kind]
+			b.WriteString(fmt.Sprintf("\n- 意图 #%d 写回了%s #%d：%s（可用 node_detail 查看反证/缺口）。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
+		case "attack_chain_hint":
+			if detail := strings.TrimSpace(ev.Detail); detail != "" {
+				b.WriteString("\n- " + detail)
+			}
 		case "foothold", "credential":
 			label := map[string]string{"foothold": "据点", "credential": "凭据"}[ev.Kind]
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d 记录了新的%s #%d：%s。立即检查能否据此并行推进横向/提权/利用，不要等下一轮普通事实批次。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
@@ -1722,6 +1731,8 @@ func TriggerPriority(kind string) int {
 		return 2
 	case "facts_batch", "assets_batch", "fact", "asset":
 		return 0
+	case "surface_fact", "candidate_closed", "open_proof_gap", "attack_chain_hint":
+		return 1
 	default:
 		return 1
 	}

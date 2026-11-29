@@ -3362,9 +3362,17 @@ func (t *ToolSet) closeCandidate() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		if t.notifyFinding != nil {
+		closeKind := "candidate_closed"
+		if a.Outcome == db.FindingOpenProofGap {
+			closeKind = "open_proof_gap"
+		}
+		closeSummary := fmt.Sprintf("候选闭合（%s）：%s", a.Outcome, a.Candidate)
+		switch {
+		case t.notifyFact != nil:
+			t.notifyFact(closeKind, intentID, rec.NodeID, closeSummary, pidList(a.AssetIDs))
+		case t.notifyFinding != nil:
 			t.notifyFinding(intentID, a.Candidate)
-		} else if t.notify != nil {
+		case t.notify != nil:
 			t.notify()
 		}
 		t.writes.Findings++
@@ -3471,6 +3479,28 @@ func hasCapabilityEnables(enables []string) bool {
 	return false
 }
 
+// hasBreakthroughEnable distinguishes true capability breakthroughs (credential/
+// foothold/access) from ordinary attack-surface observations ("surface"), so
+// routine surface recon batches cleanly instead of interrupting busy workers.
+func hasBreakthroughEnable(enables []string) bool {
+	for _, e := range enables {
+		switch strings.ToLower(strings.TrimSpace(e)) {
+		case "credential", "foothold", "access":
+			return true
+		}
+	}
+	return false
+}
+
+func hasSurfaceEnable(enables []string) bool {
+	for _, e := range enables {
+		if strings.EqualFold(strings.TrimSpace(e), "surface") {
+			return true
+		}
+	}
+	return false
+}
+
 // hasActionableEnable is the older name used by the bounded blackboard view.
 // Keep it as a thin alias so both call sites agree on which enables are actionable.
 func hasActionableEnable(enables []string) bool { return hasCapabilityEnables(enables) }
@@ -3537,7 +3567,7 @@ func factNotifyUrgency(kind string) int {
 		return 3
 	case "capability_fact", "lead_fact", "proposal":
 		return 2
-	case "negative_fact":
+	case "negative_fact", "surface_fact", "candidate_closed", "open_proof_gap":
 		return 1
 	default:
 		return 0
@@ -3640,10 +3670,12 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 				kind = "supersede"
 			} else if pol == factPolarityNeg {
 				kind = "negative_fact"
-			} else if hasCapabilityEnables(enables) {
+			} else if hasBreakthroughEnable(enables) {
 				kind = "capability_fact"
 			} else if len(leads) > 0 {
 				kind = "lead_fact"
+			} else if hasSurfaceEnable(enables) {
+				kind = "surface_fact"
 			}
 		}
 		notify = &pendingFactNotify{kind: kind, intentID: intent, factID: id, summary: it.Summary, assetIDs: pidList(it.AssetIDs)}

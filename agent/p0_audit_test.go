@@ -178,3 +178,25 @@ func TestBuiltinToolListsHaveNoDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordFactSurfaceRoutesAsSurfaceFactAndBreakthroughsStayCapability(t *testing.T) {
+	tools, _, _ := newToolWorker(t)
+	var kinds []string
+	tools.SetNotifyFact(func(kind string, _, _ int64, _ string, _ []int64) {
+		kinds = append(kinds, kind)
+	})
+
+	out := callTool(t, tools.WorkerTools(), "record_fact",
+		`{"summary":"发现后台管理登录入口 /admin","evidence":"GET /admin -> 200","confidence":"observed","enables":["surface"]}`)
+	if !strings.HasPrefix(out, "fact recorded: ") {
+		t.Fatalf("record_fact surface failed: %s", out)
+	}
+	out = callTool(t, tools.WorkerTools(), "record_fact",
+		`{"summary":"获取管理员接口 Access Token","evidence":"POST /api/token -> 200","confidence":"observed","enables":["access"]}`)
+	if !strings.HasPrefix(out, "fact recorded: ") {
+		t.Fatalf("record_fact access failed: %s", out)
+	}
+	if len(kinds) != 2 || kinds[0] != "surface_fact" || kinds[1] != "capability_fact" {
+		t.Fatalf("got notifyFact kinds = %v, want [surface_fact capability_fact]", kinds)
+	}
+}

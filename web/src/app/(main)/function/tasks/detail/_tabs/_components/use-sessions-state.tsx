@@ -1001,7 +1001,14 @@ export function useSessionsState(taskId: string) {
     [store],
   );
   const currentMainKey = mainSessionKey(currentSeg);
-  const plannerLive = plannerRunningState ?? recentLive("plan");
+  const planItems = store.plan?.items ?? [];
+  const planLast = planItems[planItems.length - 1];
+  const planSettled =
+    !!planLast &&
+    (planLast.kind === "result" ||
+      (planLast.kind === "text" &&
+        (planLast.is_error || planLast.summary === "（本轮规划已停止，可继续发送下一条提示）")));
+  const plannerLive = !planSettled && (plannerRunningState ?? recentLive("plan"));
 
   // 只在「有东西正在流式」时才需要周期性重渲染：没有活的会话时，「活」这个渲染期判断
   // （recentLive 读 Date.now()）不会随时间改变，周期重渲染纯属浪费。此前是无条件每 1.5
@@ -1011,9 +1018,10 @@ export function useSessionsState(taskId: string) {
   // 有新活动进来（store 变化）会重新渲染，那时 anyLive 转真、那个 1.5 秒的 tick 自己接回来。
   const anyLive =
     sending ||
+    plannerSending ||
     mainChatRunning === true ||
-    plannerRunningState === true ||
-    Object.keys(store).some((k) => recentLive(k));
+    plannerLive ||
+    Object.keys(store).some((k) => k !== "plan" && recentLive(k));
   usePolling(() => setTick((t) => t + 1), anyLive ? 1500 : 0);
 
   // Which main segment is streaming RIGHT NOW. A main turn is serialized per task, so at
@@ -1090,7 +1098,7 @@ export function useSessionsState(taskId: string) {
   const activeSettled =
     !!activeLast && (activeLast.kind === "result" || (activeLast.kind === "text" && activeLast.is_error));
   const mainBusy = isMain && (sending || (!activeSettled && (mainChatRunning ?? recentLive(activeKey))));
-  const plannerBusy = isPlanner && (plannerSending || (plannerRunningState ?? recentLive("plan")));
+  const plannerBusy = isPlanner && (plannerSending || plannerLive);
   // 折叠态（手机端）标题栏要替代整张列表：显示当前会话名 + 其它会话的未读合计，
   // 否则收起后既不知道自己在看哪个会话，也看不到别处有新消息。
   const activeDisplayTitle =

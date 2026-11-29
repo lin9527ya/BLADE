@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -122,5 +123,32 @@ func TestReportFindingStoresConfidence(t *testing.T) {
 	res, err = tool.Call(context.Background(), json.RawMessage(`{"vulnclass":"xss","severity":"low","summary":"legacy","evidence":"y"}`), nil)
 	if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
 		t.Fatalf("unlabeled legacy call must pass: %v %s", err, res.Flatten())
+	}
+}
+
+func TestCloseCandidateRoutesViaNotifyFactWhenWired(t *testing.T) {
+	tools, _, intent := newToolWorker(t)
+	var findingCalls int
+	var factKinds []string
+	tools.SetNotifyFinding(func(int64, string) { findingCalls++ })
+	tools.SetNotifyFact(func(kind string, _, _ int64, _ string, _ []int64) {
+		factKinds = append(factKinds, kind)
+	})
+
+	out := callTool(t, tools.WorkerTools(), "close_candidate", fmt.Sprintf(
+		`{"candidate":"/login 参数疑似 SQLi","outcome":"ruled_out","counterevidence":"服务端使用预编译语句","confidence":"high","intent_id":%d}`, intent))
+	if !strings.HasPrefix(out, "candidate closed: ruled_out") {
+		t.Fatalf("unexpected close_candidate output: %s", out)
+	}
+	out = callTool(t, tools.WorkerTools(), "close_candidate", fmt.Sprintf(
+		`{"candidate":"/export 接口疑似越权","outcome":"open_proof_gap","proof_gap":"缺少第二个普通账号会话","confidence":"low","intent_id":%d}`, intent))
+	if !strings.HasPrefix(out, "candidate closed: open_proof_gap") {
+		t.Fatalf("unexpected open_proof_gap output: %s", out)
+	}
+	if findingCalls != 0 {
+		t.Fatalf("close_candidate must not invoke notifyFinding when notifyFact is wired, got %d", findingCalls)
+	}
+	if len(factKinds) != 2 || factKinds[0] != "candidate_closed" || factKinds[1] != "open_proof_gap" {
+		t.Fatalf("close_candidate notifyFact kinds = %v, want [candidate_closed open_proof_gap]", factKinds)
 	}
 }

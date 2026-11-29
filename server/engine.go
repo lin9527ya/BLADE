@@ -353,7 +353,7 @@ func (e *Engine) AbortDelete(taskID string, keepPaused bool) {
 	e.deleteMu.Unlock()
 	if !keepPaused && e.m != nil {
 		if t, ok := e.m.Task(taskID); ok {
-			t.Notify()
+			e.notifyPlannerIfNeeded(t)
 		}
 	}
 }
@@ -644,8 +644,26 @@ func (e *Engine) Resume(t *Task) {
 	e.paused.Delete(t.ID)
 	// 恢复 = 重新开始计时（暂停时已经结算过，这里开新段）。
 	e.m.StartTaskRunSegment(t.ID)
-	t.Notify()
+	e.notifyPlannerIfNeeded(t)
 	t.NotifyWorkers()
+}
+
+// notifyPlannerIfNeeded wakes the planner only when pending events exist or
+// workers/claimable queue are empty (avoiding spurious timerless bare wakes).
+func (e *Engine) notifyPlannerIfNeeded(t *Task) {
+	if t == nil {
+		return
+	}
+	if t.HasPendingPlannerEvents() {
+		t.Notify()
+		return
+	}
+	if t.Store != nil {
+		if snap, err := t.Store.IntentDispatchSnapshot(); err == nil && !shouldKickPlanner(snap) {
+			return
+		}
+	}
+	t.Notify()
 }
 
 // execContextFor returns a live per-task context derived from parent, recreating
@@ -1628,7 +1646,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
 		e.deleteMu.RUnlock()
-		t.Notify() // already running — just nudge a planning round
+		e.notifyPlannerIfNeeded(t) // already running — nudge only if events wait or queue starved
 		t.NotifyWorkers()
 		return
 	}
@@ -1700,27 +1718,37 @@ func plannerCacheSafeTimer(interval time.Duration) time.Duration {
 }
 
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
-	interval := plannerCacheSafeTimer(plannerHeartbeatInterval(t))
-	// 心跳定时器在 loop 入口臂 = 从任务 start 计时:即使是跳过首轮 planner 的 seed 任务
-	// (Run 里 frontier 非空不 kick 首轮)、这里一直阻塞,心跳也会在「任务 start + interval」
-	// 触发第一轮规划。之后每次唤醒(边沿/心跳)都重臂 = 距上次任意规划触发的时长。
-	heartbeat := time.NewTimer(interval)
-	defer heartbeat.Stop()
+	recoveryInterval := plannerCacheSafeTimer(plannerHeartbeatInterval(t))
+	// 纯事件驱动：仅当上轮规划因异常失败且自动重试耗尽后，才臂一次恢复定时器兜底；
+	// 任务正常运转期间定时器处于停用状态，杜绝无 Worker 写回时按固定周期递增轮次并空跑 LLM。
+	recoveryTimer := time.NewTimer(recoveryInterval)
+	stopTimer := func(timer *time.Timer) {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
+	stopTimer(recoveryTimer)
+	defer recoveryTimer.Stop()
 
 	// plannerFailRetries：连续规划失败时的自动重试预算。只在失败后 2s 重试一次，
-	// 避免 provider 抖动时整轮规划白等下一次心跳；连续失败就回到心跳节奏，不刷屏。
+	// 避免 provider 抖动时整轮规划白等恢复窗口；连续失败就进入恢复窗口，不刷屏。
 	plannerFailRetries := 0
+	lastRoundFailed := false
 
-	// runRound 跑一轮规划(含 debounce 合并 + 各 guard)。src 仅用于日志区分触发来源。
+	// runRound 跑一轮规划(含突发并发去抖 + 事件门控)。src 仅用于日志区分触发来源。
 	runRound := func(src string) {
-		// 尾沿去抖：每来一个通知就重置计时，把一串「worker 完成 / finding / kill」
-		// 合并成一轮；但最多等 plannerDebounceMax，避免持续的小事件流把规划无限
-		// 后推（旧实现是固定 800ms 窗口，落在窗口边缘的触发会被拖到下一轮）。
-		plannerDebounceMax := 3 * time.Second
-		// ARTEX parity: no dispatch-profile branch; keep the conservative coalescing.
+		// 短突发去抖：把并发同一时刻落库的「worker 完成 / finding / kill」合并成一轮，
+		// 但不再按固定时钟拉起未写回的规划轮次。
+		plannerDebounceMax := 2 * time.Second
 		debounce := e.debounce
-		if debounce < 2*time.Second {
-			debounce = 2 * time.Second
+		if debounce <= 0 {
+			debounce = 800 * time.Millisecond
+		}
+		if plannerDebounceMax < debounce {
+			plannerDebounceMax = debounce
 		}
 		urgent := t.urgentWake.Swap(false) || t.HasUrgentTrigger()
 		if !urgent {
@@ -1840,6 +1868,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			return // goalless 分支永不进入 planner.Plan
 		}
+		// 纯事件门控：若非上轮异常恢复、当前没有任何待消化事件，且 Worker/排队队列并不饥饿
+		// (shouldKickPlanner == false)，说明没有新写回或外部操作，不空增轮次。
+		if !lastRoundFailed && !t.HasPendingPlannerEvents() {
+			if snap, serr := t.Store.IntentDispatchSnapshot(); serr == nil && !shouldKickPlanner(snap) {
+				return
+			}
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -1898,23 +1933,29 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		if err == nil {
 			plannerFailRetries = 0
+			lastRoundFailed = false
 		}
 		switch {
 		case stoppedByUser:
 			plannerFailRetries = 0
+			lastRoundFailed = false
 			log.Printf("[planner] task %s 本轮规划已由操作员手动停止", t.ID)
 			e.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: "（本轮规划已停止，可继续发送下一条提示）"})
 		case contextReset:
 			plannerFailRetries = 0
+			lastRoundFailed = false
 			log.Printf("[planner] task %s 本轮规划已因清空上下文记忆中断，等待干净上下文继续", t.ID)
 		case err != nil && ectx.Err() == nil:
+			lastRoundFailed = true
 			if plannerFailRetries < 1 {
 				plannerFailRetries++
 				log.Printf("[planner] task %s 规划出错（触发事件已放回队列，2s 后自动重试一次）: %v", t.ID, err)
 				time.AfterFunc(2*time.Second, func() { t.Notify() })
 			} else {
-				log.Printf("[planner] task %s 规划连续出错（触发事件已放回队列，回到心跳重试）: %v", t.ID, err)
+				log.Printf("[planner] task %s 规划连续出错（触发事件已放回队列，等待恢复重试或新事件）: %v", t.ID, err)
 			}
+		case err != nil:
+			lastRoundFailed = false
 		case met:
 			// 人工发起的痕迹清理意图可能让已完成任务重新 running；此时所有 goal 仍是 met，
 			// 若直接收官并 cancelExec，会把正在清理的 worker 立刻杀掉。等清理意图收束后
@@ -1953,13 +1994,17 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case <-ctx.Done():
 			return
 		case <-t.notify:
-			runRound("edge") // worker 结束 / finding / kill / resume / seed 首轮
-		case <-heartbeat.C:
-			// 周期兜底:死锁兜底 + 唤醒去监督飞行中的 worker(steer/kill) + 周期复查。
-			runRound("heartbeat")
+			runRound("edge") // worker 写回/结算 / 突破 / 人工操作 / 队列饥饿
+		case <-recoveryTimer.C:
+			if lastRoundFailed {
+				runRound("recovery")
+			}
 		}
-		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
-		resetPlannerTimer(heartbeat, interval)
+		if lastRoundFailed {
+			resetPlannerTimer(recoveryTimer, recoveryInterval)
+		} else {
+			stopTimer(recoveryTimer)
+		}
 	}
 }
 
@@ -1982,13 +2027,22 @@ func (e *Engine) workerDispatcher(ctx context.Context, t *Task) {
 			}
 			limit := e.taskConcurrencyLimit(t)
 			e.setTaskWorkers(t.ID, limit)
-			if int(active.Load()) >= limit {
+			runningNow := int(active.Load())
+			if runningNow >= limit {
+				t.UpdateRuntimeLoad(runningNow, int(t.claimableHint.Load()), limit)
 				return
 			}
 			intent := e.claimNextIntent(t)
 			if intent == nil {
-				if active.Load() == 0 && e.tryUnparkDeferredForFocus(t, limit) {
+				if runningNow == 0 && e.tryUnparkDeferredForFocus(t, limit) {
 					continue
+				}
+				t.UpdateRuntimeLoad(runningNow, 0, limit)
+				// 队列已无可领意图且场上所有 Worker 均已停下时，把累积中的常规写回事件
+				// 立即冲刷唤醒 Planner，保证零饥饿（运行中 worker 的中间普通事实不会因 800ms
+				// 轮询 ticker 提前惊醒 Planner）。
+				if runningNow == 0 && !e.isSettling(t.ID) && t.HasPendingPlannerEvents() {
+					t.FlushPendingOnIdle()
 				}
 				return
 			}
@@ -2000,7 +2054,9 @@ func (e *Engine) workerDispatcher(ctx context.Context, t *Task) {
 				}
 				return
 			}
-			active.Add(1)
+			newRunning := int(active.Add(1))
+			remainingClaimable := max(0, int(t.claimableHint.Load())-1)
+			t.UpdateRuntimeLoad(newRunning, remainingClaimable, limit)
 			log.Printf("[worker %s] task %s 领取意图 #%d", workerName, t.ID, intent.ID)
 			runTaskRoutine(rt, func(loopCtx context.Context) {
 				defer func() {
@@ -2831,7 +2887,7 @@ func (e *Engine) tryUnparkDeferredForFocus(t *Task, limit int) bool {
 		Kind:    "text",
 		Summary: fmt.Sprintf("当前聚焦队列已排干，自动唤醒 %d 条暂缓支线并触发重规划", len(ids)),
 	})
-	t.Notify()
+	t.NotifyRequeued(ids[0], fmt.Sprintf("焦点队列已排干，自动唤醒 %d 条暂缓支线（%v）", len(ids), ids))
 	return true
 }
 

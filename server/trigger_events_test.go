@@ -81,3 +81,125 @@ func TestHighQueueWatermarkThrottlesRoutineDoneWakes(t *testing.T) {
 		t.Fatal("capability_fact breakthrough should wake immediately even when queue is busy")
 	}
 }
+
+func TestBusyPipelineDefersMidExecutionRoutineWritesWithoutTimers(t *testing.T) {
+	tk := &Task{ID: "9003", notify: make(chan struct{}, 1)}
+	t.Cleanup(tk.StopTimers)
+	tk.UpdateRuntimeLoad(5, 3, 5) // 5/5 workers active + 3 claimable -> busy saturated pipeline
+
+	// Mid-execution routine writebacks & facts/assets should buffer without waking Planner.
+	for i := 0; i < 4; i++ {
+		tk.NotifyFact("surface_fact", 1, int64(10+i), "发现接口", nil)
+		tk.NotifyFact("negative_fact", 1, int64(20+i), "参数不可注入", nil)
+		tk.NotifyFact("lead_fact", 1, int64(30+i), "旁路线索", nil)
+		tk.NotifyFact("proposal", 1, int64(40+i), "提案", nil)
+		tk.NotifyFact("candidate_closed", 1, int64(50+i), "候选排除", nil)
+	}
+	for i := 0; i < lowPriorityFactBatch; i++ {
+		tk.NotifyFact("fact", 1, int64(100+i), "普通事实", nil)
+	}
+	for i := 0; i < lowPriorityAssetBatch; i++ {
+		tk.NotifyAsset("资产更新")
+	}
+	select {
+	case <-tk.notify:
+		t.Fatal("routine mid-execution writebacks during busy pipeline must not wake Planner")
+	default:
+	}
+
+	// First 4 routine worker completions (< doneBatch=5 for 5 workers) remain buffered.
+	for i := 1; i <= 4; i++ {
+		tk.NotifyDone(int64(i), "done")
+		select {
+		case <-tk.notify:
+			t.Fatalf("done #%d below completion batch threshold should buffer", i)
+		default:
+		}
+	}
+
+	// 5th completion hits completion batch event threshold -> single consolidated wake.
+	tk.NotifyDone(5, "done")
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("reaching completion batch threshold must wake Planner once")
+	}
+	if !tk.HasPendingPlannerEvents() {
+		t.Fatal("expected pending events before drain")
+	}
+	evs := tk.drainTriggers()
+	if len(evs) == 0 {
+		t.Fatal("expected consolidated triggers on drain")
+	}
+	if tk.HasPendingPlannerEvents() {
+		t.Fatal("expected no pending events after drain")
+	}
+}
+
+func TestFreeSlotAndIdleFlushAccumulatedEvents(t *testing.T) {
+	tk := &Task{ID: "9004", notify: make(chan struct{}, 1)}
+	t.Cleanup(tk.StopTimers)
+	tk.UpdateRuntimeLoad(3, 0, 5) // 3 running < 5 workers, 0 claimable -> free worker capacity
+
+	tk.NotifyDone(1, "done")
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("NotifyDone with free worker slot and empty queue must wake immediately")
+	}
+	_ = tk.drainTriggers()
+
+	// Buffer routine facts while saturated, then flush when queue drains idle.
+	tk.UpdateRuntimeLoad(5, 2, 5)
+	tk.NotifyFact("surface_fact", 2, 101, "新入口", nil)
+	tk.NotifyFact("fact", 2, 102, "普通事实", nil)
+	if len(tk.notify) != 0 {
+		t.Fatal("expected writes to stay buffered while saturated")
+	}
+	tk.UpdateRuntimeLoad(0, 0, 5)
+	if !tk.FlushPendingOnIdle() {
+		t.Fatal("FlushPendingOnIdle should return true when triggers are buffered")
+	}
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("FlushPendingOnIdle must signal Planner")
+	}
+	_ = tk.drainTriggers()
+	if tk.FlushPendingOnIdle() {
+		t.Fatal("FlushPendingOnIdle with no pending events should return false")
+	}
+}
+
+func TestAttackChainContinuationDoesNotDoubleWakeFinding(t *testing.T) {
+	tk := &Task{ID: "9005", notify: make(chan struct{}, 1)}
+	t.Cleanup(tk.StopTimers)
+
+	tk.NotifyFinding(1, "SQLi in /login")
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("finding must wake immediately")
+	}
+	// Continuation hint while finding trigger is already queued must attach without a second wake.
+	tk.NotifyAttackChainHint("评估下一跳利用")
+	select {
+	case <-tk.notify:
+		t.Fatal("attack_chain_hint must not double-wake while finding is queued")
+	default:
+	}
+
+	evs := tk.drainTriggers()
+	var sawFinding, sawHint bool
+	for _, ev := range evs {
+		if ev.Kind == "finding" {
+			sawFinding = true
+		}
+		if ev.Kind == "attack_chain_hint" {
+			sawHint = true
+		}
+	}
+	if !sawFinding || !sawHint {
+		t.Fatalf("expected both finding and attack_chain_hint in drained batch: %+v", evs)
+	}
+}

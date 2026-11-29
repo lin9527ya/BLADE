@@ -31,18 +31,14 @@ import (
 )
 
 const (
-	// lowPriorityBatchDelay 是普通 fact/asset 写入的合并窗口。finding/矛盾/否定/
-	// done 等语义事件仍然即时唤醒；普通事实只做批量摘要，完整内容始终能从
-	// list_facts/node_detail/list_assets 读到；批次保留事实 id 与来源。
-	lowPriorityBatchDelay = 45 * time.Second
+	// 普通 fact/asset 不再使用定时轮询强行唤醒 planner；保留计数上限以控制单批大小，
+	// 随 worker 结算、突破事件或空闲收敛一次性冲刷。
 	lowPriorityFactBatch  = 25
 	lowPriorityAssetBatch = 10
-	// midPriorityCooldown 是非关键语义跃迁（done/capability_fact/lead_fact/proposal/
-	// negative_fact/supersede）的并发短聚窗口：首条（leading-edge）立即唤醒，5s 内
-	// 突发续增达 midPriorityMaxBatch 或窗口届满时再触发一轮。
+	// midPriorityCooldown 是非忙碌场景下的极短并发去抖窗口；忙碌运行时改由
+	// 真实事件批（完成计数 / 空闲槽位 / 突破事件）驱动，不用时钟定时唤醒。
 	midPriorityCooldown     = 5 * time.Second
 	midPriorityMaxBatch     = 5
-	midPriorityBusyCooldown = 25 * time.Second
 	midPriorityBusyMaxBatch = 10
 	workerCountCacheTTL     = 30 * time.Second
 	// maxPendingTriggers 防止异常事件流把内存队列撑爆；超出时优先丢低价值批次，
@@ -117,11 +113,8 @@ type Task struct {
 	// a burst into one round, so several may pile up before drainTriggers() clears them.
 	trigMu          sync.Mutex
 	pendingTriggers []agent.TriggerEvent
-	// 普通 fact/asset 的合并窗口。它们不逐条 append/Notify：累计到阈值或 45s
-	// 定时器到点后合成一条 facts_batch/assets_batch；drainTriggers 也会先冲刷，
-	// 保证任何一轮 planner 都能看到这批信号。
-	lowPriorityTimer         *time.Timer
-	midPriorityTimer         *time.Timer
+	// 普通 fact/asset 的事件聚合缓冲：纯事件驱动，不再起定时器按时间唤醒；
+	// 在 worker 完成结算、突破事件、队列空槽或显式 drainTriggers 时一次性冲刷。
 	midPriorityCooldownUntil time.Time
 	midPriorityBatchCount    int
 	midPrioritySuppressed    bool
@@ -131,6 +124,7 @@ type Task struct {
 	pendingAssetCount        int
 	pendingAssetSummary      string
 	pendingDropped           int
+	runningHint              atomic.Int32
 	claimableHint            atomic.Int32
 	workerCapHint            atomic.Int32
 	urgentWake               atomic.Bool
@@ -3419,20 +3413,12 @@ func (t *Task) NotifyWorkers() {
 	}
 }
 
-// StopTimers cancels pending trigger coalescing timers on task stop/completion.
+// StopTimers resets trigger coalescing batch counters on task stop/completion.
 func (t *Task) StopTimers() {
 	if t == nil {
 		return
 	}
 	t.trigMu.Lock()
-	if t.lowPriorityTimer != nil {
-		t.lowPriorityTimer.Stop()
-		t.lowPriorityTimer = nil
-	}
-	if t.midPriorityTimer != nil {
-		t.midPriorityTimer.Stop()
-		t.midPriorityTimer = nil
-	}
 	t.midPriorityBatchCount = 0
 	t.midPrioritySuppressed = false
 	t.trigMu.Unlock()
@@ -3449,30 +3435,66 @@ func isCriticalTriggerKind(kind string) bool {
 	}
 }
 
-func (t *Task) flushMidPriority() {
-	if t == nil {
-		return
+func isRoutineMidPriority(ev agent.TriggerEvent) bool {
+	if ev.Kind == "done" {
+		return ev.State == "done" || ev.State == "negative" || ev.State == "no_output" || ev.State == "stopped"
 	}
-	t.trigMu.Lock()
-	t.midPriorityTimer = nil
-	t.midPriorityBatchCount = 0
-	t.midPrioritySuppressed = false
-	wake := len(t.pendingTriggers) > 0
-	if wake {
-		t.midPriorityCooldownUntil = time.Now().Add(midPriorityCooldown)
-	}
-	t.trigMu.Unlock()
-	if wake {
-		t.Notify()
+	switch ev.Kind {
+	case "lead_fact", "surface_fact", "negative_fact", "proposal", "candidate_closed", "open_proof_gap", "attack_chain_hint":
+		return true
+	default:
+		return false
 	}
 }
 
-// UpdateQueueWatermark refreshes cached claimable backlog and concurrency hints used
-// to adapt planner wakeup coalescing under heavy open queues. When the backlog
-// drops low while a deferred mid-priority flush timer is pending, flush early.
-func (t *Task) UpdateQueueWatermark(claimable, workers int) {
+func isMidExecutionRoutineWrite(ev agent.TriggerEvent) bool {
+	switch ev.Kind {
+	case "lead_fact", "surface_fact", "negative_fact", "proposal", "candidate_closed", "open_proof_gap", "attack_chain_hint":
+		return true
+	default:
+		return false
+	}
+}
+
+// HasPendingPlannerEvents reports whether accumulated triggers or batched worker
+// facts/assets are waiting for the next planner round.
+func (t *Task) HasPendingPlannerEvents() bool {
+	if t == nil {
+		return false
+	}
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	return len(t.pendingTriggers) > 0 || t.pendingFactCount > 0 || t.pendingAssetCount > 0 || t.pendingDropped > 0
+}
+
+// FlushPendingOnIdle flushes accumulated routine triggers/batches when worker slots
+// fall idle or the claimable queue drains, waking the planner without timers.
+func (t *Task) FlushPendingOnIdle() bool {
+	if t == nil {
+		return false
+	}
+	t.trigMu.Lock()
+	hasPending := len(t.pendingTriggers) > 0 || t.pendingFactCount > 0 || t.pendingAssetCount > 0 || t.pendingDropped > 0
+	if hasPending {
+		t.flushLowPriorityLocked()
+		t.midPriorityBatchCount = 0
+		t.midPrioritySuppressed = false
+	}
+	t.trigMu.Unlock()
+	if hasPending {
+		t.Notify()
+	}
+	return hasPending
+}
+
+// UpdateRuntimeLoad refreshes active running workers, claimable backlog and worker
+// capacity hints for event-driven batch coalescing.
+func (t *Task) UpdateRuntimeLoad(running, claimable, workers int) {
 	if t == nil {
 		return
+	}
+	if running < 0 {
+		running = 0
 	}
 	if claimable < 0 {
 		claimable = 0
@@ -3480,79 +3502,89 @@ func (t *Task) UpdateQueueWatermark(claimable, workers int) {
 	if workers <= 0 {
 		workers = 4
 	}
+	t.runningHint.Store(int32(running))
 	t.claimableHint.Store(int32(claimable))
 	t.workerCapHint.Store(int32(workers))
-	lowWater := workers
-	if lowWater < 2 {
-		lowWater = 2
-	}
-	if claimable <= lowWater {
-		t.trigMu.Lock()
-		flush := t.midPriorityTimer != nil && len(t.pendingTriggers) > 0
-		t.trigMu.Unlock()
-		if flush {
-			t.flushMidPriority()
-		}
-	}
 }
 
-func (t *Task) effectiveMidPriorityPolicy(ev agent.TriggerEvent) (cooldown time.Duration, maxBatch int, suppressLeading bool) {
-	workers := int(t.workerCapHint.Load())
+// UpdateQueueWatermark refreshes cached claimable backlog and concurrency hints used
+// to adapt planner wakeup coalescing under heavy open queues.
+func (t *Task) UpdateQueueWatermark(claimable, workers int) {
+	if t == nil {
+		return
+	}
+	t.UpdateRuntimeLoad(int(t.runningHint.Load()), claimable, workers)
+}
+
+func (t *Task) effectiveMidPriorityPolicy(ev agent.TriggerEvent) (running int, claimable int, workers int, pipelineBusy bool, maxBatch int, suppressLeading bool) {
+	workers = int(t.workerCapHint.Load())
 	if workers <= 0 {
 		workers = 4
 	}
-	claimable := int(t.claimableHint.Load())
+	running = int(t.runningHint.Load())
+	claimable = int(t.claimableHint.Load())
 	busyThreshold := workers * 2
 	if busyThreshold < 6 {
 		busyThreshold = 6
 	}
-	isRoutine := (ev.Kind == "done" && (ev.State == "done" || ev.State == "no_output")) || ev.Kind == "lead_fact"
-	if claimable >= busyThreshold && isRoutine {
-		return midPriorityBusyCooldown, midPriorityBusyMaxBatch, true
+	isRoutine := isRoutineMidPriority(ev)
+	pipelineBusy = claimable >= busyThreshold || (running > 0 && running+claimable >= workers)
+	if pipelineBusy && isRoutine {
+		doneBatch := workers
+		if doneBatch < 3 {
+			doneBatch = 3
+		}
+		if doneBatch > midPriorityBusyMaxBatch {
+			doneBatch = midPriorityBusyMaxBatch
+		}
+		return running, claimable, workers, true, doneBatch, true
 	}
-	return midPriorityCooldown, midPriorityMaxBatch, false
+	return running, claimable, workers, pipelineBusy, midPriorityMaxBatch, false
 }
 
 func (t *Task) notifyMidPriorityTrigger(ev agent.TriggerEvent) {
 	wake := false
 	now := time.Now()
-	cooldown, maxBatch, suppressLeading := t.effectiveMidPriorityPolicy(ev)
+	running, claimable, workers, pipelineBusy, maxBatch, suppressLeading := t.effectiveMidPriorityPolicy(ev)
+	// A worker just settled while worker slots sit free with zero claimable queue:
+	// wake immediately to replenish the pipeline instead of batch-holding.
+	freeSlot := ev.Kind == "done" && running > 0 && running+claimable < workers
 	t.trigMu.Lock()
 	t.appendTriggerLocked(ev)
-	// Grant immediate leading-edge wake when either the cooldown window expired
-	// (without suppression) OR an unsuppressed breakthrough arrives while only a
-	// suppressed routine-completion window was holding the planner back.
-	if (!now.Before(t.midPriorityCooldownUntil) && !suppressLeading) || (!suppressLeading && t.midPrioritySuppressed) {
-		t.midPriorityCooldownUntil = now.Add(cooldown)
+	if freeSlot {
+		t.midPriorityCooldownUntil = now.Add(midPriorityCooldown)
 		t.midPriorityBatchCount = 0
 		t.midPrioritySuppressed = false
-		if t.midPriorityTimer != nil {
-			t.midPriorityTimer.Stop()
-			t.midPriorityTimer = nil
-		}
+		wake = true
+		t.trigMu.Unlock()
+		t.Notify()
+		return
+	}
+	if running > 0 && pipelineBusy && isMidExecutionRoutineWrite(ev) {
+		t.midPrioritySuppressed = true
+		t.trigMu.Unlock()
+		return
+	}
+	// Grant immediate leading-edge wake when either the burst guard expired
+	// (without suppression) OR an unsuppressed breakthrough arrives while only a
+	// suppressed routine-completion batch was buffering.
+	if (!now.Before(t.midPriorityCooldownUntil) && !suppressLeading) || (!suppressLeading && t.midPrioritySuppressed) {
+		t.midPriorityCooldownUntil = now.Add(midPriorityCooldown)
+		t.midPriorityBatchCount = 0
+		t.midPrioritySuppressed = false
 		wake = true
 	} else {
-		if !now.Before(t.midPriorityCooldownUntil) && suppressLeading && t.midPriorityTimer == nil {
-			t.midPriorityCooldownUntil = now.Add(cooldown)
+		if !now.Before(t.midPriorityCooldownUntil) && suppressLeading {
+			t.midPriorityCooldownUntil = now.Add(midPriorityCooldown)
 			t.midPriorityBatchCount = 0
 			t.midPrioritySuppressed = true
 		}
 		t.midPriorityBatchCount++
 		if t.midPriorityBatchCount >= maxBatch {
-			t.midPriorityCooldownUntil = now.Add(cooldown)
+			t.midPriorityCooldownUntil = now.Add(midPriorityCooldown)
 			t.midPriorityBatchCount = 0
 			t.midPrioritySuppressed = false
-			if t.midPriorityTimer != nil {
-				t.midPriorityTimer.Stop()
-				t.midPriorityTimer = nil
-			}
 			wake = true
-		} else if t.midPriorityTimer == nil {
-			delay := time.Until(t.midPriorityCooldownUntil)
-			if delay < 10*time.Millisecond {
-				delay = 10 * time.Millisecond
-			}
-			t.midPriorityTimer = time.AfterFunc(delay, t.flushMidPriority)
 		}
 	}
 	t.trigMu.Unlock()
@@ -3564,10 +3596,6 @@ func (t *Task) notifyMidPriorityTrigger(ev agent.TriggerEvent) {
 func (t *Task) notifyImmediateTrigger(ev agent.TriggerEvent) {
 	t.trigMu.Lock()
 	t.appendTriggerLocked(ev)
-	if t.midPriorityTimer != nil {
-		t.midPriorityTimer.Stop()
-		t.midPriorityTimer = nil
-	}
 	t.midPriorityBatchCount = 0
 	t.midPrioritySuppressed = false
 	t.trigMu.Unlock()
@@ -3582,10 +3610,6 @@ func (t *Task) NotifyUrgentTrigger(ev agent.TriggerEvent) {
 	}
 	t.trigMu.Lock()
 	t.appendTriggerLocked(ev)
-	if t.midPriorityTimer != nil {
-		t.midPriorityTimer.Stop()
-		t.midPriorityTimer = nil
-	}
 	t.midPriorityBatchCount = 0
 	t.midPrioritySuppressed = false
 	t.trigMu.Unlock()
@@ -3650,8 +3674,8 @@ func (t *Task) NotifyFinding(intentID int64, summary string) {
 }
 
 // NotifyFact records a fact/contradiction/foothold/credential/capability/lead written by a worker.
-// Critical signals wake immediately; mid-priority semantic transitions coalesce on a
-// leading-edge 5s window; ordinary "fact" coalesces into a facts_batch (25 entries or 45s).
+// Critical signals wake immediately; routine mid-execution observations accumulate
+// without timers and flush on worker settlement, breakthroughs, or idle slots.
 func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, assetIDs []int64) {
 	if strings.TrimSpace(kind) == "" {
 		kind = "fact"
@@ -3659,16 +3683,22 @@ func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, a
 	if kind == "fact" {
 		wake := false
 		t.trigMu.Lock()
-		// 普通事实是低优先级信号：图本身已经更新，planner 下一轮从 recent_facts
-		// 能读到摘要，批次保留逐条 id 供 node_detail。逐条唤醒会造成密集空转。
+		// 普通事实纯粹做事件合批，不再启动 45s 定时器按时钟唤醒；等到 worker 收尾、
+		// 突破事件或队列空闲时随 drainTriggers / FlushPendingOnIdle 一次性带出。
 		t.pendingFactCount++
 		t.pendingFactSummary = summary
 		ref := agent.TriggerFactRef{IntentID: intentID, FactID: factID, Summary: clipTriggerSummary(summary), AssetIDs: append([]int64(nil), assetIDs...)}
 		t.pendingFactRefs = append(t.pendingFactRefs, ref)
 		if t.pendingFactCount >= lowPriorityFactBatch {
-			wake = t.flushLowPriorityLocked()
-		} else if t.lowPriorityTimer == nil {
-			t.lowPriorityTimer = time.AfterFunc(lowPriorityBatchDelay, t.flushLowPriority)
+			changed := t.flushLowPriorityLocked()
+			running := int(t.runningHint.Load())
+			claimable := int(t.claimableHint.Load())
+			workers := int(t.workerCapHint.Load())
+			if workers <= 0 {
+				workers = 4
+			}
+			pipelineBusy := claimable >= max(6, workers*2) || (running > 0 && running+claimable >= workers)
+			wake = changed && !(running > 0 && pipelineBusy)
 		}
 		t.trigMu.Unlock()
 		if wake {
@@ -3686,9 +3716,8 @@ func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, a
 	t.notifyMidPriorityTrigger(ev)
 }
 
-// NotifyAsset records newly registered/updated assets. Asset bursts are low
-// priority too: the graph is already updated, and list_assets/asset_neighbors
-// give the full detail. Ten calls or 45 seconds trigger one assets_batch.
+// NotifyAsset records newly registered/updated assets without arming wall-clock timers.
+// Batches flush automatically on worker settlement, breakthroughs, or idle capacity.
 func (t *Task) NotifyAsset(summary string) {
 	if strings.TrimSpace(summary) == "" {
 		summary = "资产图发生变化"
@@ -3698,10 +3727,48 @@ func (t *Task) NotifyAsset(summary string) {
 	t.pendingAssetCount++
 	t.pendingAssetSummary = summary
 	if t.pendingAssetCount >= lowPriorityAssetBatch {
-		wake = t.flushLowPriorityLocked()
-	} else if t.lowPriorityTimer == nil {
-		t.lowPriorityTimer = time.AfterFunc(lowPriorityBatchDelay, t.flushLowPriority)
+		changed := t.flushLowPriorityLocked()
+		running := int(t.runningHint.Load())
+		claimable := int(t.claimableHint.Load())
+		workers := int(t.workerCapHint.Load())
+		if workers <= 0 {
+			workers = 4
+		}
+		pipelineBusy := claimable >= max(6, workers*2) || (running > 0 && running+claimable >= workers)
+		wake = changed && !(running > 0 && pipelineBusy)
 	}
+	t.trigMu.Unlock()
+	if wake {
+		t.Notify()
+	}
+}
+
+// NotifyUserAsset records explicit operator/API task-asset changes and wakes immediately.
+func (t *Task) NotifyUserAsset(summary string) {
+	if strings.TrimSpace(summary) == "" {
+		summary = "操作者更新了任务资产范围"
+	}
+	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "asset", Summary: summary})
+}
+
+// NotifyAttackChainHint attaches an automatic continuation note after high/critical findings.
+// If a finding trigger is already queued or workers are already running/queued to process it,
+// attach without triggering a redundant second planner round.
+func (t *Task) NotifyAttackChainHint(detail string) {
+	detail = strings.TrimSpace(detail)
+	if t == nil || detail == "" {
+		return
+	}
+	t.trigMu.Lock()
+	hasFinding := false
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "finding" {
+			hasFinding = true
+			break
+		}
+	}
+	t.appendTriggerLocked(agent.TriggerEvent{Kind: "attack_chain_hint", Detail: detail})
+	wake := !hasFinding && t.runningHint.Load() == 0 && t.claimableHint.Load() == 0
 	t.trigMu.Unlock()
 	if wake {
 		t.Notify()
@@ -3733,13 +3800,8 @@ func (t *Task) appendTriggerLocked(ev agent.TriggerEvent) {
 }
 
 // flushLowPriorityLocked materializes pending fact/asset batches into the trigger
-// queue and stops the timer. Caller must hold trigMu. Returns true when at least
-// one batch was added.
+// queue. Caller must hold trigMu. Returns true when at least one batch was added.
 func (t *Task) flushLowPriorityLocked() bool {
-	if t.lowPriorityTimer != nil {
-		t.lowPriorityTimer.Stop()
-		t.lowPriorityTimer = nil
-	}
 	changed := false
 	if t.pendingFactCount > 0 {
 		t.appendTriggerLocked(agent.TriggerEvent{
@@ -3867,10 +3929,6 @@ func (t *Task) drainTriggers() []agent.TriggerEvent {
 	// 任何一轮 planner 都要先把合并窗口里的普通 fact/asset 冲刷出来，
 	// 这样高价值事件触发时也不会把已积累的事实批次留到下一轮。
 	t.flushLowPriorityLocked()
-	if t.midPriorityTimer != nil {
-		t.midPriorityTimer.Stop()
-		t.midPriorityTimer = nil
-	}
 	t.midPriorityBatchCount = 0
 	t.midPrioritySuppressed = false
 	if t.pendingDropped > 0 {

@@ -1279,8 +1279,8 @@ func (s *Server) extractTaskMobileSession(w http.ResponseWriter, r *http.Request
 		if accountLabel != "" {
 			factPayload["account_label"] = accountLabel
 		}
-		_, _ = t.Store.AddLinkedNode(db.KindFact, factPayload, 0, "confirmed", "human", nil, beginFact, db.RelYields)
-		t.Notify()
+		factID, _ := t.Store.AddLinkedNode(db.KindFact, factPayload, 0, "confirmed", "human", nil, beginFact, db.RelYields)
+		t.NotifyFact("credential", 0, factID, factSummary, nil)
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":            true,
@@ -1566,9 +1566,10 @@ func (s *Server) recordDecompileAuditFacts(taskID int64, rep *mobile.DecompileAu
 	if beginFact <= 0 {
 		return
 	}
-	_, _ = t.Store.AddLinkedNode(db.KindFact, map[string]any{
-		"summary": fmt.Sprintf("移动端反编译白盒审计完成（quality=%s，Java=%d，Smali=%d，端点=%d，硬编码提示=%d，签名算法候选=%d）",
-			rep.QualityStatus, rep.JavaFileCount, rep.SmaliFileCount, len(rep.Endpoints), len(rep.Secrets), len(rep.SignCandidates)),
+	summary := fmt.Sprintf("移动端反编译白盒审计完成（quality=%s，Java=%d，Smali=%d，端点=%d，硬编码提示=%d，签名算法候选=%d）",
+		rep.QualityStatus, rep.JavaFileCount, rep.SmaliFileCount, len(rep.Endpoints), len(rep.Secrets), len(rep.SignCandidates))
+	factID, _ := t.Store.AddLinkedNode(db.KindFact, map[string]any{
+		"summary":         summary,
 		"audit_dir":       rep.AuditDir,
 		"quality_status":  rep.QualityStatus,
 		"package_name":    rep.PackageName,
@@ -1577,7 +1578,7 @@ func (s *Server) recordDecompileAuditFacts(taskID int64, rep *mobile.DecompileAu
 		"secrets_count":   len(rep.Secrets),
 		"sign_count":      len(rep.SignCandidates),
 	}, 0, "confirmed", "system", nil, beginFact, db.RelYields)
-	t.Notify()
+	t.NotifyFact("capability_fact", 0, factID, summary, nil)
 }
 
 func (s *Server) handleTaskMobileStaticAudit(w http.ResponseWriter, r *http.Request) {
