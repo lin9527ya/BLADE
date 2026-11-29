@@ -184,7 +184,7 @@ export const TokenMetrics = React.forwardRef<
     labels?: "short" | "long";
   }
 >(({ input, cache, output, cost, labels = "short", className, ...props }, ref) => {
-  const names = labels === "short" ? ["入", "缓", "出"] : ["input", "cache", "output"];
+  const names = labels === "short" ? ["入", "缓", "出"] : ["输入", "缓存", "输出"];
   const values = [input, cache, output];
   return (
     <span
@@ -201,7 +201,7 @@ export const TokenMetrics = React.forwardRef<
         </React.Fragment>
       ))}
       {/* 缓存命中率紧跟在 output 右侧（= 缓存读 / 输入，与概览页同一口径）。 */}
-      <span>{labels === "short" ? "命中" : "命中率"}</span>
+      <span>{labels === "short" ? "命中" : "缓存命中"}</span>
       <Badge variant="secondary" className="h-5 px-1.5 font-mono tabular-nums" title="缓存命中率 = 缓存读 / 输入">
         {cacheHitRate(cache, input)}
       </Badge>
