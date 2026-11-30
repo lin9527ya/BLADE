@@ -2447,6 +2447,9 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 		if reopenErr != nil {
 			return reopened, reopenErr
 		}
+		if reopened > 0 {
+			task.NotifyWorkers()
+		}
 		return reopened, nil
 	}
 	return 0, nil
@@ -3467,6 +3470,19 @@ func (t *Task) HasPendingPlannerEvents() bool {
 	return len(t.pendingTriggers) > 0 || t.pendingFactCount > 0 || t.pendingAssetCount > 0 || t.pendingDropped > 0
 }
 
+// HasPendingTriggers reports whether accumulated discrete triggers (such as
+// buffered done/finding events or overflow counter) are waiting for the planner.
+// Unlike HasPendingPlannerEvents, it ignores low-priority mid-execution worker
+// fact/asset batches that should continue coalescing while workers are active.
+func (t *Task) HasPendingTriggers() bool {
+	if t == nil {
+		return false
+	}
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	return len(t.pendingTriggers) > 0 || t.pendingDropped > 0
+}
+
 // FlushPendingOnIdle flushes accumulated routine triggers/batches when worker slots
 // fall idle or the claimable queue drains, waking the planner without timers.
 func (t *Task) FlushPendingOnIdle() bool {
@@ -3516,19 +3532,27 @@ func (t *Task) UpdateQueueWatermark(claimable, workers int) {
 	t.UpdateRuntimeLoad(int(t.runningHint.Load()), claimable, workers)
 }
 
-func (t *Task) effectiveMidPriorityPolicy(ev agent.TriggerEvent) (running int, claimable int, workers int, pipelineBusy bool, maxBatch int, suppressLeading bool) {
-	workers = int(t.workerCapHint.Load())
+func (t *Task) effectiveMidPriorityPolicy(ev agent.TriggerEvent) (postRunning int, pipelineBusy bool, freeSlot bool, maxBatch int, suppressLeading bool) {
+	workers := int(t.workerCapHint.Load())
 	if workers <= 0 {
 		workers = 4
 	}
-	running = int(t.runningHint.Load())
-	claimable = int(t.claimableHint.Load())
+	running := int(t.runningHint.Load())
+	claimable := int(t.claimableHint.Load())
+	// When a worker settles ("done"), runningHint still holds the pre-decrement
+	// active count (decInflight runs after NotifyDone), so evaluate post-settlement
+	// concurrency to detect the newly freed slot even at full capacity.
+	postRunning = running
+	if ev.Kind == "done" && postRunning > 0 {
+		postRunning--
+	}
+	freeSlot = ev.Kind == "done" && running > 0 && postRunning+claimable < workers
 	busyThreshold := workers * 2
 	if busyThreshold < 6 {
 		busyThreshold = 6
 	}
 	isRoutine := isRoutineMidPriority(ev)
-	pipelineBusy = claimable >= busyThreshold || (running > 0 && running+claimable >= workers)
+	pipelineBusy = claimable >= busyThreshold || (postRunning > 0 && postRunning+claimable >= workers)
 	if pipelineBusy && isRoutine {
 		doneBatch := workers
 		if doneBatch < 3 {
@@ -3537,18 +3561,15 @@ func (t *Task) effectiveMidPriorityPolicy(ev agent.TriggerEvent) (running int, c
 		if doneBatch > midPriorityBusyMaxBatch {
 			doneBatch = midPriorityBusyMaxBatch
 		}
-		return running, claimable, workers, true, doneBatch, true
+		return postRunning, true, freeSlot, doneBatch, true
 	}
-	return running, claimable, workers, pipelineBusy, midPriorityMaxBatch, false
+	return postRunning, pipelineBusy, freeSlot, midPriorityMaxBatch, false
 }
 
 func (t *Task) notifyMidPriorityTrigger(ev agent.TriggerEvent) {
 	wake := false
 	now := time.Now()
-	running, claimable, workers, pipelineBusy, maxBatch, suppressLeading := t.effectiveMidPriorityPolicy(ev)
-	// A worker just settled while worker slots sit free with zero claimable queue:
-	// wake immediately to replenish the pipeline instead of batch-holding.
-	freeSlot := ev.Kind == "done" && running > 0 && running+claimable < workers
+	postRunning, pipelineBusy, freeSlot, maxBatch, suppressLeading := t.effectiveMidPriorityPolicy(ev)
 	t.trigMu.Lock()
 	t.appendTriggerLocked(ev)
 	if freeSlot {
@@ -3560,7 +3581,7 @@ func (t *Task) notifyMidPriorityTrigger(ev agent.TriggerEvent) {
 		t.Notify()
 		return
 	}
-	if running > 0 && pipelineBusy && isMidExecutionRoutineWrite(ev) {
+	if postRunning > 0 && pipelineBusy && isMidExecutionRoutineWrite(ev) {
 		t.midPrioritySuppressed = true
 		t.trigMu.Unlock()
 		return

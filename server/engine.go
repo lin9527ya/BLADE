@@ -1812,60 +1812,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// 对从未写入目标且也未产生任何意图的空白任务，保持等待而不是误关。
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
-			if e.IsDecomposing(t.ID) {
-				return // goals are still being materialized; bootstrap will Run again
-			}
-			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
-			snap, serr := t.Store.IntentDispatchSnapshot()
-			if serr != nil {
-				// 快照失败时保守处理：读不到就不能把"不可读"误判成"已抽干"。
-				active, err := t.Store.HasActiveIntent()
-				if err != nil {
-					return // 两个读都失败：保持 running，等下次心跳/恢复
-				}
-				if active {
-					snap = db.IntentDispatch{Open: 1}
-				}
-			}
-			if snap.Open == 0 && snap.Running == 0 && snap.Paused == 0 {
-				goals, gerr := t.Store.ListByKind(db.KindGoal, 10000)
-				if gerr != nil {
-					return
-				}
-				if len(goals) == 0 {
-					intents, ierr := t.Store.ListByKind(db.KindIntent, 1)
-					if ierr != nil || len(intents) == 0 {
-						// 创建时允许无目标且尚未投放任何意图，不误判完成。
-						return
-					}
-				}
-				// frontier 抽干且无在跑/已暂停意图 → 用目标+意图互斥守卫原子落 done。
-				if won, err := e.m.SetGoallessDoneGuarded(t.ID); err != nil {
-					log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
-				} else if won {
-					e.cancelExec(t.ID, agent.AbortGoalMet)
-					e.completionWarn.Delete(t.ID)
-					e.blockedSignature.Delete(t.ID)
-					e.budgetStage.Delete(t.ID)
-					e.notifyTaskSettled(t.ID)
-					e.promoteTaskKnowledge(t)
-					// 文案区分「全部达成」与「了结（含放弃）」：放弃不是达成，报告与时间线不能混为一谈。
-					met, abandoned := 0, 0
-					for _, g := range goals {
-						switch g.State {
-						case "met":
-							met++
-						case "abandoned":
-							abandoned++
-						}
-					}
-					summary := "目标已全部达成，直投意图已执行完毕，任务结束"
-					if abandoned > 0 {
-						summary = fmt.Sprintf("目标已全部了结（达成 %d / 放弃 %d），直投意图已执行完毕，任务结束", met, abandoned)
-					}
-					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
-				}
-			}
+			e.settleGoallessIfDrained(t)
 			return // goalless 分支永不进入 planner.Plan
 		}
 		// 纯事件门控：若非上轮异常恢复、当前没有任何待消化事件，且 Worker/排队队列并不饥饿
@@ -1985,6 +1932,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				Kind:         "human_chat",
 				HumanMessage: strings.Join(leftover, "\n"),
 			})
+		} else if !stoppedByUser && !contextReset && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) && !e.isSettling(t.ID) {
+			if open, err := t.Store.HasOpenGoal(); err == nil && !open {
+				e.settleGoallessIfDrained(t)
+			}
 		}
 		e.touch(t.ID)
 	}
@@ -2038,11 +1989,13 @@ func (e *Engine) workerDispatcher(ctx context.Context, t *Task) {
 					continue
 				}
 				t.UpdateRuntimeLoad(runningNow, 0, limit)
-				// 队列已无可领意图且场上所有 Worker 均已停下时，把累积中的常规写回事件
-				// 立即冲刷唤醒 Planner，保证零饥饿（运行中 worker 的中间普通事实不会因 800ms
-				// 轮询 ticker 提前惊醒 Planner）。
-				if runningNow == 0 && !e.isSettling(t.ID) && t.HasPendingPlannerEvents() {
-					t.FlushPendingOnIdle()
+				// 队列已无可领意图且仍有空闲 worker 槽位时（或全员均已停下时），立即冲刷
+				// 待处理事件唤醒 Planner（全部空闲时连同低优批一并带出；仍有运行中 worker 时
+				// 只因离散待投递触发才冲刷，避免提前惊醒中间常规写回）。
+				if !e.isSettling(t.ID) {
+					if (runningNow == 0 && t.HasPendingPlannerEvents()) || (runningNow < limit && t.HasPendingTriggers()) {
+						t.FlushPendingOnIdle()
+					}
 				}
 				return
 			}
@@ -2809,10 +2762,75 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	e.emitActivity(t, db.Activity{NodeID: &uid, Worker: "user", Kind: "user", Summary: message, Detail: message})
 	releaseAdmission = false // ownership of the admission passes to the goroutine
 	runTaskRoutine(rt, func(loopCtx context.Context) {
-		defer e.decInflight(t.ID)
+		defer func() {
+			e.decInflight(t.ID)
+			t.NotifyWorkers()
+			if t.Store != nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID) && !e.IsDeleting(t.ID) {
+				if snap, err := t.Store.IntentDispatchSnapshot(); err == nil && snap.Running == 0 && t.HasPendingPlannerEvents() {
+					t.FlushPendingOnIdle()
+				}
+			}
+		}()
 		e.runIntent(loopCtx, t, workerName, worker, node, requestID, agentMessage)
 	})
 	return nil
+}
+
+// settleGoallessIfDrained transitions a task with no open goals to terminal done
+// once all intents (open/running/paused) have drained. Called both on plannerLoop
+// entry and right after a planner round completes so abandon_goal + zero intents
+// never leaves the task stranded idle.
+func (e *Engine) settleGoallessIfDrained(t *Task) {
+	if e.IsDecomposing(t.ID) {
+		return // goals are still being materialized; bootstrap will Run again
+	}
+	t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
+	snap, serr := t.Store.IntentDispatchSnapshot()
+	if serr != nil {
+		active, err := t.Store.HasActiveIntent()
+		if err != nil {
+			return
+		}
+		if active {
+			snap = db.IntentDispatch{Open: 1}
+		}
+	}
+	if snap.Open == 0 && snap.Running == 0 && snap.Paused == 0 {
+		goals, gerr := t.Store.ListByKind(db.KindGoal, 10000)
+		if gerr != nil {
+			return
+		}
+		if len(goals) == 0 {
+			intents, ierr := t.Store.ListByKind(db.KindIntent, 1)
+			if ierr != nil || len(intents) == 0 {
+				return
+			}
+		}
+		if won, err := e.m.SetGoallessDoneGuarded(t.ID); err != nil {
+			log.Printf("[goalless] task %s 收尾落 done 失败: %v", t.ID, err)
+		} else if won {
+			e.cancelExec(t.ID, agent.AbortGoalMet)
+			e.completionWarn.Delete(t.ID)
+			e.blockedSignature.Delete(t.ID)
+			e.budgetStage.Delete(t.ID)
+			e.notifyTaskSettled(t.ID)
+			e.promoteTaskKnowledge(t)
+			met, abandoned := 0, 0
+			for _, g := range goals {
+				switch g.State {
+				case "met":
+					met++
+				case "abandoned":
+					abandoned++
+				}
+			}
+			summary := "目标已全部达成，直投意图已执行完毕，任务结束"
+			if abandoned > 0 {
+				summary = fmt.Sprintf("目标已全部了结（达成 %d / 放弃 %d），直投意图已执行完毕，任务结束", met, abandoned)
+			}
+			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
+		}
+	}
 }
 
 // shutdownAborted reports whether this run was cancelled by process shutdown

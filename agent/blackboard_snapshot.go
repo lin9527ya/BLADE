@@ -36,8 +36,29 @@ func (t *ToolSet) snapshotProjection(fn func(*ToolSet) map[string]any) map[strin
 	return out
 }
 func (t *ToolSet) projectionContract(out map[string]any) {
+	t.projectionContractWithMode(out, false)
+}
+
+func (t *ToolSet) projectionContractDelta(out map[string]any) {
+	t.projectionContractWithMode(out, true)
+}
+
+func deltaOmittedSection(key string) bool {
+	switch key {
+	case "recent_facts", "finding_list", "footholds", "credentials", "recent_done_intents":
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *ToolSet) projectionContractWithMode(out map[string]any, deltaMode bool) {
+	evidenceKeys := []string{"recent_facts", "footholds", "credentials", "open_intents"}
+	if deltaMode {
+		evidenceKeys = append(evidenceKeys, "delta_footholds", "delta_credentials", "unconsumed_facts", "branch_review_facts")
+	}
 	var ids []int64
-	for _, key := range []string{"recent_facts", "footholds", "credentials", "open_intents"} {
+	for _, key := range evidenceKeys {
 		if rows, ok := out[key].([]map[string]any); ok {
 			for _, r := range rows {
 				if id, ok := r["id"].(int64); ok {
@@ -47,7 +68,7 @@ func (t *ToolSet) projectionContract(out map[string]any) {
 		}
 	}
 	if states, err := t.ts.EvidenceStates(ids); err == nil {
-		for _, key := range []string{"recent_facts", "footholds", "credentials", "open_intents"} {
+		for _, key := range evidenceKeys {
 			if rows, ok := out[key].([]map[string]any); ok {
 				for _, r := range rows {
 					if id, ok := r["id"].(int64); ok {
@@ -67,9 +88,22 @@ func (t *ToolSet) projectionContract(out map[string]any) {
 		}
 		if countErr != nil {
 			sections[key] = db.ReadStatus{State: "unknown"}
+		} else if deltaMode && deltaOmittedSection(key) {
+			total := counts[key]
+			sections[key] = db.ReadStatus{
+				State:       "delta_omitted",
+				Total:       &total,
+				SampleCount: 0,
+				HasMore:     total > 0,
+				ReadMore:    "graph_overview(detail=true)",
+			}
 		} else {
 			sections[key] = db.ReadSetStatus(counts[key], n, "node_detail / graph_overview(detail=true)")
 		}
 	}
-	out["read_status"] = map[string]any{"state": "complete", "sections": sections, "note": "complete表示本快照读取成功，各节窗口完整性独立标注；不是探索已完成"}
+	note := "complete表示本快照读取成功，各节窗口完整性独立标注；不是探索已完成"
+	if deltaMode {
+		note = "complete表示本增量快照读取成功，省略的历史节以delta_omitted单独标注；不是探索已完成"
+	}
+	out["read_status"] = map[string]any{"state": "complete", "sections": sections, "note": note}
 }

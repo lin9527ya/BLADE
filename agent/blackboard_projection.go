@@ -456,10 +456,15 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 
 	openNodes := t.openIntentWindow(16)
 	runNodes, _ := t.ts.ListByKindState(db.KindIntent, "running", 10)
+	pausedNodes, _ := t.ts.ListByKindState(db.KindIntent, "paused", 8)
 	parentIDs := append(intentNodeIDs(openNodes), intentNodeIDs(runNodes)...)
+	parentIDs = append(parentIDs, intentNodeIDs(pausedNodes)...)
 	parents, _ := t.ts.DerivedParentsForNodes(parentIDs)
 	out["open_intents"] = slimIntentNodes(openNodes, parents)
 	out["running_intents"] = slimIntentNodes(runNodes, parents)
+	if len(pausedNodes) > 0 {
+		out["paused_intents"] = slimIntentNodes(pausedNodes, parents)
+	}
 	t.populatePortfolioSignals(out)
 
 	totals := map[string]any{}
@@ -471,6 +476,11 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 		out["claimable_intents"] = snap.Claimable
 		out["blocked_open_intents"] = snap.Blocked
 		out["strict_blocked_intents"] = snap.Blocked
+		if snap.Blocked > 0 {
+			if blocked, berr := t.ts.ListBlockedOpenIntents(10); berr == nil && len(blocked) > 0 {
+				out["blocked_intents"] = blocked
+			}
+		}
 		out["frontier_open"] = snap.Open
 		totals["open_intents"] = snap.Open
 		totals["claimable"] = snap.Claimable
@@ -527,6 +537,13 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	}
 	childIntents, _ := t.ts.DerivedChildrenForNodes(factIDs)
 	covered, _ := t.ts.CoveredMembers()
+	var hotAtRender map[int64]bool
+	if len(covered) > 0 {
+		if cg, _, err := loadColdGraph(t.ts); err == nil {
+			hotAtRender = cg.hotSet()
+		}
+	}
+	coldHidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	tracking, traceErr := t.ts.LeadTraceReport("", "", 20, 0)
 	if traceErr != nil {
 		out["lead_tracking_status"] = map[string]any{"state": "unknown", "error": traceErr.Error()}
@@ -580,7 +597,7 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 		if n.State == "origin" || n.State == "dismissed" {
 			continue
 		}
-		_, isCovered := covered[n.ID]
+		isCovered := coldHidden(n.ID)
 		factOpenLeads := 0
 		if tracking != nil {
 			factOpenLeads = tracking.OpenByFact[n.ID]
@@ -641,7 +658,8 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	}
 	if len(unconsumed) > 0 {
 		out["unconsumed_facts"] = unconsumed
-	} else if hasFactsTotal && factsTotal > len(factNodes) {
+	}
+	if hasFactsTotal && factsTotal > len(factNodes) {
 		if oldestFacts, err := t.ts.OldestUnconsumedFacts(5); err == nil && len(oldestFacts) > 0 {
 			out["attention_oldest_facts"] = formatOldestUnconsumedFacts(oldestFacts)
 		}
@@ -709,6 +727,53 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	out["change_cursor"] = changes.Cursor
 	out["changes_status"] = changes.Status
 	out["resync_required"] = false
-	t.projectionContract(out)
+	t.projectionContractDelta(out)
 	return out
+}
+
+func nodeSliceIDs(sets ...[]*db.Node) []int64 {
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, set := range sets {
+		for _, n := range set {
+			if n != nil && !seen[n.ID] {
+				seen[n.ID] = true
+				ids = append(ids, n.ID)
+			}
+		}
+	}
+	return ids
+}
+
+func scopedIntentLineage(ts *db.ExplorationStore, intentSets ...[]*db.Node) (map[int64][]int64, map[int64][]int64, map[int64]string) {
+	ids := nodeSliceIDs(intentSets...)
+	if len(ids) == 0 {
+		return map[int64][]int64{}, map[int64][]int64{}, map[int64]string{}
+	}
+	parentsOf, _ := ts.LineageParentsForNodes(ids)
+	yieldsOf, _ := ts.YieldsForIntents(ids)
+	lineageIDs := map[int64]bool{}
+	for _, ps := range parentsOf {
+		for _, id := range ps {
+			lineageIDs[id] = true
+		}
+	}
+	for _, ys := range yieldsOf {
+		for _, id := range ys {
+			lineageIDs[id] = true
+		}
+	}
+	lineageKinds := map[int64]string{}
+	if len(lineageIDs) > 0 {
+		nodeIDs := make([]int64, 0, len(lineageIDs))
+		for id := range lineageIDs {
+			nodeIDs = append(nodeIDs, id)
+		}
+		if nodes, err := ts.NodesByIDs(nodeIDs); err == nil {
+			for _, n := range nodes {
+				lineageKinds[n.ID] = n.Kind
+			}
+		}
+	}
+	return parentsOf, yieldsOf, lineageKinds
 }

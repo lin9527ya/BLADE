@@ -794,33 +794,9 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, id, s.expID).Sc
 		return false, fmt.Errorf("%w: intent %d is %s, dependency was not removed", ErrIntentStateConflict, id, state)
 	}
 
-	// RawMessage preserves unrelated integer values and payload fields. Legacy
-	// dependency arrays may contain string ids/nulls; do not cast every entry
-	// to bigint in SQL and fail the whole repair on one malformed entry.
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	raw, payloadChanged, err := filterDependsOnJSON(raw, map[int64]bool{prerequisiteID: true})
+	if err != nil {
 		return false, err
-	}
-	var deps []json.RawMessage
-	_ = json.Unmarshal(payload["depends_on"], &deps)
-	remaining := make([]json.RawMessage, 0, len(deps))
-	payloadChanged := false
-	for _, dep := range deps {
-		if dependencyIDMatches(dep, prerequisiteID) {
-			payloadChanged = true
-			continue
-		}
-		remaining = append(remaining, dep)
-	}
-	if payloadChanged {
-		payload["depends_on"], err = json.Marshal(remaining)
-		if err != nil {
-			return false, err
-		}
-		raw, err = json.Marshal(payload)
-		if err != nil {
-			return false, err
-		}
 	}
 	if _, err := GraphOperationTx(tx, s.expID, "drop_dependency", reason); err != nil {
 		return false, err
@@ -860,16 +836,141 @@ func dependencyIDMatches(raw json.RawMessage, id int64) bool {
 	if id <= 0 {
 		return false
 	}
+	n, ok := parseDependencyID(raw)
+	return ok && n == id
+}
+
+func parseDependencyID(raw json.RawMessage) (int64, bool) {
 	var n int64
-	if json.Unmarshal(raw, &n) == nil {
-		return n == id
+	if json.Unmarshal(raw, &n) == nil && n > 0 {
+		return n, true
 	}
 	var text string
 	if json.Unmarshal(raw, &text) != nil {
-		return false
+		return 0, false
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
-	return err == nil && n == id
+	return n, err == nil && n > 0
+}
+
+func filterDependsOnJSON(raw []byte, removed map[int64]bool) ([]byte, bool, error) {
+	if len(removed) == 0 || len(raw) == 0 {
+		return raw, false, nil
+	}
+	// RawMessage preserves unrelated integer values and payload fields. Legacy
+	// dependency arrays may contain string ids/nulls; do not cast every entry
+	// to bigint in SQL and fail the whole repair on one malformed entry.
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, false, err
+	}
+	var deps []json.RawMessage
+	if err := json.Unmarshal(payload["depends_on"], &deps); err != nil || len(deps) == 0 {
+		return raw, false, nil
+	}
+	remaining := make([]json.RawMessage, 0, len(deps))
+	changed := false
+	for _, dep := range deps {
+		if n, ok := parseDependencyID(dep); ok && removed[n] {
+			changed = true
+			continue
+		}
+		remaining = append(remaining, dep)
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	marshaledDeps, err := json.Marshal(remaining)
+	if err != nil {
+		return nil, false, err
+	}
+	payload["depends_on"] = marshaledDeps
+	updated, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, true, nil
+}
+
+func scanInt64Rows(rows *sql.Rows) ([]int64, error) {
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// stripDependsOnPayloadTx removes deleted/cancelled prerequisite IDs from surviving
+// dependents' payload.depends_on inside the same transaction so graph edges and
+// JSON metadata never drift apart.
+func stripDependsOnPayloadTx(tx *sql.Tx, expID int64, targetIDs, removedIDs []int64) error {
+	if len(targetIDs) == 0 || len(removedIDs) == 0 {
+		return nil
+	}
+	removed := make(map[int64]bool, len(removedIDs))
+	for _, id := range removedIDs {
+		if id > 0 {
+			removed[id] = true
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	seen := make(map[int64]bool, len(targetIDs))
+	uniqTargets := make([]int64, 0, len(targetIDs))
+	for _, id := range targetIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			uniqTargets = append(uniqTargets, id)
+		}
+	}
+	if len(uniqTargets) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT id, payload FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND id=ANY($2::bigint[]) ORDER BY id FOR UPDATE`, expID, uniqTargets)
+	if err != nil {
+		return err
+	}
+	type pendingUpdate struct {
+		id  int64
+		raw string
+	}
+	var updates []pendingUpdate
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		updated, changed, err := filterDependsOnJSON(raw, removed)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if changed {
+			updates = append(updates, pendingUpdate{id: id, raw: string(updated)})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, upd := range updates {
+		if _, err := tx.Exec(`UPDATE exploration_nodes
+SET payload=$3, content_version=content_version+1
+WHERE exploration_id=$1 AND id=$2`, expID, upd.id, upd.raw); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReopenBlockedIntents flips EVERY 'blocked' intent in this exploration back to 'open'
@@ -1088,17 +1189,12 @@ WHERE exploration_id=$1 AND dst_id=ANY($2::bigint[]) AND rel=$3 RETURNING src_id
 	if derr != nil {
 		return nil, derr
 	}
-	defer drows.Close()
-	var dependents []int64
-	for drows.Next() {
-		var src int64
-		if err := drows.Scan(&src); err != nil {
-			return nil, err
-		}
-		dependents = append(dependents, src)
+	dependents, derr := scanInt64Rows(drows)
+	if derr != nil {
+		return nil, derr
 	}
-	if err := drows.Err(); err != nil {
-		return nil, err
+	if err := stripDependsOnPayloadTx(tx, s.expID, dependents, ids); err != nil {
+		return nil, derr
 	}
 	return dependents, nil
 }
@@ -1278,6 +1374,20 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		}
 	}
 
+	var dependents []int64
+	if len(intentIDs) > 0 {
+		drows, derr := tx.Query(`SELECT DISTINCT src_id FROM exploration_edges
+WHERE exploration_id=$1 AND rel=$2 AND dst_id=ANY($3::bigint[]) AND NOT (src_id=ANY($4::bigint[]))`,
+			s.expID, RelDependsOn, intentIDs, ids)
+		if derr != nil {
+			return out, derr
+		}
+		dependents, derr = scanInt64Rows(drows)
+		if derr != nil {
+			return out, derr
+		}
+	}
+
 	// 批量删节点(边随 CASCADE 清理)并核对行数,防并发改动。
 	res, err := tx.Exec(`DELETE FROM exploration_nodes WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids)
 	if err != nil {
@@ -1286,6 +1396,9 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	removed, _ := res.RowsAffected()
 	if removed != int64(len(ids)) {
 		return out, fmt.Errorf("intent cleanup changed concurrently")
+	}
+	if err := stripDependsOnPayloadTx(tx, s.expID, dependents, intentIDs); err != nil {
+		return out, err
 	}
 	return out, tx.Commit()
 }
@@ -1768,9 +1881,9 @@ ORDER BY b.id, d.id`, s.expID, limit)
 }
 
 // BlockedIntentSignature returns a stable fingerprint of open intents that are
-// currently blocked by a live prerequisite. The watchdog compares signatures so
+// currently blocked by a live strict prerequisite. The watchdog compares signatures so
 // a persistent strict cycle/paused prerequisite wakes the planner once, not every
-// 30 seconds. An empty signature means no open intent has a live prerequisite.
+// 30 seconds. An empty signature means no open intent has a live strict prerequisite.
 func (s *ExplorationStore) BlockedIntentSignature() (string, error) {
 	rows, err := s.db.Query(`SELECT n.id,
   COALESCE(string_agg(d.id::text || ':' || d.state, ',' ORDER BY d.id), '')
@@ -1780,6 +1893,7 @@ JOIN exploration_edges e
 JOIN exploration_nodes d
   ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
+  AND COALESCE(n.payload->>'depends_on_mode','advisory')='strict'
   AND d.state IN ('open','running','paused')
 GROUP BY n.id
 ORDER BY n.id`, s.expID)

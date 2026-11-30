@@ -274,6 +274,7 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		if !changed {
 			return out, fmt.Errorf("%w: 意图不再是 paused 状态", db.ErrIntentStateConflict)
 		}
+		t.NotifyWorkers()
 		t.Notify()
 		out.State = "open"
 	case "cancel":
@@ -302,6 +303,7 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 				return out, err
 			}
 			s.cancelWorkerSide(t.ID, t.ExpID, iid)
+			t.NotifyWorkers()
 			t.NotifyCancelled(iid, summary, reason)
 			out.Deleted = &cleanup
 			out.State = "" // 节点已删除,前端据 Deleted 从列表移除
@@ -310,6 +312,7 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 				return out, err
 			}
 			s.cancelWorkerSide(t.ID, t.ExpID, iid)
+			t.NotifyWorkers()
 			t.NotifyCancelled(iid, summary, reason)
 			out.State = db.StateIntentDeleted
 		}

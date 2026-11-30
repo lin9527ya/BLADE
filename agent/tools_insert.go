@@ -470,6 +470,19 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 	)
 }
 
+func (t *ToolSet) wakePlannerOnScopeExpansion(summary string) {
+	if t.worker != "human" && t.worker != "orchestrator" {
+		return
+	}
+	if t.notifyUserAsset != nil {
+		t.notifyUserAsset(summary)
+		return
+	}
+	if t.notify != nil {
+		t.notify()
+	}
+}
+
 // addCompanyScope writes to company_scope table and triggers asset attribution.
 func (t *ToolSet) addCompanyScope() actool.CoreTool {
 	return writeTool(
@@ -507,6 +520,9 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 			}
 			lines := splitLines(a.Scope)
 			added, skipped, invalid, errMsgs := t.cs.AddScope(companyID, lines, a.Reason)
+			if added > 0 {
+				t.wakePlannerOnScopeExpansion(fmt.Sprintf("新增公司资产范围 %d 条（%s）", added, strings.TrimSpace(a.Company)))
+			}
 			out := map[string]any{
 				"company_id": companyID,
 				"added":      added,
@@ -635,6 +651,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			out := map[string]any{"added": added}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if len(added) > 0 {
+				t.wakePlannerOnScopeExpansion(fmt.Sprintf("新增任务资产范围 %d 条", len(added)))
 			}
 			return jsonResult(out)
 		},

@@ -52,13 +52,23 @@ ORDER BY n.id`, s.expID, ids)
 // DerivedParentsForNodes reads the full parent identity of the displayed intent
 // window in one query. It does not expand parent payloads or the whole graph.
 func (s *ExplorationStore) DerivedParentsForNodes(ids []int64) (map[int64][]int64, error) {
+	return s.incomingEdgeSources([]string{RelDerivedFrom}, ids)
+}
+
+// LineageParentsForNodes reads both derived_from and spawns parent edges for
+// the given target node ids without loading the full edge table.
+func (s *ExplorationStore) LineageParentsForNodes(ids []int64) (map[int64][]int64, error) {
+	return s.incomingEdgeSources([]string{RelDerivedFrom, RelSpawns}, ids)
+}
+
+func (s *ExplorationStore) incomingEdgeSources(rels []string, dstIDs []int64) (map[int64][]int64, error) {
 	out := map[int64][]int64{}
-	if len(ids) == 0 {
+	if len(dstIDs) == 0 || len(rels) == 0 {
 		return out, nil
 	}
 	rows, err := s.db.Query(`SELECT dst_id, src_id FROM exploration_edges
-WHERE exploration_id=$1 AND rel='derived_from' AND dst_id=ANY($2::bigint[])
-ORDER BY dst_id, src_id`, s.expID, ids)
+WHERE exploration_id=$1 AND rel=ANY($2::text[]) AND dst_id=ANY($3::bigint[])
+ORDER BY dst_id, src_id`, s.expID, rels, dstIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -71,4 +81,36 @@ ORDER BY dst_id, src_id`, s.expID, ids)
 		out[dst] = append(out[dst], src)
 	}
 	return out, rows.Err()
+}
+
+func (s *ExplorationStore) outgoingEdgeTargets(rel string, srcIDs []int64) (map[int64][]int64, error) {
+	out := map[int64][]int64{}
+	if len(srcIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(`SELECT src_id, dst_id FROM exploration_edges
+WHERE exploration_id=$1 AND rel=$2 AND src_id=ANY($3::bigint[])
+ORDER BY src_id, dst_id`, s.expID, rel, srcIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var src, dst int64
+		if err := rows.Scan(&src, &dst); err != nil {
+			return nil, err
+		}
+		out[src] = append(out[src], dst)
+	}
+	return out, rows.Err()
+}
+
+// YieldsForIntents returns direct outgoing RelYields targets for the given intents.
+func (s *ExplorationStore) YieldsForIntents(intentIDs []int64) (map[int64][]int64, error) {
+	return s.outgoingEdgeTargets(RelYields, intentIDs)
+}
+
+// ReachesForSources returns direct outgoing RelReaches targets for the given sources.
+func (s *ExplorationStore) ReachesForSources(srcIDs []int64) (map[int64][]int64, error) {
+	return s.outgoingEdgeTargets(RelReaches, srcIDs)
 }

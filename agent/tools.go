@@ -269,6 +269,9 @@ type ToolSet struct {
 	// the planner having to spot it folded into the graph overview. Wired for the main
 	// agent + cross-task orchestration; nil elsewhere → falls back to the bare notify.
 	notifyHint func(texts []string)
+	// notifyUserAsset, if set, wakes the planner immediately with an "asset" trigger
+	// after mainagent/orchestrator widens task/company scope.
+	notifyUserAsset func(string)
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -279,6 +282,10 @@ func (t *ToolSet) SetNotifyGoal(fn func([]string)) { t.notifyGoal = fn }
 // the main-agent chat and cross-task orchestration, so a runtime-added hint fires a
 // planner round announced by name instead of a bare wake.
 func (t *ToolSet) SetNotifyHint(fn func([]string)) { t.notifyHint = fn }
+
+// SetNotifyUserAsset wires the immediate asset-trigger callback after operator/mainagent/
+// orchestrator scope expansion.
+func (t *ToolSet) SetNotifyUserAsset(fn func(string)) { t.notifyUserAsset = fn }
 
 // SetResumeTask wires the task-revive callback (see ToolSet.resumeTask). Set only by
 // the main-agent chat, so runtime-added goals can pull a finished task back to running.
@@ -1300,56 +1307,10 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 				"有脚本且目标明确时才用 cve_exploit 实际触发。cve_exploit 只返回输出/execution_id，不会自动产生 finding/foothold。"
 		}
 	}
-	// lineage from the exploration edges: an intent's parents (what it
-	// derived_from — possibly several facts combined) and its yields (the
-	// facts/findings it produced). factFrom maps a fact → the intent that
-	// produced it. This is the relationship layer the flat lists lacked.
-	edges, _ := t.ts.Edges(5000)
-	parentsOf := map[int64][]int64{}
-	yieldsOf := map[int64][]int64{}
-	factFrom := map[int64]int64{}
-	lootUsers := map[int64][]int64{} // 战果 → 用过它的意图（算不算「真动用」还取决于那些意图的收场状态，见 lootConsumingState）
-	for _, e := range edges {
-		switch e.Rel {
-		case db.RelDerivedFrom, db.RelSpawns: // upstream: derived_from (fact/finding/intent→intent) or spawns (goal→intent, legacy begin→intent)
-			parentsOf[e.To] = append(parentsOf[e.To], e.From)
-		case db.RelYields: // intent --yields--> fact/finding
-			yieldsOf[e.From] = append(yieldsOf[e.From], e.To)
-			factFrom[e.To] = e.From
-		case db.RelUses: // intent --uses--> 战果
-			lootUsers[e.To] = append(lootUsers[e.To], e.From)
-		}
-	}
-	// 血缘 kind：parents/yields 只有 id，planner 分不清 goal/fact/finding/loot。
-	// 一次批量取 kind，输出 parent_kinds/yield_kinds（只增字段，不改旧语义）。
-	lineageIDs := map[int64]bool{}
-	for _, ids := range parentsOf {
-		for _, id := range ids {
-			lineageIDs[id] = true
-		}
-	}
-	for _, ids := range yieldsOf {
-		for _, id := range ids {
-			lineageIDs[id] = true
-		}
-	}
-	lineageKinds := map[int64]string{}
-	if len(lineageIDs) > 0 {
-		ids := make([]int64, 0, len(lineageIDs))
-		for id := range lineageIDs {
-			ids = append(ids, id)
-		}
-		if nodes, err := t.ts.NodesByIDs(ids); err == nil {
-			for _, n := range nodes {
-				lineageKinds[n.ID] = n.Kind
-			}
-		}
-	}
+	// Edge total comes from COUNT(*), while parent/yield/fact/loot lineage for
+	// displayed windows uses scoped SQL edge queries instead of truncating at 5000 edges.
 	if total, eerr := t.ts.CountEdges(); eerr == nil {
 		out["edges_total"] = total
-		if total > len(edges) {
-			out["edges_window_note"] = fmt.Sprintf("血缘边只取前 %d 条（共 %d 条）；更旧的边不在 parents/yields 里。", len(edges), total)
-		}
 	}
 	// cold-digest §6: members folded into an active digest are shown via cold_digests
 	// (below), not the flat recent_* lists. `covered` maps member id → its digest id.
@@ -1414,13 +1375,15 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	if len(openIntents) > openIntentsCap {
 		openIntents = openIntents[:openIntentsCap]
 	}
-	out["open_intents"] = compactIntents(openIntents, parentsOf, yieldsOf, lineageKinds)
-	t.populatePortfolioSignals(out)
-	var running, recentDone []*db.Node
+	var running, recentDone, pausedIntents []*db.Node
 	for _, n := range all {
 		switch n.State {
 		case "running":
 			running = append(running, n)
+		case "paused":
+			if !hidden(n.ID) {
+				pausedIntents = append(pausedIntents, n)
+			}
 		case "done", "negative", "out-of-scope", "blocked", "exhausted", "stopped", "no_output":
 			if hidden(n.ID) {
 				continue // in a cold_digest and still cold — shown via cold_digests (§6.2)
@@ -1428,15 +1391,15 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 			recentDone = append(recentDone, n) // 最新在前（all 按 id 降序）；折叠的已剔除，输出时截最新 N
 		}
 	}
+	if len(recentDone) > recentDoneCap {
+		recentDone = recentDone[:recentDoneCap]
+	}
+	parentsOf, yieldsOf, lineageKinds := scopedIntentLineage(t.ts, openIntents, running, pausedIntents, recentDone)
+	out["open_intents"] = compactIntents(openIntents, parentsOf, yieldsOf, lineageKinds)
+	t.populatePortfolioSignals(out)
 	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf, lineageKinds)
 	// paused 既不是"待领"也不是"已结束"：此前三个桶都不收它，planner 在态势里完全看不到，
 	// 容易把一条被人为暂缓的方向当成从未派过而重派。
-	var pausedIntents []*db.Node
-	for _, n := range all {
-		if n.State == "paused" && !hidden(n.ID) {
-			pausedIntents = append(pausedIntents, n)
-		}
-	}
 	if len(pausedIntents) > 0 {
 		out["paused_intents"] = compactIntents(pausedIntents, parentsOf, yieldsOf, lineageKinds)
 	}
@@ -1494,6 +1457,27 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	// 让 planner 每轮判目标时一眼看到最近确认的漏洞；全量/更早的用 list_findings 取。
 	// 每条只留 {id, summary, from_intent?}：from_intent 是产生本漏洞的意图。
 	// evidence/assets/vulnclass/severity/state 等仍可用 list_findings / node_detail(id) 取。
+	// Full-task traces include both leads and proposal entries. A linked child
+	// alone never proves that every branch in a fact was adopted.
+	tracking, traceErr := t.ts.LeadTraceReport("", "", 20, 0)
+	if traceErr != nil {
+		out["lead_tracking_status"] = map[string]any{"state": "unknown", "error": traceErr.Error()}
+	}
+	producerTargetIDs := nodeSliceIDs(vulnNodes, factNodes)
+	if tracking != nil {
+		seenLeadFacts := make(map[int64]bool, len(producerTargetIDs))
+		for _, id := range producerTargetIDs {
+			seenLeadFacts[id] = true
+		}
+		for _, lead := range tracking.PendingPreview {
+			if lead.FactID > 0 && !seenLeadFacts[lead.FactID] {
+				seenLeadFacts[lead.FactID] = true
+				producerTargetIDs = append(producerTargetIDs, lead.FactID)
+			}
+		}
+	}
+	factFrom, _ := t.ts.FactProducersForNodes(producerTargetIDs)
+	childIntents, _ := t.ts.DerivedChildrenForNodes(nodeSliceIDs(factNodes))
 	findingList := make([]map[string]any, 0, findingListCap)
 	for _, n := range vulnNodes {
 		if len(findingList) >= findingListCap {
@@ -1556,18 +1540,6 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 		out["recent_facts_next_before"] = recentFacts[len(recentFacts)-1]["id"]
 		out["recent_facts_note"] = "recent_facts 是最新一窗（已折叠进 digest 的不在此重复，见 cold_digests）。" +
 			"更旧的 facts 用 list_facts 翻页：传 before=recent_facts_next_before；全文用 node_detail(id)。"
-	}
-	// Full-task traces include both leads and proposal entries. A linked child
-	// alone never proves that every branch in a fact was adopted.
-	tracking, traceErr := t.ts.LeadTraceReport("", "", 20, 0)
-	if traceErr != nil {
-		out["lead_tracking_status"] = map[string]any{"state": "unknown", "error": traceErr.Error()}
-	}
-	childIntents := map[int64][]int64{}
-	for iid, ps := range parentsOf {
-		for _, pid := range ps {
-			childIntents[pid] = append(childIntents[pid], iid)
-		}
 	}
 	var branchReview []map[string]any
 	recentLeads := make([]map[string]any, 0, 20)
@@ -1786,25 +1758,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	// recent_done_intents：非折叠的已结束意图里最新的一窗（≤N，recentDone 已按 id 降序）。
 	// 更早的看 done_intents_total 计数 + node_detail(id)。
 	// 窗口大小见包级常量 recentDoneCap。
-	if len(recentDone) > recentDoneCap {
-		recentDone = recentDone[:recentDoneCap]
-	}
 	out["recent_done_intents"] = compactIntents(recentDone, parentsOf, yieldsOf, lineageKinds)
-	// 战果是否算「已被动用」，取决于用过它的那些意图是怎么收场的——只在 edges 里看到一条
-	// uses 是不够的（见 lootConsumingState）。intentState 复用上面已加载的 all。
-	intentState := make(map[int64]string, len(all))
-	for _, n := range all {
-		intentState[n.ID] = n.State
-	}
-	usedLoot := map[int64]bool{}
-	for lootID, users := range lootUsers {
-		for _, uid := range users {
-			if db.LootConsumingIntentState(intentState[uid]) {
-				usedLoot[lootID] = true
-				break
-			}
-		}
-	}
 	// ATT&CK 技术覆盖：本任务各技术出现在几条意图里。对 planner 的用处是「哪些面已经打过、
 	// 哪些技术还没试过」；对交付物的用处是报告里那张技术表的同一份数据。
 	// 软删除的意图不计（用户主动拿掉了），其余都计——被 blocked 的方向也算「试过」。
@@ -1828,6 +1782,8 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	const lootListCap = 10
 	allFootholds, _ := t.ts.ListByKind(db.KindFoothold, 1000) // newest first
 	allCreds, _ := t.ts.ListByKind(db.KindCredential, 1000)
+	allLootIDs := nodeSliceIDs(allFootholds, allCreds)
+	usedLoot, _ := t.ts.LootUsedMap(allLootIDs)
 	if total, err := t.ts.CountByKind(db.KindFoothold); err == nil {
 		out["footholds_total"] = total
 	} else {
@@ -1888,20 +1844,26 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 			kindOfLoot[n.ID] = db.KindCredential
 		}
 		var reach []map[string]any
+		reaches, _ := t.ts.ReachesForSources(allLootIDs)
 		seen := map[int64]bool{}
-		for _, e := range edges {
-			if e.Rel != db.RelReaches {
+		for _, lid := range allLootIDs {
+			kind := kindOfLoot[lid]
+			if kind == "" {
 				continue
 			}
-			kind := kindOfLoot[e.From]
-			name := adNames[e.To]
-			if kind == "" || name == "" || seen[e.To] {
-				continue
+			for _, dstID := range reaches[lid] {
+				name := adNames[dstID]
+				if name == "" || seen[dstID] {
+					continue
+				}
+				seen[dstID] = true
+				reach = append(reach, map[string]any{
+					"object": name, "via": fmt.Sprintf("%s-%d", kind, lid), "ad_object_id": dstID,
+				})
+				if len(reach) >= 10 {
+					break
+				}
 			}
-			seen[e.To] = true
-			reach = append(reach, map[string]any{
-				"object": name, "via": fmt.Sprintf("%s-%d", kind, e.From), "ad_object_id": e.To,
-			})
 			if len(reach) >= 10 {
 				break
 			}
@@ -1942,10 +1904,11 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	if len(credWindow) > lootListCap {
 		credWindow = credWindow[:lootListCap]
 	}
+	lootFrom, _ := t.ts.FactProducersForNodes(nodeSliceIDs(footholdWindow, credWindow))
 	// 白名单带上结构化连法：规划层要能一眼看出"这条据点能怎么用"（ssh 走哪条凭据 /
 	// webshell 打哪个 URL），否则它还是只能从 summary 猜。
-	out["footholds"] = compactLoot(footholdWindow, factFrom, usedLoot, "access", "privilege", "protocol", "host", "port", "url")
-	out["credentials"] = compactCredentials(credWindow, factFrom, usedLoot)
+	out["footholds"] = compactLoot(footholdWindow, lootFrom, usedLoot, "access", "privilege", "protocol", "host", "port", "url")
+	out["credentials"] = compactCredentials(credWindow, lootFrom, usedLoot)
 	// 检测验证：这一手做完之后，防御侧有没有响。三态分别计数而不是合成一个"检出率"——
 	// **把 unknown 混进分母就是把「测不到」读成「没响」**，那会给出一个比不给更危险的结论。
 	const detectionListCap = 8
@@ -1962,8 +1925,9 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	if len(detectionWindow) > detectionListCap {
 		detectionWindow = detectionWindow[:detectionListCap]
 	}
+	detFrom, _ := t.ts.FactProducersForNodes(nodeSliceIDs(detectionWindow))
 	// 复用 compactLoot：检测的状态永远不是 active，所以「outstanding」那套对它天然不生效。
-	out["detections"] = compactLoot(detectionWindow, factFrom, nil, "technique")
+	out["detections"] = compactLoot(detectionWindow, detFrom, nil, "technique")
 	// 检出热点：**真的响了**的技术（triggered），连同命中的资产。被检出过的组合不要原样
 	// 重复——静默模式下这是硬要求，常规模式下也能省下一次白挨的尝试。
 	if triggered := triggeredDetections(allDetections); len(triggered) > 0 {
@@ -2232,20 +2196,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		stats, statsErr := ts.Stats()
 
-		edges, _ := ts.Edges(5000)
-		parentsOf := map[int64][]int64{}
-		yieldsOf := map[int64][]int64{}
-		factFrom := map[int64]int64{}
-		for _, edge := range edges {
-			switch edge.Rel {
-			case db.RelDerivedFrom, db.RelSpawns:
-				parentsOf[edge.To] = append(parentsOf[edge.To], edge.From)
-			case db.RelYields:
-				yieldsOf[edge.From] = append(yieldsOf[edge.From], edge.To)
-				factFrom[edge.To] = edge.From
-			}
-		}
-
 		goals, _ := ts.ListByKind(db.KindGoal, relatedOverviewMaxGoalsPerSource)
 		goalSummary := make([]map[string]any, 0, len(goals))
 		for _, goal := range goals {
@@ -2273,6 +2223,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		item["hints"] = hintSummary
 
 		facts, _ := ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
+		factFrom, _ := ts.FactProducersForNodes(nodeSliceIDs(facts))
 		findings, _ := ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
 		intentNodes, _ := ts.ListByKind(db.KindIntent, 300)
 		terminalIntent := make(map[int64]bool, len(intentNodes))
@@ -2331,6 +2282,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 			intent.Inherited = true
 			intent.SourceTaskID = source.Task.TaskID
 		}
+		parentsOf, yieldsOf, _ := scopedIntentLineage(ts, recentDone)
 		intentResults := compactIntents(recentDone, parentsOf, yieldsOf)
 		for i, intent := range recentDone {
 			intentResults[i]["summary"] = budget.take(intentResults[i]["summary"], 400)

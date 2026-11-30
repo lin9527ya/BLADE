@@ -76,6 +76,9 @@ func (t *ToolSet) dropIntent() actool.CoreTool {
 					ids = append(ids, fmt.Sprintf("#%d", d))
 				}
 				msg += fmt.Sprintf("\n已解锁下游 %s：它们不再等本条，请重新规划（补前置或改方向）。", strings.Join(ids, "、"))
+				if t.notifyWorkers != nil {
+					t.notifyWorkers()
+				}
 			}
 			return actool.Text(msg), nil
 		})
@@ -126,6 +129,9 @@ func (t *ToolSet) setDependencyMode() actool.CoreTool {
 				return actool.Errorf("意图状态已变化，未修改"), nil
 			}
 			t.auditLootExec("set_dependency_mode", fmt.Sprintf("意图 #%d 依赖模式改为 %s", id, mode), "理由："+reason)
+			if t.notifyWorkers != nil {
+				t.notifyWorkers()
+			}
 			if t.notify != nil {
 				t.notify()
 			}
@@ -178,6 +184,9 @@ func (t *ToolSet) dropDependency() actool.CoreTool {
 				return actool.Errorf(fmt.Sprintf("意图 #%d 没有指向 #%d 的 depends_on 边", id, pre)), nil
 			}
 			t.auditLootExec("drop_dependency", fmt.Sprintf("意图 #%d 拆除前置 #%d", id, pre), "理由："+reason)
+			if t.notifyWorkers != nil {
+				t.notifyWorkers()
+			}
 			if t.notify != nil {
 				t.notify()
 			}
@@ -229,6 +238,9 @@ func (t *ToolSet) reopenIntent() actool.CoreTool {
 				return actool.Errorf("意图状态已变化，未重开"), nil
 			}
 			t.auditLootExec("reopen_intent", fmt.Sprintf("重开意图 #%d", id), "理由："+reason)
+			if t.notifyWorkers != nil {
+				t.notifyWorkers()
+			}
 			if t.notify != nil {
 				t.notify()
 			}

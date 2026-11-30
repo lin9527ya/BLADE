@@ -37,6 +37,7 @@ type MainAgent struct {
 	workDir             string                                                                                       // shared work dir (surfaced in prompt as artifact-output target)
 	steerWork           func(intentID int64, msg string) error                                                       // engine callback: steer a running work (nil = off)
 	resetPlannerContext func(ctx context.Context, clearTodos bool, reason string) (PlannerContextResetResult, error) // engine callback: reset planner context (nil = off)
+	notifyUserAsset     func(string)                                                                             // host callback: wake planner after scope expansion
 	rotateEgress        func(reason string) (string, error)                                                          // host callback: switch Clash egress node
 	nonStreamingFn      func() bool                                                                                  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn        func() bool                                                                                  // resolver: use experimental noa compaction? (nil = off)
@@ -162,6 +163,12 @@ func (m *MainAgent) SetResetPlannerContext(fn func(ctx context.Context, clearTod
 	m.resetPlannerContext = fn
 }
 
+// SetNotifyUserAsset wires the host callback that wakes the planner with an "asset"
+// trigger when the main agent expands task or company scope.
+func (m *MainAgent) SetNotifyUserAsset(fn func(string)) {
+	m.notifyUserAsset = fn
+}
+
 // SetRotateEgressHandler wires the Clash egress rotation callback.
 func (m *MainAgent) SetRotateEgressHandler(fn func(reason string) (string, error)) {
 	m.rotateEgress = fn
@@ -237,6 +244,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	tsx.SetNotifyHint(notifyHint)                   // add_hint 新增提示 → 给 planner 记一条「人新增了 N 条战略提示：…」触发
 	tsx.steerWork = m.steerWork                     // enable steer_work tool (nil = unavailable)
 	tsx.resetPlannerContext = m.resetPlannerContext // enable reset_planner_context tool (nil = unavailable)
+	tsx.SetNotifyUserAsset(m.notifyUserAsset)       // add_task_scope/add_company_scope → wake planner with asset trigger
 	tsx.SetRotateEgressHandler(m.rotateEgress)      // WAF 封禁出口时切换 Clash 节点
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。

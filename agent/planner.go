@@ -1292,10 +1292,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		tsx = hts
 		wireToolSet(tsx)
 		keepSession = true
-		if p.useBoundedView() && hexp == ts.ID() && len(s.Messages()) > 0 && llm.LastBoundaryIndex(s.Messages()) < 0 && (hnode > 0 || hchange != "") && p.shouldUseDelta() {
-			useDelta = true
+		if p.useBoundedView() && hexp == ts.ID() && len(s.Messages()) > 0 && llm.LastBoundaryIndex(s.Messages()) < 0 && (hnode > 0 || hchange != "") {
 			prevNodeCursor = hnode
 			prevChangeCursor = hchange
+			if p.shouldUseDelta() {
+				useDelta = true
+			}
 		}
 	} else {
 		s = agentcore.NewSession(opts)
@@ -1313,7 +1315,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			situation = renderGraphDeltaOverview(bb)
 		}
 	} else if p.useBoundedView() {
-		bb = tsx.blackboardViewData(0, 20)
+		if keepSession && (prevNodeCursor > 0 || prevChangeCursor != "") {
+			bb = tsx.blackboardViewData(prevNodeCursor, 30, prevChangeCursor)
+		} else {
+			bb = tsx.blackboardViewData(0, 20)
+		}
 		situation = renderGraphOverview(bb, true)
 	} else {
 		bb = tsx.graphOverviewData() // 有界视图关闭：预取完整态势
@@ -1329,7 +1335,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if hasHumanChatTrigger(triggers) {
 		lead = "操作者正在 Planner 会话内直接与你对话（见下面的【本次触发本轮的实际变动】），请先正面回应操作者并按需调整规划："
 	} else if len(triggers) == 0 {
-		lead = "本轮是**定时巡检（心跳到点）/无具体变动信号**的唤醒——图不一定有新变动。顺带复查在跑意图：长时间无进展或跑偏的用 steer_work 纠偏、方向整个错的用 kill_work 止损；再判定目标、决定是否补方向："
+		lead = "本轮是**无具体变动信号（首次启动 / 阻塞排查 / 异常恢复）**的唤醒——图不一定有新变动。顺带复查在跑意图：长时间无进展或跑偏的用 steer_work 纠偏、方向整个错的用 kill_work 止损；再判定目标、决定是否补方向："
 	}
 	staticRules := "据下面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。"
 	volatile := notePrefix + situational
@@ -1714,7 +1720,7 @@ func (p *Planner) invalidateHotSurface(surface string) {
 func (p *Planner) invalidateHotContextSeg(expID int64, seg int) {
 	p.hotMu.Lock()
 	defer p.hotMu.Unlock()
-	if p.hot != nil && p.hotExpID == expID && p.hotContextSeg != seg {
+	if p.hot != nil && ((p.hotExpID != 0 && p.hotExpID != expID) || p.hotContextSeg != seg) {
 		p.closeHotLocked()
 	}
 }
