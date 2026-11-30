@@ -65,6 +65,23 @@ func NormalizeExplorationFocus(f ExplorationFocus) ExplorationFocus {
 	return f
 }
 
+// Age reports how long ago the focus was last set. ok=false means the focus has
+// no valid timestamp (legacy persisted focus written before UpdatedAt existed).
+func (f ExplorationFocus) Age(now time.Time) (time.Duration, bool) {
+	if strings.TrimSpace(f.UpdatedAt) == "" {
+		return 0, false
+	}
+	at, err := time.Parse(time.RFC3339, f.UpdatedAt)
+	if err != nil {
+		return 0, false
+	}
+	age := now.Sub(at)
+	if age < 0 {
+		age = 0
+	}
+	return age, true
+}
+
 // HasTargets reports whether at least one focus route or asset anchor is configured.
 func (f ExplorationFocus) HasTargets() bool {
 	return len(f.FocusRoutes) > 0 || len(f.FocusAssetIDs) > 0
@@ -333,6 +350,63 @@ WHERE exploration_id=$1 AND kind='intent' AND state='paused'
 	return n, err
 }
 
+// FocusWorkCounts reports how much open/running work still belongs to the
+// active focus targets. A deepen focus that keeps parked breadth branches out
+// of the queue must justify itself with live focus-route work; the engine uses
+// this count (together with focus age) to tell a real deep-dive from a focus
+// that has quietly run dry.
+type FocusWorkCounts struct {
+	Open    int
+	Running int
+}
+
+// FocusWorkCounts counts open/running intents whose route or target assets
+// match the focus. Intent routes use the same fallback chain as dispatch, so
+// the count matches what the scheduler would consider focused work.
+func (s *ExplorationStore) FocusWorkCounts(focus ExplorationFocus) (FocusWorkCounts, error) {
+	focus = NormalizeExplorationFocus(focus)
+	if !focus.HasTargets() {
+		return FocusWorkCounts{}, nil
+	}
+	routeKeys := make([]string, 0, len(focus.FocusRoutes))
+	for _, r := range focus.FocusRoutes {
+		routeKeys = append(routeKeys, strings.ToLower(r))
+	}
+	assetIDs := focus.FocusAssetIDs
+	if assetIDs == nil {
+		assetIDs = []int64{}
+	}
+	var out FocusWorkCounts
+	err := s.db.QueryRow(`WITH candidates AS (
+  SELECT id, state, payload FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')
+), parents AS (
+  SELECT e.dst_id, MIN(e.src_id) AS parent_id
+  FROM exploration_edges e JOIN candidates c ON c.id=e.dst_id
+  WHERE e.exploration_id=$1 AND e.rel='derived_from'
+  GROUP BY e.dst_id
+), routes AS (
+  SELECT n.id, n.state, `+intentRouteSQL+` AS route, a.value AS asset
+  FROM candidates n
+  LEFT JOIN parents p ON p.dst_id=n.id
+  LEFT JOIN LATERAL jsonb_array_elements_text(
+    CASE WHEN jsonb_typeof(n.payload->'asset_ids')='array'
+      THEN n.payload->'asset_ids' ELSE '[]'::jsonb END
+  ) a ON true
+), matched AS (
+  SELECT DISTINCT id, state FROM routes
+  WHERE lower(route) = ANY($2::text[])
+     OR (asset ~ '^[0-9]{1,18}$' AND asset::bigint = ANY($3::bigint[]))
+)
+SELECT COUNT(*) FILTER (WHERE state='open'),
+       COUNT(*) FILTER (WHERE state='running')
+FROM matched`, s.expID, routeKeys, assetIDs).Scan(&out.Open, &out.Running)
+	if err != nil {
+		return FocusWorkCounts{}, err
+	}
+	return out, nil
+}
+
 // AutoUnparkDeferred restores up to limit highest-priority deferred_for_focus intents back to open.
 func (s *ExplorationStore) AutoUnparkDeferred(limit int) ([]int64, error) {
 	if limit <= 0 {
@@ -418,7 +492,8 @@ routed AS (
 ),
 yields AS (
   SELECT e.src_id AS intent_id,
-    COUNT(*) FILTER (WHERE dst.kind='finding' AND dst.state IN ('confirmed','open_proof_gap')) AS findings,
+    COUNT(*) FILTER (WHERE dst.kind='finding'
+      AND COALESCE((SELECT f.status FROM findings f WHERE f.node_id=dst.id ORDER BY f.id DESC LIMIT 1),'') IN (`+FindingConfirmedForDisplaySQL+`)) AS findings,
     COUNT(*) FILTER (WHERE dst.kind='foothold' AND dst.state='active') AS footholds,
     COUNT(*) FILTER (WHERE dst.kind='credential' AND dst.state='active') AS credentials,
     COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
@@ -476,6 +551,10 @@ type IntentDispatchSignals struct {
 	AncestryBonus  map[int64]float64
 	RouteMomentum  map[string]float64
 	RunningByRoute map[string]int
+	// GoalOpen marks intents structurally linked (goal --spawns--> intent) to a
+	// goal that is still open. It is a soft relevance signal, not an acceptance
+	// gate; intents without a goal link remain valid global exploration.
+	GoalOpen map[int64]bool
 }
 
 // IntentDispatchSignals computes lineage momentum and active concurrency signals for ids.
@@ -484,12 +563,28 @@ func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]s
 		AncestryBonus:  map[int64]float64{},
 		RouteMomentum:  map[string]float64{},
 		RunningByRoute: map[string]int{},
+		GoalOpen:       map[int64]bool{},
 	}
 	if len(ids) == 0 {
 		return sig, nil
 	}
+	// 0) Goal linkage: goal --spawns--> intent, only open goals count.
+	if grows, gerr := s.db.Query(`SELECT e.dst_id, g.state
+FROM exploration_edges e
+JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'
+WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])`, s.expID, ids); gerr == nil {
+		for grows.Next() {
+			var dst int64
+			var state string
+			if grows.Scan(&dst, &state) == nil && state == "open" {
+				sig.GoalOpen[dst] = true
+			}
+		}
+		_ = grows.Close()
+	}
 	// 1) Derived parent signals for each candidate intent.
-	rows, err := s.db.Query(`SELECT e.dst_id, src.kind, src.state, src.payload
+	rows, err := s.db.Query(`SELECT e.dst_id, src.kind, src.state, src.payload,
+  COALESCE((SELECT f.status FROM findings f WHERE f.node_id=src.id ORDER BY f.id DESC LIMIT 1),'')
 FROM exploration_edges e
 JOIN exploration_nodes src ON src.id=e.src_id AND src.exploration_id=e.exploration_id
 WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[])`, s.expID, ids)
@@ -498,17 +593,23 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 	}
 	for rows.Next() {
 		var dstID int64
-		var kind, state string
+		var kind, state, findingStatus string
 		var raw []byte
-		if err := rows.Scan(&dstID, &kind, &state, &raw); err != nil {
+		if err := rows.Scan(&dstID, &kind, &state, &raw, &findingStatus); err != nil {
 			rows.Close()
 			return sig, err
 		}
 		bonus := 0.0
 		switch kind {
 		case KindFinding:
-			if state == "confirmed" || state == "open_proof_gap" {
+			switch {
+			case FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed"):
 				bonus = 140
+			case findingStatus == FindingOpenProofGap:
+				// A candidate is worth verifying, not worth treating as a breakthrough.
+				bonus = 40
+			case findingStatus == FindingPending || findingStatus == FindingInProgress:
+				bonus = 20
 			}
 		case KindFoothold, KindCredential:
 			if state == StateLootActive {
@@ -553,7 +654,9 @@ routed AS (
 ),
 yields AS (
   SELECT e.src_id AS intent_id,
-    COUNT(*) FILTER (WHERE dst.kind IN ('finding','foothold','credential') AND dst.state IN ('confirmed','open_proof_gap','active')) AS breakthroughs,
+    COUNT(*) FILTER (WHERE
+      (dst.kind='finding' AND COALESCE((SELECT f.status FROM findings f WHERE f.node_id=dst.id ORDER BY f.id DESC LIMIT 1),'') IN (`+FindingConfirmedForDisplaySQL+`))
+      OR (dst.kind IN ('foothold','credential') AND dst.state='active')) AS breakthroughs,
     COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
       AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0) AS capabilities
   FROM exploration_edges e

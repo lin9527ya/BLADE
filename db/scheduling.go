@@ -14,6 +14,7 @@ const DispatchBatchSize = 20
 type ScheduleComponents struct {
 	Priority      float64 `json:"priority"`
 	Focus         float64 `json:"focus"`
+	Goal          float64 `json:"goal"`
 	YieldMomentum float64 `json:"yield_momentum"`
 	Dependency    float64 `json:"dependency"`
 	Restart       float64 `json:"restart"`
@@ -171,6 +172,11 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		Aging:    aging,
 	}
 	assetIDs := payloadAssetIDs(p)
+	if signals.GoalOpen[n.ID] {
+		// Soft goal-relevance signal: enough to break same-tier ties, deliberately
+		// smaller than focus/momentum so it cannot override a real deep chain.
+		c.Goal = 40
+	}
 	if focus.HasTargets() {
 		if focus.Matches(route, assetIDs) {
 			if focus.Mode == ExploreModeDeepen {
@@ -200,7 +206,7 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if attempts, ok := p["attempts"].(float64); ok {
 		c.Retries = -attempts * 12
 	}
-	totalScore := c.Priority + c.Focus + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
+	totalScore := c.Priority + c.Focus + c.Goal + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
 	// Quantize structural value into 100-pt tiers so same-tier FairWait imposes a
 	// strict weak order without ever allowing stale low-priority items to preempt
 	// focused or high-priority deep-exploitation steps.
@@ -213,6 +219,8 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		reason = "same_tier_fair_wait"
 	case c.Focus > 0:
 		reason = "focus_deepen"
+	case c.Goal > 0:
+		reason = "goal_linked"
 	case c.YieldMomentum > 0:
 		reason = "yield_momentum"
 	}

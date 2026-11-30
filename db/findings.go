@@ -107,7 +107,7 @@ func FindingPromotableForKnowledge(status string) error {
 // confirmed，只判节点状态会把被推翻的结论放出去（验收抓出来的）。
 func (s *ExplorationStore) FindingStatusByNodeID(nodeID int64) (string, error) {
 	var st string
-	err := s.db.QueryRow(`SELECT COALESCE(status,'') FROM findings WHERE node_id=$1`, nodeID).Scan(&st)
+	err := s.db.QueryRow(`SELECT COALESCE(status,'') FROM findings WHERE node_id=$1 ORDER BY id DESC LIMIT 1`, nodeID).Scan(&st)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -1081,6 +1081,17 @@ SELECT COUNT(*) FROM exploration_nodes n
 WHERE n.exploration_id=$1 AND n.kind='finding'
   AND COALESCE((SELECT f.status FROM findings f WHERE f.node_id=n.id ORDER BY f.id DESC LIMIT 1),'') NOT IN
       ('retracted','false_positive','duplicate','ruled_out')`, s.expID).Scan(&n)
+	return n, err
+}
+
+// CountConfirmedFindings counts findings whose latest triage status is one of
+// the confirmed-existence states. Pending/in_progress and candidate closure are
+// deliberately excluded; findings_total remains the broader active count.
+func (s *ExplorationStore) CountConfirmedFindings() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.kind='finding'
+  AND COALESCE((SELECT f.status FROM findings f WHERE f.node_id=n.id ORDER BY f.id DESC LIMIT 1),'') IN (`+FindingConfirmedForDisplaySQL+`)`, s.expID).Scan(&n)
 	return n, err
 }
 

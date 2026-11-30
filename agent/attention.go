@@ -47,6 +47,17 @@ func formatOldestUnconsumedFacts(facts []db.AttentionFact) []map[string]any {
 }
 
 func (t *ToolSet) attentionWindows(out map[string]any, tracking *db.LeadTraceReport) {
+	t.populateAttentionWindows(out, tracking, true)
+}
+
+// attentionWindowsCompact fills only the three oldest-* recall slots. Delta
+// rounds keep the recall guarantee without the status/note bookkeeping that
+// only the full bounded view needs.
+func (t *ToolSet) attentionWindowsCompact(out map[string]any, tracking *db.LeadTraceReport) {
+	t.populateAttentionWindows(out, tracking, false)
+}
+
+func (t *ToolSet) populateAttentionWindows(out map[string]any, tracking *db.LeadTraceReport, withStatus bool) {
 	if t == nil || t.ts == nil {
 		return
 	}
@@ -88,6 +99,9 @@ func (t *ToolSet) attentionWindows(out map[string]any, tracking *db.LeadTraceRep
 		out["attention_oldest_unresolved"] = rows
 	}
 
+	if !withStatus {
+		return
+	}
 	if len(errs) > 0 {
 		out["attention_status"] = map[string]any{"state": "partial", "error": strings.Join(errs, "; ")}
 		return

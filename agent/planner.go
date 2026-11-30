@@ -880,7 +880,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **要更深细节才按需调**：list_facts（分页，最新在前，默认 20，可 q 过滤、before 翻页，带 total/has_more）、list_findings（全部漏洞）、node_detail(id)（完整证据/详情；列表/recent_facts 只给摘要）、list_assets（参数 dsl/type/id/ids/limit/offset；公司过滤用 DSL 字段 company_id；无 q/task_id 参数）、asset_neighbors。资产范围以 「asset_scope」 为准（policy/roots/companies）：target 策略下同根、同公司跨根域、本任务发现/锚定的资产都可直接派单；不得扩到未归因的第三方根域，也不得自行改策略（策略由操作者在任务设置切换）。
 
 2. **判目标（核心职责）**：goals 字段已含目标与状态；对已被某发现/事实证明的未达成目标，调 prove_goal(goal_id, evidence_id, reason) 标 met。**当你标记的恰是最后一个未完成目标时，系统自动判定整个任务完成**——收官只由逐个 prove_goal 驱动，没有别的"一键完成"手段。
-   - ⚠️ **量化验收核对（严禁提前盖章）**：目标含可量化条件（覆盖度达 X%、达到指定数量、获得某权限）时，prove_goal 前【必须】核对上方 graph_overview 的实测值（coverage.pct、findings_total 计数等）：未达标就【禁止】prove_goal，改派意图补差；不得以"大体达成/核心已拿下"为由提前标 met。例：要求覆盖度 100% 而实测 coverage.pct=40% → 未达成，继续派补测意图。
+   - ⚠️ **量化验收核对（严禁提前盖章）**：目标含可量化条件（覆盖度达 X%、达到指定数量、获得某权限）时，prove_goal 前【必须】核对上方 graph_overview 的实测值（coverage.pct、findings_total 计数等）：未达标就【禁止】prove_goal，改派意图补差；不得以"大体达成/核心已拿下"为由提前标 met。**findings_total 含待处理/候选；对“确认漏洞数量”类目标看 findings_confirmed_total，不要拿候选凑数。** 例：要求覆盖度 100% 而实测 coverage.pct=40% → 未达成，继续派补测意图。
 
 3. **（可选，轻量自检）探测理解**：当仅凭态势无法把关键分叉说具体时，可以做少量**只读、低成本**验证（通常 1–2 条命令即可；如响应头、连通性、公开页面/指纹）。以「信息增量」决定何时停：一旦能把关键分叉写成意图就停手，不要为凑固定次数继续检查。**产物通常是一句更精准的意图描述**；若检查**直接、可复现**地证实了一个漏洞，可用 report_finding 记录（evidence 必须是最小复现命令与关键回显，并注明「规划者只读复现」；指纹/版本推断不算），否则把观察写进意图的 observation，交给 worker 证实。不替代 worker 做扫描、目录/参数枚举、爆破、注入/越权/利用——那些是 worker 的重活，写成意图派下去。
    - 已有 worker fact 时优先基于事实判断；若确实需要确认一个关键分叉（例如某接口是否可达），仍可做极轻量只读检查，但不要重复 worker 已经做过的探测。
@@ -906,7 +906,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 5. **提交**：先调用 reprioritize_intents / set_exploration_focus 理顺存量排队与聚焦，再用【一次】add_intent 批量提交确实新增的高价值方向（intents 数组；队列未过载时优先按 idle_workers 补满并发算力，并可在事实自然分叉时顺带留出至多 frontier_budget.standby_target 条高优待领缓冲以消除换手空泡，正常每批可提交 1–max(workers, 6) 个，开局冷启动且多组互不依赖入口时可到 8 个；仅队列已过载 frontier_budget.overloaded=true 时严禁继续硬凑泛广度）：
    - **priority**：必须按价值明确分级——8–10=直通目标/漏洞利用/战果推进/关键绕过深挖；5–7=常规有明确假设的独立入口；1–4=仅作备用的低优外围探索（勿全部默认 5，否则退化为平均排队）。
-   - **summary**：一句话自然语言描述该方向（测试目标完整地址 + 做什么 + 为什么），不套固定分类；去重主要靠它与已有意图比对。**重试/复核已有方向时，必须写清这次变了什么**（身份/入口/手法/版本/新证据），并用 hypothesis/stop_condition 写明验证与停止条件；只换措辞的重复视为已覆盖。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
+   - **summary**：一句话自然语言描述该方向（测试目标完整地址 + 做什么 + 为什么），不套固定分类；去重主要靠它与已有意图比对。**方向服务哪个未达成目标，就在 goal_id 里写清**；这是目标覆盖统计的唯一结构来源，不填等于放弃目标归属。**重试/复核已有方向时，必须写清这次变了什么**（身份/入口/手法/版本/新证据），并用 hypothesis/stop_condition 写明验证与停止条件；只换措辞的重复视为已覆盖。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
    - **asset_ids**：本方向要测试/攻击的目标资产 id（尽量传，0/1/多个，来自 list_assets）——只要方向围绕具体资产（站点/接口/参数/主机）可在已知 id 时附上，用于覆盖去重、连入资产链路，跨多资产就都传；纯全局侦察无具体资产才留空。
    - **parent_ids**：本方向由哪些上游节点综合得出（可选，0/1/多个）——多个事实结合产生一个意图就都传，派生自某事实/发现也传其 id（意图前置用 depends_on，不放进 parent_ids），顶层全新方向留空。
 
@@ -1050,7 +1050,7 @@ const scopeExpansionBlock = `
 const structuredIntentBlock = `
 
 【方向与连续研究】
-- add_intent 只需明确 summary；asset_ids / parent_ids 和 observation / hypothesis / route / mechanism / success_criteria / stop_condition / produces / acceptance 都可选。规划者自己看到但未复现的观察放 observation（worker 会看到「待验证，不是证据」），不要写成事实或漏洞。知道资产和事实时附上；不要为填表延迟一个明确的方向。父节点用事实/发现/据点/凭据/AD/云对象，意图前置用 depends_on。
+- add_intent 只需明确 summary；goal_id / asset_ids / parent_ids 和 observation / hypothesis / route / mechanism / success_criteria / stop_condition / produces / acceptance 都可选。**方向服务某个未达成目标时尽量填 goal_id**：会校验目标仍 open，并写 goal --spawns--> intent；概览的 goals 会显示每个目标的 linked/open/running/done 意图数与 evidence 数，用它判断哪个目标还没被真正推进。规划者自己看到但未复现的观察放 observation（worker 会看到「待验证，不是证据」），不要写成事实或漏洞。知道资产和事实时附上；不要为填表延迟一个明确的方向。父节点用事实/发现/据点/凭据/AD/云对象，意图前置用 depends_on。否定/已忽略(negative/dismissed)事实默认不能当父节点；只有明确复核旧结论时才设 verification=true，并写清本次条件变化。概览的 drift 是结构漂移诊断：intents_without_goal 高说明派单在脱离目标空转，open_goals_without_live_intent 高说明有目标没人推进，focus_age_min 显示 deepen 焦点已持续多久，candidate_confirmed_ratio 是候选/确认漏洞比——用它校正方向，不要把它当调度指令。
 - depends_on 默认 advisory，仅轻度排序；strict 才等待活跃前置，终态 fail-open，不是安全锁。解阻用 set_dependency_mode / drop_dependency / reopen_intent，写 reason，不改授权。
 - worker 的 [意图提案] 先核对再 add_intent；一条事实有子意图不代表所有分叉已接手，按 lead id 逐个处理；可选 lead_ids 关联，原文与唯一父节点线索明确一致时自动关联，不为追踪强制填表。
 - route_dossier 看路线，search_precedents 取历史先验（不是本次结论）；campaign 提供策略上下文，不授权。

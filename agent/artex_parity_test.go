@@ -95,13 +95,13 @@ func TestAddIntentARTEXMinimalPayload(t *testing.T) {
 	if err := json.Unmarshal(n.Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	for _, gone := range []string{"risk_area", "intent_kind", "goal_id", "contract", "requires", "depends_on", "uses_loot_ids"} {
+	for _, gone := range []string{"risk_area", "intent_kind", "contract", "requires", "depends_on", "uses_loot_ids"} {
 		if _, ok := payload[gone]; ok {
 			t.Fatalf("ARTEX payload must not synthesize %q: %v", gone, payload)
 		}
 	}
 	// Fields BLADE used to validate are now ignored rather than rejected.
-	out = callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"对 /admin 测越权","risk_area":"not-a-risk","kind":"bogus","goal_id":999999}`)
+	out = callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"对 /admin 测越权","risk_area":"not-a-risk","kind":"bogus"}`)
 	if !strings.HasPrefix(out, "intent created: ") {
 		t.Fatalf("removed constraint fields must be ignored: %s", out)
 	}

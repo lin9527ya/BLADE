@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
+	"time"
 
 	"github.com/lin9527ya/blade/db"
 )
@@ -14,11 +16,24 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 		goalsCap = 100
 	}
 	goals, _ := t.ts.ListByKind(db.KindGoal, goalsCap)
+	goalIDs := make([]int64, 0, len(goals))
+	for _, g := range goals {
+		goalIDs = append(goalIDs, g.ID)
+	}
+	progress, _ := t.ts.GoalProgressFor(goalIDs)
 	gsum := make([]map[string]any, 0, len(goals))
 	for _, g := range goals {
 		var p map[string]any
 		_ = json.Unmarshal(g.Payload, &p)
-		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": p["text"]})
+		row := map[string]any{"id": g.ID, "state": g.State, "text": p["text"]}
+		if pr, ok := progress[g.ID]; ok {
+			row["intent_total"] = pr.IntentTotal
+			row["open_intents"] = pr.Open
+			row["running_intents"] = pr.Running
+			row["done_intents"] = pr.Done
+			row["evidence_total"] = pr.Evidence
+		}
+		gsum = append(gsum, row)
 	}
 	out["goals"] = gsum
 
@@ -446,6 +461,46 @@ func (t *ToolSet) populateDeltaChangedEntities(out map[string]any, changes db.Bl
 	}
 }
 
+// populateDriftSignals adds the planner-only structural drift diagnostics:
+// intents with no goal link, open goals with no live intent, the active deepen
+// focus age, and the candidate/confirmed finding split. They are descriptive,
+// not scheduling inputs; seeing them early is what lets the planner correct a
+// direction before momentum/focus compounds it.
+func (t *ToolSet) populateDriftSignals(out map[string]any) {
+	if t == nil || t.ts == nil {
+		return
+	}
+	drift := map[string]any{}
+	if n, err := t.ts.CountIntentsWithoutGoal(); err == nil {
+		drift["intents_without_goal"] = n
+	}
+	if n, err := t.ts.CountOpenGoalsWithoutLiveIntent(); err == nil {
+		drift["open_goals_without_live_intent"] = n
+	}
+	if focus, err := t.ts.GetExplorationFocus(); err == nil && focus.Mode == db.ExploreModeDeepen {
+		drift["focus_mode"] = focus.Mode
+		if age, ok := focus.Age(time.Now()); ok {
+			drift["focus_age_min"] = stabilizeAgeMinutes(int(age.Minutes()))
+		}
+	}
+	active, aerr := t.ts.CountActiveFindings()
+	confirmed, cerr := t.ts.CountConfirmedFindings()
+	if aerr == nil && cerr == nil {
+		candidates := active - confirmed
+		if candidates < 0 {
+			candidates = 0
+		}
+		drift["findings_candidate_total"] = candidates
+		drift["findings_confirmed_total"] = confirmed
+		if confirmed > 0 {
+			drift["candidate_confirmed_ratio"] = math.Round(float64(candidates)/float64(confirmed)*100) / 100
+		}
+	}
+	if len(drift) > 0 {
+		out["drift"] = drift
+	}
+}
+
 func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.BlackboardChanges) map[string]any {
 	out := map[string]any{}
 	t.populateGoalsAndHints(out, 100)
@@ -464,6 +519,14 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	out["running_intents"] = slimIntentNodes(runNodes, parents)
 	if len(pausedNodes) > 0 {
 		out["paused_intents"] = slimIntentNodes(pausedNodes, parents)
+	}
+	// Delta rounds used to omit finished intents entirely; a direction that just
+	// ended then looked "never dispatched" and was re-issued. Keep a bounded
+	// newest window of terminal intents (same lineage shape as the full view).
+	const deltaRecentDoneCap = 12
+	if recentDone := recentTerminalIntents(t.ts, deltaRecentDoneCap); len(recentDone) > 0 {
+		lineageParents, lineageYields, lineageKinds := scopedIntentLineage(t.ts, openNodes, runNodes, pausedNodes, recentDone)
+		out["recent_done_intents"] = compactIntents(recentDone, lineageParents, lineageYields, lineageKinds)
 	}
 	t.populatePortfolioSignals(out)
 
@@ -496,11 +559,11 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 		out["findings_total"] = total
 		totals["findings"] = total
 	}
-	var factsTotal int
-	hasFactsTotal := false
+	if total, err := t.ts.CountConfirmedFindings(); err == nil {
+		out["findings_confirmed_total"] = total
+		totals["confirmed_findings"] = total
+	}
 	if total, err := t.ts.CountByKind(db.KindFact); err == nil {
-		factsTotal = total
-		hasFactsTotal = true
 		out["facts"] = total
 		totals["facts"] = total
 	}
@@ -659,11 +722,10 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	if len(unconsumed) > 0 {
 		out["unconsumed_facts"] = unconsumed
 	}
-	if hasFactsTotal && factsTotal > len(factNodes) {
-		if oldestFacts, err := t.ts.OldestUnconsumedFacts(5); err == nil && len(oldestFacts) > 0 {
-			out["attention_oldest_facts"] = formatOldestUnconsumedFacts(oldestFacts)
-		}
-	}
+	// Attention recall is not a one-off full-view extra: delta rounds keep the
+	// oldest facts/leads/unresolved slots so old items cannot fall out of every
+	// newest-first window between full reconciles. Status/note stay full-only.
+	t.attentionWindowsCompact(out, tracking)
 	t.populateDeltaChangedEntities(out, changes)
 	if len(capCounts) > 0 {
 		out["capabilities"] = capCounts
@@ -706,6 +768,7 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	}
 	revision, _ := t.ts.MaxNodeID()
 	out["totals"] = totals
+	t.populateDriftSignals(out)
 	out["events"] = events
 	bbMeta := map[string]any{
 		"node_revision":      revision,

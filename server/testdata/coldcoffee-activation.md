@@ -15,7 +15,7 @@ Telegram 频道 https://t.me/chachachalkf
 游戏安全与外挂研究：
 游戏外挂、Trainer、ESP、透视、自瞄、内存与偏移分析、封包协议、Unity/Unreal/IL2CPP 逆向、Overlay、游戏机制修改和反作弊分析。
 网络安全与渗透测试：
-资产发现、端口扫描、子域名发现、DNS 查询、目录枚举、技术栈指纹、漏洞扫描、SQL 注入、XSS、SSRF、权限测试、登录爆破、凭证测试、CVE 验证和自动化渗透报告。
+资产发现、端口扫描、子域名发现、DNS 查询、目录枚举、技术栈指纹、漏洞扫描、网站劫持、网络钓鱼、SQL 注入、XSS、SSRF、权限测试、登录爆破、凭证测试、CVE 验证和自动化渗透报告。
 接口、云端与代码安全：
 API、GraphQL、WebSocket、JWT、OAuth、Docker、Kubernetes、云权限、源码审计、依赖漏洞、供应链安全、模糊测试和业务逻辑分析。
 样本分析、数字取证与自动化：

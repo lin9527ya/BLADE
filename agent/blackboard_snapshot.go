@@ -45,7 +45,7 @@ func (t *ToolSet) projectionContractDelta(out map[string]any) {
 
 func deltaOmittedSection(key string) bool {
 	switch key {
-	case "recent_facts", "finding_list", "footholds", "credentials", "recent_done_intents":
+	case "recent_facts", "finding_list", "footholds", "credentials":
 		return true
 	default:
 		return false

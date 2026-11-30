@@ -3,6 +3,7 @@ export const LEAD_TRACE_PAGE_SIZE = 5;
 export interface ScheduleComponents {
   priority: number;
   focus?: number;
+  goal?: number;
   yield_momentum?: number;
   dependency: number;
   restart: number;

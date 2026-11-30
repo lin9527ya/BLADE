@@ -643,6 +643,10 @@ func obj(props map[string]any, required ...string) map[string]any {
 	return m
 }
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+func boolp(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
 func intp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
@@ -864,6 +868,9 @@ func (t *ToolSet) blackboardViewInternal(after int64, limit int, deltaOnly bool,
 	}
 	if v, ok := out["findings_total"]; ok {
 		totals["findings"] = v
+	}
+	if v, ok := out["findings_confirmed_total"]; ok {
+		totals["confirmed_findings"] = v
 	}
 	if v, ok := out["footholds_total"]; ok {
 		totals["footholds"] = v
@@ -1230,43 +1237,10 @@ func (t *ToolSet) graphOverviewDataInternal() map[string]any {
 // but pointless when the resulting keys are stripped immediately afterwards.
 func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[string]any {
 	out := map[string]any{}
-	// goals summary folded in so the planner needn't call list_goals each round.
-	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
-	// 节点一律只用**全局 id** 标识。此前态势里还带一个任务内序号 seq，模型在叙事里
-	// 用它指代"第几个"、在工具参数里却必须用 id——两套编号同时出现，模型混用时就会
-	// 拿着 seq 去调工具，找错节点（VPS 实测）。序号对机器寻址没有任何价值，直接不给。
-	gsum := make([]map[string]any, 0, len(goals))
-	for _, g := range goals {
-		var p map[string]any
-		_ = json.Unmarshal(g.Payload, &p)
-		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": p["text"]})
-	}
-	out["goals"] = gsum
-	// hints: 人类/主 agent 通过 add_hint 挂上图的战略提示；folded in so the
-	// planner reads them every round when generating intents (否则只写不读)。
-	// 只取 active：consumed 是已采纳的历史，再放进态势会让 planner 据旧提示重复派意图。
-	// 先按状态过滤再截窗口，避免 consumed 越积越多把更老的 active 挤出 50 条窗口。
-	hints, _ := t.ts.ListByKindState(db.KindHint, db.StateHintActive, db.MaxActiveHints)
-	hsum := make([]map[string]any, 0, len(hints))
-	for _, h := range hints {
-		var p map[string]any
-		_ = json.Unmarshal(h.Payload, &p)
-		hint := map[string]any{"id": h.ID, "state": h.State, "text": p["text"]}
-		// 覆盖缺口一键补测会带上锚定资产：planner 需要知道这条提示针对哪台资产，
-		// 否则只能从文字里猜（list_assets 可按 id 取详情）。
-		if p["asset_ids"] != nil {
-			hint["asset_ids"] = p["asset_ids"]
-		}
-		if findingTrafficBindingEnabled() && p["traffic_refs"] != nil {
-			hint["traffic_refs"] = p["traffic_refs"]
-		}
-		hsum = append(hsum, hint)
-	}
-	out["hints"] = hsum
-	// 精确的待采纳数（不受窗口截断影响）：planner 据此判断"是否还有提示没处理"。
-	if n, err := t.ts.CountByKindState(db.KindHint, db.StateHintActive); err == nil {
-		out["pending_hints"] = n
-	}
+	// goals/hints folded in so the planner needn't call list_goals/list_hints
+	// each round. Goals now carry their structural coverage (linked intents and
+	// proves edges) so the planner can see which goal is actually being served.
+	t.populateGoalsAndHints(out, 100)
 	// P23 公司级知识：同公司其它任务沉淀的已确认结论（只读背景）。**刻意不与本任务图混同**：
 	// "别的任务测过 X"不等于"本任务测过 X"，所以单独一段 + 一句说明，不参与本任务去重。
 	if ks := t.companyKnowledgeRows(); len(ks) > 0 {
@@ -1444,9 +1418,12 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	vulnNodes, _ := t.ts.ListActiveFindings(findingListCap) // newest first
 	factNodes, _ := t.ts.ListByKind(db.KindFact, 1000)      // newest first；recent_facts 的候选窗
 	if total, err := t.ts.CountActiveFindings(); err == nil {
-		out["findings_total"] = total // 有效确认漏洞总数（目标判定看它）；明细见 finding_list（最新一窗）
+		out["findings_total"] = total // 活跃发现（含 pending/候选）；确认数量看 findings_confirmed_total
 	} else {
 		out["findings_total"] = len(vulnNodes)
+	}
+	if total, err := t.ts.CountConfirmedFindings(); err == nil {
+		out["findings_confirmed_total"] = total // 已确认存在；量化目标核对用它，不用 findings_total
 	}
 	factsTotal := len(factNodes)
 	if total, err := t.ts.CountByKind(db.KindFact); err == nil {
@@ -1478,6 +1455,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	}
 	factFrom, _ := t.ts.FactProducersForNodes(producerTargetIDs)
 	childIntents, _ := t.ts.DerivedChildrenForNodes(nodeSliceIDs(factNodes))
+	_ = t.ts.PopulateFindingStatuses(vulnNodes)
 	findingList := make([]map[string]any, 0, findingListCap)
 	for _, n := range vulnNodes {
 		if len(findingList) >= findingListCap {
@@ -1486,6 +1464,9 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 		var fp map[string]any
 		_ = json.Unmarshal(n.Payload, &fp)
 		m := map[string]any{"id": n.ID, "summary": fp["summary"]}
+		if n.FindingStatus != "" {
+			m["finding_status"] = n.FindingStatus
+		}
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本漏洞由哪个意图产生
 		}
@@ -1637,6 +1618,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	}
 	if attention {
 		t.attentionWindows(out, tracking)
+		t.populateDriftSignals(out)
 	}
 	if len(capCounts) > 0 {
 		out["capabilities"] = capCounts
@@ -2663,6 +2645,7 @@ type intentItem struct {
 	Summary          string            `json:"summary"`
 	AssetIDs         []json.RawMessage `json:"asset_ids"`
 	ParentIDs        []json.RawMessage `json:"parent_ids"`
+	GoalID           json.RawMessage   `json:"goal_id,omitempty"`
 	LeadIDs          []string          `json:"lead_ids,omitempty"`
 	ConvertedLeadIDs []string          `json:"converted_lead_ids,omitempty"` // legacy alias
 	// Optional structured contract. All fields are soft: empty values keep the
@@ -2688,6 +2671,11 @@ type intentItem struct {
 	// permanently starve the downstream chain.
 	DependsOnMode string `json:"depends_on_mode,omitempty"`
 	Priority      int    `json:"priority"`
+	// Verification marks an intent that deliberately re-tests an earlier
+	// negative/dismissed conclusion. Only those intents may anchor on a
+	// negative or dismissed fact; ordinary exploration may not build on a
+	// conclusion the graph already closed.
+	Verification bool `json:"verification,omitempty"`
 }
 
 // intentContract 把「一句话方向」补成可去重、可验收的声明。所有字段都是软契约：
@@ -2709,6 +2697,21 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 	warnings := make([]string, 0)
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, warnings, false, fmt.Errorf("summary 不能为空")
+	}
+	// 目标归属是软关联：写了就校验目标仍 open，并写 goal --spawns--> intent；
+	// 不写仍允许（全局侦察/探索性方向），但不能冒充“服务某个目标”。
+	goalID := pid(it.GoalID)
+	if goalID > 0 {
+		goal, err := t.ts.GetNode(goalID)
+		if err != nil {
+			return 0, warnings, false, fmt.Errorf("goal_id %d 读取失败: %w", goalID, err)
+		}
+		if goal == nil || goal.Kind != db.KindGoal {
+			return 0, warnings, false, fmt.Errorf("goal_id %d 必须是本任务的目标节点（关联任务目标只读）", goalID)
+		}
+		if goal.State != "open" {
+			return 0, warnings, false, fmt.Errorf("目标 %d 当前状态是 %q：新意图只能服务未达成(open)的目标", goalID, goal.State)
+		}
 	}
 	// 意图可以派生自事实/发现，也可以直接派生自战果（据点/凭据）与已摄入的
 	// AD/云对象：目标本身可能就是“拿到某台机器 Shell”或“拿到某条凭据”，强迫
@@ -2737,9 +2740,30 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 			return 0, warnings, false, fmt.Errorf("parent_id %d 不存在于本任务或直接关联任务：parent_ids 必须是事实(fact)/发现(finding)/据点(foothold)/凭据(credential)/AD对象/云对象 id；顶层全新方向请留空 parent_ids", parent)
 		}
 		switch n.Kind {
-		case db.KindFinding, db.KindFoothold, db.KindCredential:
+		case db.KindFinding:
+			status, serr := t.ts.FindingStatusByNodeID(n.ID)
+			if serr != nil {
+				return 0, warnings, false, fmt.Errorf("parent_id %d 的漏洞状态读取失败: %w", parent, serr)
+			}
+			if status == db.FindingRuledOut || status == db.FindingRetracted || status == db.FindingFalsePositive || status == db.FindingDuplicate || status == db.FindingIgnored {
+				return 0, warnings, false, fmt.Errorf("parent_id %d 是状态 %q 的漏洞：已排除/撤回/重复/忽略的结论不能作为新意图父节点", parent, status)
+			}
+			// Legacy standalone finding nodes have no findings row; their node
+			// state is the only signal left, so treat state=confirmed as confirmed.
+			if status == "" && n.State == "confirmed" || db.FindingConfirmedForDisplay(status) {
+				breakthroughParent = true
+			}
+		case db.KindFoothold, db.KindCredential:
 			breakthroughParent = true
 		case db.KindFact, db.KindADObject, db.KindCloudObject:
+			if n.Kind == db.KindFact && !it.Verification {
+				var fp map[string]any
+				_ = json.Unmarshal(n.Payload, &fp)
+				polarity, _ := fp["polarity"].(string)
+				if polarity == factPolarityNeg || n.State == "dismissed" {
+					return 0, warnings, false, fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：否定结论不能作为新方向的父节点；如需在旧结论上复核，请设 verification=true 并写清本次要验证的条件变化", parent, polarity, n.State)
+				}
+			}
 		default:
 			return 0, warnings, false, fmt.Errorf("parent_id %d 是 %q 节点，不能作为意图锚点：允许事实/发现/据点/凭据/AD对象/云对象", parent, n.Kind)
 		}
@@ -2816,11 +2840,17 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	if goalID > 0 {
+		payload["goal_id"] = goalID
+	}
 	if len(leadIDs) > 0 {
 		payload["lead_ids"] = leadIDs
 	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
+	}
+	if it.Verification {
+		payload["verification"] = true
 	}
 	if obs := strings.TrimSpace(it.Observation); obs != "" {
 		payload["planner_observation"] = obs
@@ -2872,7 +2902,10 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 		payload["depends_on"] = dependsUnique
 		payload["depends_on_mode"] = depMode
 	}
-	edges := make([]db.IntentEdge, 0, len(parents)+len(dependsUnique)+1)
+	edges := make([]db.IntentEdge, 0, len(parents)+len(dependsUnique)+2)
+	if goalID > 0 {
+		edges = append(edges, db.IntentEdge{From: goalID, Rel: db.RelSpawns})
+	}
 	for _, parent := range parents {
 		edges = append(edges, db.IntentEdge{From: parent, Rel: db.RelDerivedFrom})
 		// 以据点/凭据派生意图时，同时记一条 uses：这说明该战果已经被真正消费，
@@ -2926,7 +2959,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"summary":          str("[单条] 一句话描述这个探索方向：在哪个具体入口（路径/主机/参数/版本）做什么 + 验证什么。重试/复核已有方向时写清这次变了什么（身份/入口/手法/版本/新证据）。"),
 			"asset_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
 			"lead_ids":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
-			"parent_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。"},
+			"goal_id":          idp("可选：本方向服务的未达成目标 id。填了会校验目标仍 open，并写 goal --spawns--> intent；不填仍允许，但不要声称它服务某个目标。"),
+			"parent_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
+			"verification":     boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
 			"depends_on":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：前置意图 id。默认 advisory：只影响排序、不阻塞领取；只有 depends_on_mode=strict 才在前置仍 open/running/paused 时暂缓派发。"},
 			"depends_on_mode":  str("可选：advisory（默认，只排序）或 strict（强串行）。strict 也会在前置进入任何终态后 fail-open，不会永久卡死。"),
 			"observation":      str("可选：规划者轻量自检中看到、但还不足以作为证据的观察/猜想；随意图交给 worker 验证，不写入事实图，也不能当已观察事实引用。"),

@@ -2040,6 +2040,7 @@ func (e *Engine) workerDispatcher(ctx context.Context, t *Task) {
 		case <-t.workerNotify:
 			dispatchAvailable()
 		case <-ticker.C:
+			e.maybeExpireFocus(t, e.taskConcurrencyLimit(t))
 			dispatchAvailable()
 		}
 	}
@@ -2873,6 +2874,96 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	}
 }
 
+const (
+	// focusDeepenTTL bounds how long a deepen focus may keep parked breadth
+	// branches out of the queue without a fresh planner decision. A planner
+	// that still wants the deep-dive re-asserts the focus and renews this lease.
+	focusDeepenTTL = 20 * time.Minute
+	// focusStallGrace gives a freshly set deepen focus time to enqueue work
+	// before a route with zero open/running intents is treated as stalled.
+	focusStallGrace = 8 * time.Minute
+	// focusCheckEvery throttles the focus lifecycle DB read behind the
+	// dispatcher's 800ms ticker.
+	focusCheckEvery = 30 * time.Second
+)
+
+// maybeExpireFocus releases a deepen focus that has outlived its lease: either
+// it is older than focusDeepenTTL, or its focus route has had no open/running
+// work for focusStallGrace. Parked breadth branches then resume even while
+// every worker is busy, instead of waiting for the whole task to go idle.
+func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
+	if e == nil || t == nil || t.Store == nil {
+		return false
+	}
+	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID)) || e.isSettling(t.ID) {
+		return false
+	}
+	now := time.Now().Unix()
+	last := t.focusCheckedAt.Load()
+	if last > 0 && now-last < int64(focusCheckEvery/time.Second) {
+		return false
+	}
+	t.focusCheckedAt.Store(now)
+
+	focus, err := t.Store.GetExplorationFocus()
+	if err != nil || focus.Mode != db.ExploreModeDeepen || !focus.HasTargets() {
+		return false
+	}
+	parked, err := t.Store.CountDeferredParkedIntents()
+	if err != nil || parked <= 0 {
+		return false
+	}
+	reason := ""
+	age, known := focus.Age(time.Now())
+	switch {
+	case !known:
+		reason = "deepen 焦点缺少有效更新时间，按过期处理"
+	case age >= focusDeepenTTL:
+		reason = fmt.Sprintf("deepen 焦点已持续 %s，超过 TTL", age.Round(time.Minute))
+	default:
+		work, werr := t.Store.FocusWorkCounts(focus)
+		if werr != nil {
+			return false
+		}
+		if work.Open == 0 && work.Running == 0 && age >= focusStallGrace {
+			reason = fmt.Sprintf("deepen 焦点路线已 %s 没有 open/running 工作", age.Round(time.Minute))
+		}
+	}
+	if reason == "" {
+		return false
+	}
+	if err := t.Store.SetExplorationFocus(db.ExplorationFocus{
+		Mode:          db.ExploreModeExplore,
+		FocusRoutes:   focus.FocusRoutes,
+		FocusAssetIDs: focus.FocusAssetIDs,
+		FocusNote:     focus.FocusNote,
+		Reason:        reason + "，切回探索",
+	}); err != nil {
+		return false
+	}
+	return e.unparkFocusBranches(t, limit, reason)
+}
+
+// unparkFocusBranches restores deferred_for_focus intents and wakes the planner
+// so the recovered breadth is visible immediately.
+func (e *Engine) unparkFocusBranches(t *Task, slots int, reason string) bool {
+	if slots < 2 {
+		slots = 2
+	}
+	ids, err := t.Store.AutoUnparkDeferred(slots)
+	if err != nil || len(ids) == 0 {
+		return false
+	}
+	log.Printf("[worker] task %s %s，自动恢复 %d 条暂缓支线（%v）", t.ID, reason, len(ids), ids)
+	e.emitActivity(t, db.Activity{
+		Worker:  "system",
+		Kind:    "text",
+		Summary: fmt.Sprintf("%s，自动唤醒 %d 条暂缓支线并触发重规划", reason, len(ids)),
+	})
+	t.NotifyRequeued(ids[0], fmt.Sprintf("%s，自动唤醒 %d 条暂缓支线（%v）", reason, len(ids), ids))
+	return true
+}
+
 func (e *Engine) tryUnparkDeferredForFocus(t *Task, limit int) bool {
 	if e == nil || t == nil || t.Store == nil {
 		return false
@@ -2905,22 +2996,7 @@ func (e *Engine) tryUnparkDeferredForFocus(t *Task, limit int) bool {
 			Reason: "焦点路径暂无可执行工作，切回探索模式",
 		})
 	}
-	slots := limit - snap.Running
-	if snap.Running == 0 && slots < 2 {
-		slots = 2
-	}
-	ids, err := t.Store.AutoUnparkDeferred(slots)
-	if err != nil || len(ids) == 0 {
-		return false
-	}
-	log.Printf("[worker] task %s 焦点队列已排干，自动恢复 %d 条暂缓支线（%v）", t.ID, len(ids), ids)
-	e.emitActivity(t, db.Activity{
-		Worker:  "system",
-		Kind:    "text",
-		Summary: fmt.Sprintf("当前聚焦队列已排干，自动唤醒 %d 条暂缓支线并触发重规划", len(ids)),
-	})
-	t.NotifyRequeued(ids[0], fmt.Sprintf("焦点队列已排干，自动唤醒 %d 条暂缓支线（%v）", len(ids), ids))
-	return true
+	return e.unparkFocusBranches(t, limit-snap.Running, "当前聚焦队列已排干")
 }
 
 func (e *Engine) claimNextIntent(t *Task) *db.Node {

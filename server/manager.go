@@ -128,6 +128,9 @@ type Task struct {
 	claimableHint            atomic.Int32
 	workerCapHint            atomic.Int32
 	urgentWake               atomic.Bool
+	// focusCheckedAt (unix 秒) 限制 focus 生命周期检查的频率：dispatcher 的 800ms
+	// ticker 每次都调，但真正读 focus 的 DB 查询每 focusCheckEvery 才做一次。
+	focusCheckedAt atomic.Int64
 
 	prefixMu       sync.Mutex    `json:"-"`
 	prefixState    uint8         `json:"-"` // 0=idle, 1=first-wave leader warming KV cache, 2=warmed

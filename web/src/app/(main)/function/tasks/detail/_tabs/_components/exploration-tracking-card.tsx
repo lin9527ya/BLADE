@@ -33,6 +33,7 @@ function ScoreDetails({ row }: { row: ScheduleExplanation }) {
   const names: [keyof typeof row.components, string][] = [
     ["priority", "优先级 ×100"],
     ["focus", "聚焦加权"],
+    ["goal", "目标关联"],
     ["yield_momentum", "产果动量"],
     ["dependency", "advisory 依赖"],
     ["restart", "重启续跑"],

@@ -170,6 +170,10 @@ func TestDeltaProjectionIncludesBlockedPausedColdRevivalAndReadStatus(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	blockedID, err := ts.AddNode(db.KindIntent, map[string]any{"summary": "blocked old branch"}, 4, "blocked", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	doneIntent, err := ts.AddNode(db.KindIntent, map[string]any{"summary": "done producer"}, 5, "done", "planner", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -267,9 +271,31 @@ FROM generate_series(1, 125) AS gs`, task.ExplorationID); err != nil {
 		t.Fatalf("attention_oldest_facts missing %d even though newer unconsumed_facts exist: %+v", oldFact, oldestRows)
 	}
 
+	recentRows, _ := bb["recent_done_intents"].([]map[string]any)
+	sawDone := false
+	for _, r := range recentRows {
+		if r["id"] == doneIntent {
+			sawDone = true
+			break
+		}
+	}
+	if !sawDone {
+		t.Fatalf("delta recent_done_intents missing terminal intent %d: %+v", doneIntent, recentRows)
+	}
+	unresolvedRows, _ := bb["attention_oldest_unresolved"].([]map[string]any)
+	sawBlocked := false
+	for _, r := range unresolvedRows {
+		if r["id"] == blockedID {
+			sawBlocked = true
+			break
+		}
+	}
+	if !sawBlocked {
+		t.Fatalf("delta attention_oldest_unresolved missing blocked intent %d: %+v", blockedID, unresolvedRows)
+	}
 	rs, _ := bb["read_status"].(map[string]any)
 	sections, _ := rs["sections"].(map[string]db.ReadStatus)
-	for _, omitted := range []string{"recent_facts", "finding_list", "footholds", "credentials", "recent_done_intents"} {
+	for _, omitted := range []string{"recent_facts", "finding_list", "footholds", "credentials"} {
 		if st := sections[omitted]; st.State != "delta_omitted" || st.ReadMore == "" {
 			t.Fatalf("section %s should have delta_omitted status, got %+v", omitted, st)
 		}

@@ -67,8 +67,10 @@ func TestGraphOverviewAttentionWindows(t *testing.T) {
 	}
 }
 
-// delta 轮不应反复重发周期性全图召回窗口；它们只随周期性全量对账出现。
-func TestBlackboardDeltaOmitsPeriodicAttentionWindows(t *testing.T) {
+// delta 轮必须保留 attention_* 召回窗口（否则旧线索/未闭合项会在两次全量对账
+// 之间从所有 newest-first 窗口掉出），但只带召回槽，不带 full-only 的
+// attention_status / attention_note。
+func TestBlackboardDeltaKeepsRecallWindowsWithoutStatus(t *testing.T) {
 	d := testDB(t)
 	defer d.Close()
 	task, err := d.CreateTaskWithOptions("attention-delta", "goal", db.TaskCreateOptions{})
@@ -83,14 +85,31 @@ func TestBlackboardDeltaOmitsPeriodicAttentionWindows(t *testing.T) {
 	}, 0, "confirmed", "worker", nil); err != nil {
 		t.Fatal(err)
 	}
+	blocked, err := ts.AddIntent(map[string]any{"summary": "老的阻断方向"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.SetNodeState(blocked, "blocked"); err != nil {
+		t.Fatal(err)
+	}
 	v, err := ts.BlackboardVersion(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	delta := NewToolSet(ts, "planner").blackboardDeltaData(0, 20, v.Cursor())
-	for _, key := range []string{"attention_oldest_leads", "attention_oldest_unresolved", "attention_note", "attention_status"} {
+	if facts, _ := delta["attention_oldest_facts"].([]map[string]any); len(facts) != 1 {
+		t.Fatalf("delta attention_oldest_facts=%+v", delta["attention_oldest_facts"])
+	}
+	if leads, _ := delta["attention_oldest_leads"].([]map[string]any); len(leads) != 1 {
+		t.Fatalf("delta attention_oldest_leads=%+v", delta["attention_oldest_leads"])
+	}
+	unresolved, _ := delta["attention_oldest_unresolved"].([]map[string]any)
+	if len(unresolved) != 1 || unresolved[0]["id"] != blocked {
+		t.Fatalf("delta attention_oldest_unresolved=%+v", delta["attention_oldest_unresolved"])
+	}
+	for _, key := range []string{"attention_note", "attention_status"} {
 		if _, ok := delta[key]; ok {
-			t.Fatalf("delta kept periodic attention key %q", key)
+			t.Fatalf("delta leaked full-only attention key %q", key)
 		}
 	}
 	if _, ok := delta["totals"]; !ok {

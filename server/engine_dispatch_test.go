@@ -93,3 +93,111 @@ func TestTryUnparkDeferredExploreVsDeepen(t *testing.T) {
 		t.Fatalf("expected Running=1 Claimable=2 after slot-capped unpark, got %+v", snap)
 	}
 }
+
+func parkFocusBranches(t *testing.T, store *db.ExplorationStore, ids []int64) {
+	t.Helper()
+	updates := make([]db.ReprioritizeIntentUpdate, 0, len(ids))
+	for _, id := range ids {
+		updates = append(updates, db.ReprioritizeIntentUpdate{IntentID: id, Action: "park"})
+	}
+	if _, err := store.BatchUpdateIntents("focus lifecycle test", updates); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A deepen focus is a lease, not a permanent lock: it expires at TTL or when the
+// focused route has had no open/running work for the stall grace. Both cases must
+// restore deferred breadth branches even while other workers are busy.
+func TestFocusLifecycleExpiresStalledAndStaleDeepen(t *testing.T) {
+	m := openLifecycleTestManager(t)
+	e := NewEngine(m)
+	task, err := m.CreateTask(fmt.Sprintf("focus-ttl-%d", time.Now().UnixNano()), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	store := task.Store
+
+	if _, err := store.AddIntent(map[string]any{"summary": "focused open leg", "risk_area": "hot-chain"}, 7, nil, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	var parked []int64
+	for i := 0; i < 3; i++ {
+		id, err := store.AddIntent(map[string]any{"summary": fmt.Sprintf("parked %d", i)}, 4+i, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parked = append(parked, id)
+	}
+	parkFocusBranches(t, store, parked)
+
+	setFocus := func(mode string, routes []string, age time.Duration) {
+		t.Helper()
+		if err := store.SetExplorationFocus(db.ExplorationFocus{
+			Mode:        mode,
+			FocusRoutes: routes,
+			Reason:      "focus lifecycle test",
+			UpdatedAt:   time.Now().Add(-age).UTC().Format(time.RFC3339),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		task.focusCheckedAt.Store(0)
+	}
+	focusMode := func() string {
+		t.Helper()
+		focus, err := store.GetExplorationFocus()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return focus.Mode
+	}
+	parkedCount := func() int {
+		t.Helper()
+		n, err := store.CountDeferredParkedIntents()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Fresh focus with live focus-route work keeps the lease.
+	setFocus(db.ExploreModeDeepen, []string{"hot-chain"}, 2*time.Minute)
+	if e.maybeExpireFocus(task, 3) {
+		t.Fatal("fresh deepen focus with live route work must not expire")
+	}
+	if focusMode() != db.ExploreModeDeepen || parkedCount() != 3 {
+		t.Fatalf("fresh focus changed: mode=%s parked=%d", focusMode(), parkedCount())
+	}
+
+	// Focus route went dry past the grace: switch to explore and unpark breadth.
+	setFocus(db.ExploreModeDeepen, []string{"dry-route"}, 10*time.Minute)
+	if !e.maybeExpireFocus(task, 3) {
+		t.Fatal("stalled deepen focus should expire after the stall grace")
+	}
+	if focusMode() != db.ExploreModeExplore {
+		t.Fatalf("stalled focus did not switch to explore: %s", focusMode())
+	}
+	if n := parkedCount(); n != 0 {
+		t.Fatalf("stalled focus left %d deferred branches parked", n)
+	}
+
+	// TTL expiry applies even when the focused route still has work.
+	parkFocusBranches(t, store, parked)
+	setFocus(db.ExploreModeDeepen, []string{"hot-chain"}, 25*time.Minute)
+	if !e.maybeExpireFocus(task, 3) {
+		t.Fatal("deepen focus beyond TTL should expire even with live route work")
+	}
+	if focusMode() != db.ExploreModeExplore {
+		t.Fatalf("TTL expiry did not switch to explore: %s", focusMode())
+	}
+	if n := parkedCount(); n != 0 {
+		t.Fatalf("TTL expiry left %d deferred branches parked", n)
+	}
+
+	// Explore mode carries no focus lease.
+	parkFocusBranches(t, store, parked)
+	setFocus(db.ExploreModeExplore, []string{"hot-chain"}, 30*time.Minute)
+	if e.maybeExpireFocus(task, 3) {
+		t.Fatal("explore mode must not be expired by the focus lease")
+	}
+}

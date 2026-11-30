@@ -102,6 +102,15 @@ WHERE n.id=$1 AND (
 	default:
 		return nil, fmt.Errorf("evidence_id 必须是事实/漏洞/据点/凭据节点（收到 %q）", evidenceKind)
 	}
+	// A closed/candidate finding may not newly satisfy an OPEN goal. Re-proving an
+	// already-met goal is still allowed: that path only refreshes the proof
+	// reference and lets the review page observe later retractions/evidence drift.
+	if evidenceKind == KindFinding && findingStatus.Valid && goalState == "open" {
+		switch findingStatus.String {
+		case FindingOpenProofGap, FindingRuledOut, FindingRetracted, FindingFalsePositive, FindingDuplicate, FindingIgnored:
+			return nil, fmt.Errorf("证据漏洞 %d 当前状态是 %q：候选/已排除/撤回/忽略的漏洞不能证明目标达成，请先补齐验证或改用已确认证据", evidenceID, findingStatus.String)
+		}
+	}
 
 	// One operation id groups the edge and the state change in the blackboard
 	// outbox, and keeps the proof reason in the operation audit trail.
