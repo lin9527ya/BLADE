@@ -1656,24 +1656,22 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	// 真正开跑：开始（或续接）运行计时。暂停/排队期间不会开段，所以这里只需幂等调用。
 	e.m.StartTaskRunSegment(t.ID)
 	e.touch(t.ID)
+	// Snapshot dispatch capacity BEFORE launching workerDispatcher so a fast claim
+	// cannot race ahead of IntentDispatchSnapshot and hide startup capacity shortfall.
+	snap, snapErr := t.Store.IntentDispatchSnapshot()
+	if snapErr == nil {
+		if shouldKickPlanner(snap) {
+			t.Notify() // kick the first planning round (acted on once LLM is ready)
+		} else if snap.Running == 0 && snap.Claimable < limit && !t.HasPendingPlannerEvents() {
+			t.NotifyCapacityFill(limit - snap.Claimable)
+		}
+	} else if has, herr := t.Store.HasActiveIntent(); herr == nil && !has {
+		t.Notify() // 快照失败时退回旧判定，避免启动时静默
+	}
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.workerDispatcher(loopCtx, t) })
 	e.startDeadlineCoordinator(ctx, t) // 任务级协调器(超时/预算/租约看门狗;去重,常开)
-	// 只在「worker 现在确实有活可干」时才跳过首轮规划。不能只看 open：strict 依赖被
-	// 活跃前置挡住时 open 仍然存在，但没有任何 worker 能领；只看 open+running 的
-	// HasActiveIntent 会让这种情况静默等到 300s 心跳。HasDispatchableIntent 同时看
-	// running 与 claimable，种子意图被抢先 claim 成 running 时仍可安全跳过。
-	if snap, err := t.Store.IntentDispatchSnapshot(); err == nil {
-		if shouldKickPlanner(snap) {
-			t.Notify() // kick the first planning round (acted on once LLM is ready)
-		}
-		if snap.Claimable > 0 {
-			t.NotifyWorkers()
-		}
-	} else {
-		if has, herr := t.Store.HasActiveIntent(); herr == nil && !has {
-			t.Notify() // 快照失败时退回旧判定，避免启动时静默
-		}
+	if snapErr != nil || snap.Claimable > 0 {
 		t.NotifyWorkers()
 	}
 }
@@ -1989,7 +1987,7 @@ func (e *Engine) workerDispatcher(ctx context.Context, t *Task) {
 			}
 			intent := e.claimNextIntent(t)
 			if intent == nil {
-				if runningNow == 0 && e.tryUnparkDeferredForFocus(t, limit) {
+				if runningNow < limit && e.tryUnparkDeferredForFocus(t, limit) {
 					continue
 				}
 				t.UpdateRuntimeLoad(runningNow, 0, limit)
@@ -2882,24 +2880,36 @@ func (e *Engine) tryUnparkDeferredForFocus(t *Task, limit int) bool {
 	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID)) || e.isSettling(t.ID) {
 		return false
 	}
+	if limit <= 0 {
+		limit = 1
+	}
 	snap, err := t.Store.IntentDispatchSnapshot()
-	if err != nil || snap.Claimable > 0 || snap.Running > 0 {
+	if err != nil || snap.Claimable > 0 || snap.Running >= limit {
 		return false
 	}
 	parked, err := t.Store.CountDeferredParkedIntents()
 	if err != nil || parked <= 0 {
 		return false
 	}
-	if focus, ferr := t.Store.GetExplorationFocus(); ferr == nil && focus.Mode == db.ExploreModeDeepen {
+	focus, ferr := t.Store.GetExplorationFocus()
+	if snap.Running > 0 {
+		// In deepen mode with active workers running, leave parked backup branches to
+		// Planner (guided by the idle-slot banner) so outer breadth doesn't steal slots
+		// out from under an expanding breakthrough; in explore mode fill idle slots.
+		if ferr == nil && focus.Mode == db.ExploreModeDeepen {
+			return false
+		}
+	} else if ferr == nil && focus.Mode == db.ExploreModeDeepen {
 		_ = t.Store.SetExplorationFocus(db.ExplorationFocus{
 			Mode:   db.ExploreModeExplore,
 			Reason: "焦点路径暂无可执行工作，切回探索模式",
 		})
 	}
-	if limit < 2 {
-		limit = 2
+	slots := limit - snap.Running
+	if snap.Running == 0 && slots < 2 {
+		slots = 2
 	}
-	ids, err := t.Store.AutoUnparkDeferred(limit)
+	ids, err := t.Store.AutoUnparkDeferred(slots)
 	if err != nil || len(ids) == 0 {
 		return false
 	}

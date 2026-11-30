@@ -3532,6 +3532,15 @@ func (t *Task) UpdateQueueWatermark(claimable, workers int) {
 	t.UpdateRuntimeLoad(int(t.runningHint.Load()), claimable, workers)
 }
 
+func isSlotFillMidTrigger(ev agent.TriggerEvent) bool {
+	switch ev.Kind {
+	case "proposal", "lead_fact", "surface_fact":
+		return true
+	default:
+		return false
+	}
+}
+
 func (t *Task) effectiveMidPriorityPolicy(ev agent.TriggerEvent) (postRunning int, pipelineBusy bool, freeSlot bool, maxBatch int, suppressLeading bool) {
 	workers := int(t.workerCapHint.Load())
 	if workers <= 0 {
@@ -3546,7 +3555,7 @@ func (t *Task) effectiveMidPriorityPolicy(ev agent.TriggerEvent) (postRunning in
 	if ev.Kind == "done" && postRunning > 0 {
 		postRunning--
 	}
-	freeSlot = ev.Kind == "done" && running > 0 && postRunning+claimable < workers
+	freeSlot = running > 0 && postRunning+claimable < workers && (ev.Kind == "done" || isSlotFillMidTrigger(ev))
 	busyThreshold := workers * 2
 	if busyThreshold < 6 {
 		busyThreshold = 6
@@ -3673,6 +3682,15 @@ func (t *Task) NotifyReconcile(detail string) {
 		return
 	}
 	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "reconcile", Detail: detail})
+}
+
+// NotifyCapacityFill wakes the planner at startup when initial claimable work
+// leaves worker slots idle so initial breadth can fill configured concurrency.
+func (t *Task) NotifyCapacityFill(free int) {
+	if t == nil || free <= 0 {
+		return
+	}
+	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "capacity_fill", Count: free})
 }
 
 // NotifyRequeued records that intentID went back to open and will be claimed and

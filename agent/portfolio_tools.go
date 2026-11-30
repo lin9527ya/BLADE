@@ -42,12 +42,24 @@ type frontierBudgetInfo struct {
 	Claimable      int  `json:"claimable"`
 	OpenTotal      int  `json:"open_total"`
 	Running        int  `json:"running"`
+	IdleWorkers    int  `json:"idle_workers"`
 	PausedDeferred int  `json:"paused_deferred"`
 	Workers        int  `json:"workers"`
 	SoftCap        int  `json:"soft_cap"`
 	HardCap        int  `json:"hard_cap"`
 	Overloaded     bool `json:"overloaded"`
 	AtHardCap      bool `json:"at_hard_cap"`
+}
+
+func computeIdleWorkers(workers, running, claimable int) int {
+	if workers <= 0 {
+		return 0
+	}
+	idle := workers - running - claimable
+	if idle < 0 {
+		return 0
+	}
+	return idle
 }
 
 func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
@@ -58,6 +70,7 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 		HardCap: hardCap,
 	}
 	if t == nil || t.ts == nil {
+		info.IdleWorkers = computeIdleWorkers(info.Workers, 0, 0)
 		return info, nil
 	}
 	snap, err := t.ts.IntentDispatchSnapshot()
@@ -67,6 +80,7 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	info.Claimable = snap.Claimable
 	info.OpenTotal = snap.Open
 	info.Running = snap.Running
+	info.IdleWorkers = computeIdleWorkers(info.Workers, snap.Running, snap.Claimable)
 	info.Overloaded = snap.Claimable >= softCap
 	info.AtHardCap = snap.Claimable >= hardCap
 	if parked, perr := t.ts.CountDeferredParkedIntents(); perr == nil {
@@ -80,6 +94,7 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		"claimable":       b.Claimable,
 		"open_total":      b.OpenTotal,
 		"running":         b.Running,
+		"idle_workers":    b.IdleWorkers,
 		"paused_deferred": b.PausedDeferred,
 		"workers":         b.Workers,
 		"soft_cap":        b.SoftCap,
@@ -92,6 +107,11 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		m["recommendation"] = "队列已达硬上限：必须先用 reprioritize_intents 降权/暂缓(park)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority>=8 或直接派生自发现/战果)允许入队。"
 	case b.Overloaded:
 		m["recommendation"] = "活跃队列已过载：停止扩撒泛侦察；优先切入 set_exploration_focus(deepen) 并用 reprioritize_intents 集中打穿最优路线，边缘线索留在 leads。"
+	case b.IdleWorkers > 0:
+		m["recommendation"] = fmt.Sprintf(
+			"当前尚有 %d 个空闲 Worker 槽位（running=%d, claimable=%d, workers=%d, paused_deferred=%d）：目标未达成时请勿以『仍有在跑意图/硬底线未触发』直接结束，优先补派独立可并行方向、未测资产/线索或恢复 paused_deferred 支线用满并发；仅当确认其余方向均被在跑前置或授权边界阻塞时才 0 新增并说明具体阻塞依据。",
+			b.IdleWorkers, b.Running, b.Claimable, b.Workers, b.PausedDeferred,
+		)
 	}
 	return m
 }

@@ -33,6 +33,7 @@ var plannerBuiltinPromptSHA256 = map[string]bool{
 	"07489799b5edcc9ebb5c30228b4941a6a7d960470b22628cd1da5d44770f53a5": true, // v0.9.25（复探条件化，角色对齐前）
 	"7a545d7c0f8e61fcfaa768e867ca45cd428aea0558828206de61cb8fb34a26ca": true, // v0.9.26（四维等价防误删与裂变算子前）
 	"44086fe39fa2524897ab4cd9bf0e9b3e23b4a33d8e1b2fcce7d2ca5de6009b1c": true, // v0.9.30（Best-First 深挖与队列收敛重构前）
+	"8cf10a9e659fdd9fac6d5b95e5acefe29630938a301b5f6f8e096a575f2719e7": true, // v0.9.36（并发算力填满原则前）
 }
 
 const settingPlannerPromptV3 = "planner_prompt_v3"

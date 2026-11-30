@@ -274,10 +274,14 @@ func TestBuildContextIndexCarriesGoalScopeAndGraph(t *testing.T) {
 	idx := BuildContextIndex(ContextIndexVars{Store: st, Intent: &db.Node{ID: it, Payload: []byte(`{"summary":"枚举登录口端点"}`)}})
 	for _, want := range []string{
 		"打穿 example.com 的登录口", "禁止对生产库做写操作", fmt.Sprintf("intent-%d", it), "在跑方向", "计数：意图",
+		"平台锚点备忘", "不是新的唤醒事件",
 	} {
 		if !strings.Contains(idx, want) {
 			t.Fatalf("常驻索引缺少 %q:\n%s", want, idx)
 		}
+	}
+	if strings.Contains(idx, "非用户发言（每次请求附带") {
+		t.Fatalf("index still carries confusing no-event wording:\n%s", idx)
 	}
 	if got := BuildContextIndex(ContextIndexVars{}); got != "" {
 		t.Fatalf("没有探索图时应返回空索引: %q", got)

@@ -44,3 +44,18 @@ func TestComposePlannerInputPrefixStableAcrossRounds(t *testing.T) {
 		t.Fatal("态势与待办变化时，两轮输入不应完全相同")
 	}
 }
+
+func TestPlannerSystemPromptsIncludeIdleWorkerFillAndAntiEchoRules(t *testing.T) {
+	staticPart, dynamicPart := plannerSystemParts("验证并发填满原则", t.TempDir(), t.TempDir())
+	full := staticPart + "\n" + dynamicPart
+	for _, want := range []string{
+		"并发填满原则",
+		"idle_workers > 0",
+		"deepen 只是优先级聚焦",
+		"禁止回答「常驻上下文注入/无新变更事件」",
+	} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("planner prompt missing %q", want)
+		}
+	}
+}

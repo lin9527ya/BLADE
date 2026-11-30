@@ -1,7 +1,9 @@
 package server
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/lin9527ya/blade/db"
 )
@@ -23,5 +25,71 @@ func TestShouldKickPlanner(t *testing.T) {
 		if got := shouldKickPlanner(c.in); got != c.want {
 			t.Fatalf("%s: shouldKickPlanner(%+v)=%v, want %v", c.name, c.in, got, c.want)
 		}
+	}
+}
+
+func TestTryUnparkDeferredExploreVsDeepen(t *testing.T) {
+	m := openLifecycleTestManager(t)
+	e := NewEngine(m)
+	task, err := m.CreateTask(fmt.Sprintf("unpark-slots-%d", time.Now().UnixNano()), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	runID, err := task.Store.AddIntent(map[string]any{"summary": "running leg"}, 8, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := task.Store.ClaimIntent(runID, "worker#run", db.IntentLeaseTTL); err != nil || !ok {
+		t.Fatalf("claim running intent: %v %v", ok, err)
+	}
+
+	var parkedIDs []int64
+	for i := 0; i < 3; i++ {
+		id, err := task.Store.AddIntent(map[string]any{"summary": fmt.Sprintf("parked %d", i)}, 4+i, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parkedIDs = append(parkedIDs, id)
+	}
+	park := "park"
+	updates := make([]db.ReprioritizeIntentUpdate, 0, len(parkedIDs))
+	for _, id := range parkedIDs {
+		updates = append(updates, db.ReprioritizeIntentUpdate{IntentID: id, Action: park})
+	}
+	if _, err := task.Store.BatchUpdateIntents("park test", updates); err != nil {
+		t.Fatal(err)
+	}
+
+	// While deepen focus is active and 1 worker is running, engine must leave slot
+	// allocation to Planner instead of auto-unparking parked outer branches.
+	if err := task.Store.SetExplorationFocus(db.ExplorationFocus{
+		Mode:        db.ExploreModeDeepen,
+		FocusRoutes: []string{"hot-chain"},
+		Reason:      "focus breakthrough",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e.tryUnparkDeferredForFocus(task, 3) {
+		t.Fatal("deepen mode with running worker must defer unpark choice to Planner")
+	}
+
+	// In explore mode with 1/3 running and 0 claimable, engine unparks up to limit-running = 2.
+	if err := task.Store.SetExplorationFocus(db.ExplorationFocus{
+		Mode:   db.ExploreModeExplore,
+		Reason: "resume breadth across idle slots",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.tryUnparkDeferredForFocus(task, 3) {
+		t.Fatal("expected explore mode to unpark deferred intents into idle worker slots")
+	}
+	snap, err := task.Store.IntentDispatchSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Running != 1 || snap.Claimable != 2 {
+		t.Fatalf("expected Running=1 Claimable=2 after slot-capped unpark, got %+v", snap)
 	}
 }

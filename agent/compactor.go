@@ -652,7 +652,7 @@ func BuildContextIndex(v ContextIndexVars) string {
 			return nil
 		})
 		if err != nil {
-			return "【常驻上下文：读取失败，图状态unknown；不要把缺失当作没有事实/方向，稍后用node_detail重读】"
+			return "【平台锚点备忘：读取失败，图状态unknown；不要把缺失当作没有事实/方向，请围绕当前触发事件正常决策并用 node_detail 重读】"
 		}
 		return out
 	}
@@ -664,7 +664,7 @@ func BuildContextIndex(v ContextIndexVars) string {
 	// 读起来更自然），但模型会拿叙事里的序号去调工具——两套编号混用必然找错节点
 	// （VPS 实测）。序号对寻址没有价值，统一成 id 之后叙事与工具参数是同一个数。
 	var b strings.Builder
-	b.WriteString("【常驻上下文 · 平台注入，非用户发言（每次请求附带，压缩不掉）】\n")
+	b.WriteString("【平台锚点备忘 · 只读防遗忘索引（不是新的唤醒事件；若前面已有【本次触发本轮的实际变动】或工具返回，请直接围绕其继续评估、派单与完整总结，切勿回复「常驻上下文注入/无新变更事件」）】\n")
 	if v.HasOverview {
 		b.WriteString("（这是给你兜底的实时索引；要细节调 graph_overview / node_detail / list_facts / list_findings）\n")
 	} else {

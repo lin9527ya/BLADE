@@ -1,6 +1,9 @@
 package server
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestNotifyFactAndAssetQueueSemanticTriggers(t *testing.T) {
 	task := &Task{notify: make(chan struct{}, 1)}
@@ -201,5 +204,41 @@ func TestAttackChainContinuationDoesNotDoubleWakeFinding(t *testing.T) {
 	}
 	if !sawFinding || !sawHint {
 		t.Fatalf("expected both finding and attack_chain_hint in drained batch: %+v", evs)
+	}
+}
+
+func TestIdleSlotProposalWakesDuringCooldownWhileFullPoolBuffers(t *testing.T) {
+	tk := &Task{ID: "9006", notify: make(chan struct{}, 1)}
+	t.Cleanup(tk.StopTimers)
+
+	// With 2/3 running and 0 claimable (1 free slot), a done trigger starts the cooldown,
+	// and a subsequent proposal while idle capacity remains still wakes Planner promptly.
+	tk.UpdateRuntimeLoad(2, 0, 3)
+	tk.NotifyDone(1, "done")
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("initial done must wake")
+	}
+	_ = tk.drainTriggers()
+
+	tk.NotifyFact("proposal", 2, 201, "未测子域独立入口提案", nil)
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("proposal while worker slot sits idle must wake even within cooldown")
+	}
+	_ = tk.drainTriggers()
+
+	// Reset cooldown to test full pool saturation (3/3 running + 0 claimable): proposal must buffer.
+	tk.trigMu.Lock()
+	tk.midPriorityCooldownUntil = time.Now().Add(-time.Second)
+	tk.trigMu.Unlock()
+	tk.UpdateRuntimeLoad(3, 0, 3)
+	tk.NotifyFact("proposal", 3, 202, "饱和队列下的提案", nil)
+	select {
+	case <-tk.notify:
+		t.Fatal("proposal when all 3/3 workers are active must stay buffered")
+	default:
 	}
 }

@@ -98,3 +98,58 @@ func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 		t.Fatalf("expected finding-derived child to bypass hardCap, got: %s", childOut)
 	}
 }
+
+func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
+	tools, ts, seedID := newToolWorker(t)
+	tools.SetWorkerConcurrency(3)
+
+	// Claim seeded intent so 1 worker runs, 0 claimable, 2 workers idle.
+	if ok, err := ts.ClaimIntent(seedID, "worker#seed", db.IntentLeaseTTL); err != nil || !ok {
+		t.Fatalf("claim seed intent: %v %v", ok, err)
+	}
+	parkedID, err := ts.AddIntent(map[string]any{"summary": "备份支线"}, 4, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	park := "park"
+	if _, err := ts.BatchUpdateIntents("park for focus", []db.ReprioritizeIntentUpdate{{IntentID: parkedID, Action: park}}); err != nil {
+		t.Fatal(err)
+	}
+
+	budget, err := tools.frontierBudgetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.Workers != 3 || budget.Running != 1 || budget.Claimable != 0 || budget.IdleWorkers != 2 || budget.PausedDeferred != 1 {
+		t.Fatalf("unexpected budget snapshot: %+v", budget)
+	}
+	budgetMap := budget.toMap()
+	rec, _ := budgetMap["recommendation"].(string)
+	if !strings.Contains(rec, "2 个空闲 Worker") {
+		t.Fatalf("expected idle worker recommendation, got %q", rec)
+	}
+	banner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": budgetMap})
+	for _, want := range []string{"算力空闲提醒", "空闲 Worker=2 / 总=3", "paused_deferred=1", "reprioritize_intents"} {
+		if !strings.Contains(banner, want) {
+			t.Fatalf("banner missing %q:\n%s", want, banner)
+		}
+	}
+
+	// Overloaded queue suppresses idle-worker nudge and restores backpressure banner.
+	for i := 0; i < 12; i++ {
+		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("queue %d", i)}, 5, nil, "planner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	overBudget, err := tools.frontierBudgetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overBudget.IdleWorkers != 0 || !overBudget.Overloaded {
+		t.Fatalf("expected overloaded with 0 idle workers, got %+v", overBudget)
+	}
+	overBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": overBudget.toMap()})
+	if !strings.Contains(overBanner, "队列背压提示") {
+		t.Fatalf("expected overload banner, got %q", overBanner)
+	}
+}
