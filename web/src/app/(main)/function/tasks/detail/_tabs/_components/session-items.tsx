@@ -42,12 +42,17 @@ export function SessionItem({
     <Loader2Icon className="size-3.5 animate-spin text-blue-500" />
   ) : null;
 
+  const isExtraMain = s.role === "mainagent" && (s.seg ?? 0) > 0 && !deleted;
   const cancellable =
-    s.role === "worker" &&
-    !s.inherited &&
-    !deleted &&
-    // pending = 待领(open)意图;连同运行中/已暂停都允许删除。
-    (s.status === "running" || s.status === "paused" || s.status === "pending");
+    isExtraMain ||
+    (s.role === "worker" &&
+      !s.inherited &&
+      !deleted &&
+      // pending = 待领(open)意图;连同运行中/已暂停都允许删除。
+      (s.status === "running" || s.status === "paused" || s.status === "pending"));
+  const deleteLabel = isExtraMain
+    ? "删除该主 Agent 会话（清空该会话记录，任务图谱与目标不受影响）"
+    : "删除该意图（需填写原因，可选假删除/真删除）";
   return (
     <div
       className={cn(
@@ -102,8 +107,8 @@ export function SessionItem({
             size="icon-xs"
             onClick={onCancel}
             disabled={controlling}
-            title="删除该意图（需填写原因，可选假删除/真删除）"
-            aria-label="删除该意图（需填写原因，可选假删除/真删除）"
+            title={deleteLabel}
+            aria-label={deleteLabel}
             className="text-destructive hover:text-destructive"
           >
             <Trash2Icon />

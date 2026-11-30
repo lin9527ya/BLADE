@@ -17,6 +17,10 @@ import (
 // it to distinguish an expected control race (HTTP 409) from a storage failure.
 var ErrIntentStateConflict = errors.New("intent state changed concurrently")
 
+// ErrInvalidMainSessionDelete marks an attempt to delete the implicit base
+// main-agent session (seq <= 0), which is always retained for each task.
+var ErrInvalidMainSessionDelete = errors.New("base main session cannot be deleted")
+
 // utf8Clean makes a string safe for a PostgreSQL text column. It (1) replaces
 // invalid UTF-8 byte sequences with U+FFFD and (2) strips NUL (0x00) bytes.
 // Tool output (nmap/curl/… stdout) can carry raw/truncated bytes that PostgreSQL's
@@ -1346,21 +1350,8 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		if n, _ := res.RowsAffected(); n > 0 {
 			out.Activities += n
 		}
-		for _, bucket := range tokenBuckets {
-			metadata, _ := json.Marshal(map[string]any{
-				"cancelled_intent_id": iid,
-				"token_day":           bucket.Day.Format(time.DateOnly),
-				"token_rollup":        true,
-			})
-			if _, err := tx.Exec(`INSERT INTO activity(
-				exploration_id, worker, kind, summary, metadata,
-				input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at)
-				VALUES ($1,'token-ledger','result',$2,$3,$4,$5,$6,$7,$8)`,
-				s.expID, fmt.Sprintf("已取消意图 #%d 的 Token 计量", iid), metadata,
-				bucket.Usage.InputTokens, bucket.Usage.OutputTokens,
-				bucket.Usage.CacheReadTokens, bucket.Usage.CacheWriteTokens, bucket.Day); err != nil {
-				return out, err
-			}
+		if err := insertTokenLedgerTx(tx, s.expID, fmt.Sprintf("已取消意图 #%d 的 Token 计量", iid), "cancelled_intent_id", iid, tokenBuckets); err != nil {
+			return out, err
 		}
 		if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE intent_id=$1`, iid); err != nil {
 			return out, err
@@ -1421,6 +1412,12 @@ func intentTokenRollup(tx *sql.Tx, explorationID, intentID int64) ([]tokenUsageB
 	if err != nil {
 		return nil, err
 	}
+	return rollupActivityTokenRows(rows)
+}
+
+// rollupActivityTokenRows folds an id-ordered ('usage','result') stream into
+// exact-once UTC daily token buckets so deleted streams keep task cost totals.
+func rollupActivityTokenRows(rows *sql.Rows) ([]tokenUsageBucket, error) {
 	defer rows.Close()
 
 	byDay := make(map[time.Time]TokenUsage)
@@ -1496,6 +1493,28 @@ func intentTokenRollup(tx *sql.Tx, explorationID, intentID int64) ([]tokenUsageB
 	}
 	sort.Slice(buckets, func(i, j int) bool { return buckets[i].Day.Before(buckets[j].Day) })
 	return buckets, nil
+}
+
+// insertTokenLedgerTx records rolled-up UTC daily token totals before the source
+// activity stream is deleted.
+func insertTokenLedgerTx(tx *sql.Tx, explorationID int64, summary, metaKey string, metaVal int64, buckets []tokenUsageBucket) error {
+	for _, bucket := range buckets {
+		metadata, _ := json.Marshal(map[string]any{
+			metaKey:        metaVal,
+			"token_day":    bucket.Day.Format(time.DateOnly),
+			"token_rollup": true,
+		})
+		if _, err := tx.Exec(`INSERT INTO activity(
+			exploration_id, worker, kind, summary, metadata,
+			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at)
+			VALUES ($1,'token-ledger','result',$2,$3,$4,$5,$6,$7,$8)`,
+			explorationID, summary, metadata,
+			bucket.Usage.InputTokens, bucket.Usage.OutputTokens,
+			bucket.Usage.CacheReadTokens, bucket.Usage.CacheWriteTokens, bucket.Day); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (u *TokenUsage) add(other TokenUsage) {
@@ -3994,6 +4013,72 @@ INSERT INTO main_sessions(exploration_id, seq)
 VALUES ($1, COALESCE((SELECT MAX(seq) FROM main_sessions WHERE exploration_id=$1),0)+1)
 RETURNING seq, created_at`, s.expID).Scan(&m.Seq, &m.CreatedAt)
 	return m, err
+}
+
+// MainSessionExists reports whether seq is a valid main-agent segment (implicit
+// base segment 0 or an existing seq > 0 row in main_sessions).
+func (s *ExplorationStore) MainSessionExists(seq int) (bool, error) {
+	if seq == 0 {
+		return true, nil
+	}
+	if seq < 0 {
+		return false, nil
+	}
+	var exists bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM main_sessions WHERE exploration_id=$1 AND seq=$2)`, s.expID, seq).Scan(&exists)
+	return exists, err
+}
+
+// DeleteMainSession removes an extra main-agent conversation segment (seq > 0)
+// along with its activity history while preserving rolled-up token totals in
+// token-ledger and leaving the exploration graph/assets/other sessions intact.
+func (s *ExplorationStore) DeleteMainSession(seq int) (deleted bool, currentSeg int, err error) {
+	if seq <= 0 {
+		return false, 0, ErrInvalidMainSessionDelete
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`DELETE FROM main_sessions WHERE exploration_id=$1 AND seq=$2`, s.expID, seq)
+	if err != nil {
+		return false, 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM main_sessions WHERE exploration_id=$1`, s.expID).Scan(&currentSeg); err != nil {
+			return false, 0, err
+		}
+		return false, currentSeg, nil
+	}
+
+	rows, err := tx.Query(`SELECT kind, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+		FROM activity
+		WHERE exploration_id=$1 AND worker='mainagent' AND main_seg=$2 AND kind IN ('usage','result')
+		ORDER BY id`, s.expID, seq)
+	if err != nil {
+		return false, 0, err
+	}
+	tokenBuckets, err := rollupActivityTokenRows(rows)
+	if err != nil {
+		return false, 0, err
+	}
+
+	if _, err := tx.Exec(`DELETE FROM activity WHERE exploration_id=$1 AND worker='mainagent' AND main_seg=$2`, s.expID, seq); err != nil {
+		return false, 0, err
+	}
+	if err := insertTokenLedgerTx(tx, s.expID, fmt.Sprintf("已删除主 Agent #%d 会话的 Token 计量", seq), "deleted_main_seg", int64(seq), tokenBuckets); err != nil {
+		return false, 0, err
+	}
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM main_sessions WHERE exploration_id=$1`, s.expID).Scan(&currentSeg); err != nil {
+		return false, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return true, currentSeg, nil
 }
 
 // ActivityDetail lazily returns the full detail blob for one step.

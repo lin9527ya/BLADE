@@ -5,12 +5,17 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/lin9527ya/Norma/transcript"
 	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/intercept"
@@ -58,6 +63,196 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"seq": m.Seq, "created_at": rfc3339(m.CreatedAt), "current": m.Seq})
 }
 
+// deleteMainSession deletes an extra main-agent session segment (seq >= 1).
+// Base segment 0 is protected; if the deleted segment is currently running,
+// its turn is cancelled first and awaited before cleaning DB rows and disk artifacts.
+func (s *Server) deleteMainSession(w http.ResponseWriter, r *http.Request) {
+	t := s.m.ResolveTask(r.URL.Query().Get("task"))
+	if t == nil {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	seq, err := strconv.Atoi(strings.TrimSpace(r.PathValue("seq")))
+	if err != nil {
+		writeErr(w, 400, "invalid main session seq")
+		return
+	}
+	if seq <= 0 {
+		writeErr(w, 400, "默认主 Agent 会话不可删除")
+		return
+	}
+	if s.engine.IsDeleting(t.ID) {
+		writeErr(w, 409, "任务正在删除，无法删除会话")
+		return
+	}
+
+	key := mainSegKey{taskID: t.ID, seg: seq}
+	s.chatRuns.mu.Lock()
+	if s.engine.IsDeleting(t.ID) {
+		s.chatRuns.mu.Unlock()
+		writeErr(w, 409, "任务正在删除，无法删除会话")
+		return
+	}
+	s.ensureChatMapsLocked()
+	if s.chatRuns.deletingSeg[key] {
+		s.chatRuns.mu.Unlock()
+		writeErr(w, 409, "该主 Agent 会话正在删除，请稍候")
+		return
+	}
+	s.chatRuns.deletingSeg[key] = true
+	var activeCancel context.CancelCauseFunc
+	var activeDone chan struct{}
+	if s.chatRuns.busy[t.ID] && s.chatRuns.meta[t.ID].seg == seq {
+		activeCancel = s.chatRuns.cancel[t.ID]
+		activeDone = s.chatRuns.done[t.ID]
+		delete(s.chatRuns.steer, t.ID)
+	}
+	s.chatRuns.mu.Unlock()
+	defer func() {
+		s.chatRuns.mu.Lock()
+		delete(s.chatRuns.deletingSeg, key)
+		s.chatRuns.mu.Unlock()
+	}()
+
+	if activeCancel != nil {
+		activeCancel(agent.AbortChatStoppedByUser)
+	}
+	if activeDone != nil {
+		timer := time.NewTimer(3 * time.Second)
+		select {
+		case <-activeDone:
+			timer.Stop()
+		case <-timer.C:
+			writeErr(w, 409, "主 Agent 会话正在停止中，请稍后重试")
+			return
+		}
+	} else {
+		s.chatRuns.mu.Lock()
+		stillBusy := s.chatRuns.busy[t.ID] && s.chatRuns.meta[t.ID].seg == seq
+		s.chatRuns.mu.Unlock()
+		if stillBusy {
+			writeErr(w, 409, "主 Agent 会话正在运行，请先停止当前执行")
+			return
+		}
+	}
+	if s.engine.IsDeleting(t.ID) {
+		writeErr(w, 409, "任务正在删除，无法删除会话")
+		return
+	}
+
+	deleted, currentSeg, err := t.Store.DeleteMainSession(seq)
+	if err != nil {
+		if errors.Is(err, db.ErrInvalidMainSessionDelete) {
+			writeErr(w, 400, "默认主 Agent 会话不可删除")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !deleted {
+		writeErr(w, 404, fmt.Sprintf("主 Agent 会话 #%d 不存在或已被删除", seq))
+		return
+	}
+
+	s.removeSessionArtifacts(agent.MainSessionID(t.ExpID, seq))
+	writeJSON(w, 200, map[string]any{"deleted": seq, "current": currentSeg})
+}
+
+func (s *Server) removeSessionArtifacts(sessionID string) {
+	if s.m == nil || s.m.dir == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	txRoot := filepath.Join(s.m.dir, "transcripts")
+	txFile := transcript.NewStore(txRoot).MainPath(sessionID)
+	if pathWithin(txRoot, txFile) {
+		if err := os.Remove(txFile); err != nil && !os.IsNotExist(err) {
+			log.Printf("[main-session %s] remove transcript %s failed: %v", sessionID, txFile, err)
+		}
+	}
+	txSide := filepath.Join(txRoot, sessionID)
+	if pathWithin(txRoot, txSide) {
+		if err := os.RemoveAll(txSide); err != nil {
+			log.Printf("[main-session %s] remove sidechain %s failed: %v", sessionID, txSide, err)
+		}
+	}
+	noaRoot := filepath.Join(s.m.dir, "noa")
+	noaDir := filepath.Join(noaRoot, sessionID)
+	if pathWithin(noaRoot, noaDir) {
+		if err := os.RemoveAll(noaDir); err != nil {
+			log.Printf("[main-session %s] remove noa archive %s failed: %v", sessionID, noaDir, err)
+		}
+	}
+}
+
+func (s *Server) ensureChatMapsLocked() {
+	if s.chatRuns.busy == nil {
+		s.chatRuns.busy = map[string]bool{}
+	}
+	if s.chatRuns.cancel == nil {
+		s.chatRuns.cancel = map[string]context.CancelCauseFunc{}
+	}
+	if s.chatRuns.done == nil {
+		s.chatRuns.done = map[string]chan struct{}{}
+	}
+	if s.chatRuns.deletingSeg == nil {
+		s.chatRuns.deletingSeg = map[mainSegKey]bool{}
+	}
+	if s.chatRuns.meta == nil {
+		s.chatRuns.meta = map[string]chatRunMeta{}
+	}
+	if s.chatRuns.steer == nil {
+		s.chatRuns.steer = map[string][]string{}
+	}
+}
+
+func (s *Server) clearTaskChatLocked(taskID string) {
+	delete(s.chatRuns.busy, taskID)
+	delete(s.chatRuns.cancel, taskID)
+	delete(s.chatRuns.meta, taskID)
+	delete(s.chatRuns.steer, taskID)
+	if ch := s.chatRuns.done[taskID]; ch != nil {
+		close(ch)
+		delete(s.chatRuns.done, taskID)
+	}
+}
+
+func (s *Server) popMainSteer(taskID int64) (string, bool) {
+	key := strconv.FormatInt(taskID, 10)
+	s.chatRuns.mu.Lock()
+	defer s.chatRuns.mu.Unlock()
+	q := s.chatRuns.steer[key]
+	if len(q) == 0 {
+		return "", false
+	}
+	msg := q[0]
+	if len(q) == 1 {
+		delete(s.chatRuns.steer, key)
+	} else {
+		s.chatRuns.steer[key] = q[1:]
+	}
+	return msg, true
+}
+
+func formatQueuedMainSteerContinuation(msgs []string) string {
+	return "【操作者实时对话提示】" + strings.TrimSpace(strings.Join(msgs, "\n")) +
+		"\n（这是操作者在主 Agent 对话框刚发送的实时指令/提问，紧随上一轮结束前到达；请立即结合该提示继续响应操作者。）"
+}
+
+func (s *Server) claimLeftoverMainSteerOrFinish(taskID string, ctx context.Context, cancel context.CancelCauseFunc, abort bool) ([]string, bool) {
+	s.chatRuns.mu.Lock()
+	if !abort && ctx.Err() == nil && !s.engine.IsDeleting(taskID) {
+		if q := s.chatRuns.steer[taskID]; len(q) > 0 {
+			delete(s.chatRuns.steer, taskID)
+			s.chatRuns.mu.Unlock()
+			return q, false
+		}
+	}
+	s.clearTaskChatLocked(taskID)
+	s.chatRuns.mu.Unlock()
+	cancel(agent.AbortChatTurnFinished)
+	return nil, true
+}
+
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -83,30 +278,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	vision, ok := s.prepareVisionTurn(w, t, nil, filepath.Join(s.m.dir, "tasks", t.ID), req.Attachments)
+	taskDir := filepath.Join(s.m.dir, "tasks", t.ID)
+	vision, ok := s.prepareVisionTurn(w, t, nil, taskDir, req.Attachments)
 	if !ok {
 		return
 	}
-	// Admission is serialized with deletion's chat cancellation. Mark every chat
-	// turn busy before its first activity/file write, including rule-mode turns.
-	// If deletion wins the race, the second barrier check rejects this request.
-	s.chatRuns.mu.Lock()
-	if s.engine.IsDeleting(t.ID) {
-		s.chatRuns.mu.Unlock()
-		writeErr(w, 409, "任务正在删除，无法发送新消息")
-		return
-	}
-	if s.chatRuns.busy[t.ID] {
-		s.chatRuns.mu.Unlock()
-		writeErr(w, 409, "主 Agent 正在处理上一条消息，请稍候")
-		return
-	}
-	ctx, cancel := context.WithCancelCause(withPrincipal(s.ctx, principalFrom(r.Context())))
-	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: req.Message})
-	s.chatRuns.busy[t.ID] = true
-	s.chatRuns.cancel[t.ID] = cancel
-	s.chatRuns.mu.Unlock()
-
 	// The turn belongs to whichever main-agent segment the user is chatting in (any
 	// segment is interactive, like the top-level chat conversations). Stamp every
 	// mainagent row with it so this turn's transcript + activity land in that segment.
@@ -114,9 +290,100 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	mainSeg := 0
 	if req.Seg != nil && *req.Seg >= 0 {
 		mainSeg = *req.Seg
+		if mainSeg > 0 {
+			exists, err := t.Store.MainSessionExists(mainSeg)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			if !exists {
+				writeErr(w, 404, fmt.Sprintf("主 Agent 会话 #%d 不存在或已被删除", mainSeg))
+				return
+			}
+		}
 	} else {
 		mainSeg, _ = t.Store.CurrentMainSeg()
 	}
+	composedMsg := composeAgentMessage(agentMessage, req.Attachments, taskDir)
+
+	// Admission is serialized with deletion's chat cancellation. Mark every chat
+	// turn busy before its first activity/file write, including rule-mode turns.
+	// When a steerable MainAgent LLM turn is already running on the target segment,
+	// queue the message for immediate PreToolUse/Stop injection instead of rejecting.
+	s.chatRuns.mu.Lock()
+	if s.engine.IsDeleting(t.ID) {
+		s.chatRuns.mu.Unlock()
+		writeErr(w, 409, "任务正在删除，无法发送新消息")
+		return
+	}
+	s.ensureChatMapsLocked()
+	if s.chatRuns.deletingSeg[mainSegKey{taskID: t.ID, seg: mainSeg}] {
+		s.chatRuns.mu.Unlock()
+		writeErr(w, 409, fmt.Sprintf("主 Agent 会话 #%d 正在删除，无法发送新消息", mainSeg))
+		return
+	}
+	if s.chatRuns.busy[t.ID] {
+		curMeta := s.chatRuns.meta[t.ID]
+		if vision != nil {
+			s.chatRuns.mu.Unlock()
+			writeErr(w, 409, "主 Agent 正在运行中，暂不支持在引导消息中附带图片，请等待完成或先停止当前执行")
+			return
+		}
+		if !curMeta.steerable {
+			s.chatRuns.mu.Unlock()
+			writeErr(w, 409, "主 Agent 正在处理上一条消息，请稍候")
+			return
+		}
+		if req.Seg != nil && *req.Seg >= 0 && *req.Seg != curMeta.seg {
+			s.chatRuns.mu.Unlock()
+			writeErr(w, 409, fmt.Sprintf("主 Agent 会话 #%d 正在运行中，请切回该会话发送引导消息或等待完成", curMeta.seg))
+			return
+		}
+		if strings.TrimSpace(composedMsg) == "" {
+			s.chatRuns.mu.Unlock()
+			writeErr(w, 400, "消息不能为空")
+			return
+		}
+		s.chatRuns.steer[t.ID] = append(s.chatRuns.steer[t.ID], composedMsg)
+		qLen := len(s.chatRuns.steer[t.ID])
+		steerSeg := curMeta.seg
+		s.chatRuns.mu.Unlock()
+
+		humanTurn := userActivityWithAttachments("mainagent", req.Message, req.Attachments)
+		humanTurn.MainSeg = &steerSeg
+		s.engine.emitActivity(t, humanTurn)
+		writeJSON(w, 202, map[string]any{
+			"status":  "accepted",
+			"mode":    "steered",
+			"steered": true,
+			"running": true,
+			"queued":  qLen,
+			"seg":     steerSeg,
+		})
+		return
+	}
+	ctx, cancel := context.WithCancelCause(withPrincipal(s.ctx, principalFrom(r.Context())))
+	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: req.Message})
+	s.chatRuns.busy[t.ID] = true
+	s.chatRuns.cancel[t.ID] = cancel
+	s.chatRuns.done[t.ID] = make(chan struct{})
+	s.chatRuns.meta[t.ID] = chatRunMeta{seg: mainSeg, steerable: false}
+	s.chatRuns.mu.Unlock()
+
+	if mainSeg > 0 {
+		exists, err := t.Store.MainSessionExists(mainSeg)
+		if err != nil {
+			s.finishTaskChat(t.ID, cancel)
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if !exists {
+			s.finishTaskChat(t.ID, cancel)
+			writeErr(w, 404, fmt.Sprintf("主 Agent 会话 #%d 不存在或已被删除", mainSeg))
+			return
+		}
+	}
+
 	segPtr := &mainSeg
 
 	// Persist + broadcast the human turn so the 主 Agent 编排会话 survives page
@@ -135,7 +402,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			rec.MainSeg = segPtr
 			s.engine.emitActivity(t, rec)
 		})
-		writeJSON(w, 202, map[string]string{"mode": "vision"})
+		writeJSON(w, 202, map[string]any{"mode": "vision", "seg": mainSeg})
 		return
 	}
 	var ma *agent.MainAgent
@@ -143,14 +410,23 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		ma = s.agentsForTask(t).main
 	}
 	if ma != nil {
+		s.chatRuns.mu.Lock()
+		if s.chatRuns.busy[t.ID] && ctx.Err() == nil {
+			s.ensureChatMapsLocked()
+			s.chatRuns.meta[t.ID] = chatRunMeta{seg: mainSeg, steerable: true}
+		}
+		s.chatRuns.mu.Unlock()
 		// Run the agent on a per-turn cancellable ctx (NOT r.Context()): the turn can
 		// take minutes (multi-tool loop), and binding it to the request lifecycle meant
 		// a page reload / proxy timeout cancelled it mid-run ("context canceled"). The
 		// steps + final answer stream back live via SSE (worker="mainagent"), so the
 		// handler returns immediately and the browser never needs to hold the request.
 		goSafe("server/task-chat", nil, func() {
+			completed := false
 			defer func() {
-				s.finishTaskChat(t.ID, cancel)
+				if !completed {
+					s.finishTaskChat(t.ID, cancel)
+				}
 			}()
 			// emit every step (thinking/tool_use/tool_result/text/result) so the main
 			// agent session shows its work live, like worker/planner. The final answer
@@ -161,29 +437,38 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			}
 			maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 			resume := func() { s.reviveTask(t) } // set_goals 新增目标 → 把任务拉回 running
-			// 把上传附件的【绝对路径】清单拼进发给 agent 的消息,它据此用 Read/Bash 打开文件。
-			// taskDir = agent 的工作目录(CWD),与 chatUpload 落盘、ensureRunDir 一致。
-			taskDir := filepath.Join(s.m.dir, "tasks", t.ID)
-			agentMsg := composeAgentMessage(agentMessage, req.Attachments, taskDir)
-			s.engine.BeginLLMCall(t.ID)
-			_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
-			s.engine.EndLLMCall(t.ID)
-			if err != nil && ctx.Err() == nil {
-				s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "（主 Agent 出错：" + err.Error() + "）", MainSeg: segPtr})
+			curMsg := composedMsg
+			for {
+				s.engine.BeginLLMCall(t.ID)
+				_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, curMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
+				s.engine.EndLLMCall(t.ID)
+				stoppedByUser := err != nil && errors.Is(context.Cause(ctx), agent.AbortChatStoppedByUser)
+				if stoppedByUser {
+					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: "（本轮对话已停止，可继续发送下一条指令）", MainSeg: segPtr})
+				} else if err != nil && ctx.Err() == nil {
+					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "（主 Agent 出错：" + err.Error() + "）", MainSeg: segPtr})
+				}
+				leftover, finished := s.claimLeftoverMainSteerOrFinish(t.ID, ctx, cancel, err != nil)
+				if finished {
+					completed = true
+					return
+				}
+				curMsg = formatQueuedMainSteerContinuation(leftover)
 			}
 		})
-		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm"})
+		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm", "running": true, "seg": mainSeg})
 		return
 	}
 	reply := s.fallbackChat(t, req.Message)
 	s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: reply, MainSeg: segPtr})
 	s.finishTaskChat(t.ID, cancel)
-	writeJSON(w, 200, map[string]any{"reply": reply, "mode": "rule"})
+	writeJSON(w, 200, map[string]any{"reply": reply, "mode": "rule", "seg": mainSeg})
 }
 
 func (s *Server) cancelTaskChat(taskID string, cause error) bool {
 	s.chatRuns.mu.Lock()
 	cancel := s.chatRuns.cancel[taskID]
+	delete(s.chatRuns.steer, taskID)
 	if cancel != nil {
 		cancel(cause)
 	}
@@ -194,8 +479,7 @@ func (s *Server) cancelTaskChat(taskID string, cause error) bool {
 func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	cancel(agent.AbortChatTurnFinished)
 	s.chatRuns.mu.Lock()
-	delete(s.chatRuns.busy, taskID)
-	delete(s.chatRuns.cancel, taskID)
+	s.clearTaskChatLocked(taskID)
 	s.chatRuns.mu.Unlock()
 }
 
@@ -210,8 +494,15 @@ func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	s.chatRuns.mu.Lock()
 	running := s.chatRuns.busy[t.ID]
+	queued := len(s.chatRuns.steer[t.ID])
+	meta := s.chatRuns.meta[t.ID]
 	s.chatRuns.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]bool{"running": running})
+	out := map[string]any{"running": running, "queued": queued}
+	if running {
+		out["seg"] = meta.seg
+		out["steerable"] = meta.steerable
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // stopChat aborts the in-flight main-agent turn for a task (manual stop button).

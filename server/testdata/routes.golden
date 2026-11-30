@@ -15,6 +15,7 @@ DELETE /api/exploration/finding-cases/{id}/members/{finding_id}	server.(*Server)
 DELETE /api/exploration/findings/{id}	server.(*Server).deleteFinding-fm
 DELETE /api/exploration/findings/{id}/comments/{comment_id}	server.(*Server).deleteFindingComment-fm
 DELETE /api/exploration/findings/{id}/traffic/{binding_id}	server.(*Server).editFindingTraffic-fm
+DELETE /api/exploration/main-sessions/{seq}	server.(*Server).deleteMainSession-fm
 DELETE /api/im/connections/{id}	server.(*Server).imDeleteConnection-fm
 DELETE /api/im/users/{id}	server.(*Server).imDeleteUser-fm
 DELETE /api/intercept/rules/{id}	server.(*Server).interceptDeleteRule-fm

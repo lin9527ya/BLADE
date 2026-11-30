@@ -1982,6 +1982,9 @@ export const api = {
   // Start a fresh main-agent session segment (does not touch the task's graph/assets/goal).
   newMainSession: (task: string) =>
     post<{ seq: number; created_at: string; current: number }>(`/exploration/main-session/new${tq(task)}`),
+  // Delete an extra main-agent session segment (seq >= 1; base segment 0 cannot be deleted).
+  deleteMainSession: (task: string, seq: number) =>
+    del<{ deleted: number; current: number }>(`/exploration/main-sessions/${seq}${tq(task)}`),
 
   // ---- traffic / audit / report / chat ----
   audit: (task?: string) => get<Audit>(`/audit${tq(task)}`),
@@ -2332,9 +2335,13 @@ export const api = {
     ),
   chat: async (message: string, task?: string, attachments?: ChatAttachment[], seg?: number) => {
     await checkManualImages("task", task ?? "", attachments);
-    return post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg });
+    return post<{ reply?: string; mode: string; steered?: boolean; running?: boolean; queued?: number; seg?: number }>(
+      `/chat${tq(task)}`,
+      { message, attachments, seg },
+    );
   },
-  chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
+  chatStatus: (taskId: string) =>
+    get<{ running: boolean; queued?: number; seg?: number; steerable?: boolean }>(`/tasks/${taskId}/chat/status`),
   // 方式1 文件上传:落到会话/任务工作目录 uploads/，返回可供 agent Read 的相对路径。
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
     if (MOCK)

@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/lin9527ya/Norma/agentcore"
+	"github.com/lin9527ya/Norma/harness"
 	"github.com/lin9527ya/Norma/hook"
 	"github.com/lin9527ya/Norma/llm"
 	"github.com/lin9527ya/Norma/permission"
@@ -37,8 +39,10 @@ type MainAgent struct {
 	workDir             string                                                                                       // shared work dir (surfaced in prompt as artifact-output target)
 	steerWork           func(intentID int64, msg string) error                                                       // engine callback: steer a running work (nil = off)
 	resetPlannerContext func(ctx context.Context, clearTodos bool, reason string) (PlannerContextResetResult, error) // engine callback: reset planner context (nil = off)
-	notifyUserAsset     func(string)                                                                             // host callback: wake planner after scope expansion
+	notifyUserAsset     func(string)                                                                                 // host callback: wake planner after scope expansion
 	rotateEgress        func(reason string) (string, error)                                                          // host callback: switch Clash egress node
+	humanSteerMu        sync.RWMutex
+	humanSteerDrain     func(taskID int64) (string, bool) // host callback: pop queued mid-turn operator guidance (nil = off)
 	nonStreamingFn      func() bool                                                                                  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn        func() bool                                                                                  // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn         func() int                                                                                   // resolver: per-reply output cap (nil/0 = send no cap)
@@ -172,6 +176,45 @@ func (m *MainAgent) SetNotifyUserAsset(fn func(string)) {
 // SetRotateEgressHandler wires the Clash egress rotation callback.
 func (m *MainAgent) SetRotateEgressHandler(fn func(reason string) (string, error)) {
 	m.rotateEgress = fn
+}
+
+// SetHumanSteerDrain wires the callback that pops queued mid-turn operator
+// instructions for taskID so MainAgent pivots before its next tool call or turn exit.
+func (m *MainAgent) SetHumanSteerDrain(fn func(taskID int64) (string, bool)) {
+	if m == nil {
+		return
+	}
+	m.humanSteerMu.Lock()
+	m.humanSteerDrain = fn
+	m.humanSteerMu.Unlock()
+}
+
+func (m *MainAgent) popHumanSteer(taskID int64) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	m.humanSteerMu.RLock()
+	fn := m.humanSteerDrain
+	m.humanSteerMu.RUnlock()
+	if fn == nil {
+		return "", false
+	}
+	return fn(taskID)
+}
+
+func (m *MainAgent) hasHumanSteerHook() bool {
+	if m == nil {
+		return false
+	}
+	m.humanSteerMu.RLock()
+	has := m.humanSteerDrain != nil
+	m.humanSteerMu.RUnlock()
+	return has
+}
+
+func formatMainAgentHumanSteer(msg string) string {
+	return "【操作者实时对话提示】" + strings.TrimSpace(msg) +
+		"\n（这是操作者在主 Agent 对话框刚发送的实时指令/提问；当前计划调用的工具尚未执行，请立即结合该提示调整方向与工具操舵，并直接回应操作者。）"
 }
 
 // mainAgentDefaultTmpl is the built-in EDITABLE body (段 [A]) of the main agent
@@ -313,8 +356,17 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		MaxTokens:    m.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
 	}
 	m.cacheOpts.apply(&opts)
+	var innerHooks harness.HookRunner
 	if h := m.guardHooks(); h != nil {
-		opts.Hooks = h
+		innerHooks = h
+	}
+	if m.hasHumanSteerHook() || innerHooks != nil {
+		tid := taskID
+		opts.Hooks = humanSteerHooks{
+			inner:  innerHooks,
+			drain:  func() (string, bool) { return m.popHumanSteer(tid) },
+			format: formatMainAgentHumanSteer,
+		}
 	}
 	if m.tx != nil { // persist raw human↔AI conversation; one accumulating file per segment
 		opts.Transcript = m.tx

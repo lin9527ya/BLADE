@@ -125,6 +125,8 @@ export function useSessionsState(taskId: string) {
   const [currentSeg, setCurrentSeg] = React.useState(0);
   const [creatingMain, setCreatingMain] = React.useState(false);
   const [confirmNewMain, setConfirmNewMain] = React.useState(false);
+  const [deleteMainSeg, setDeleteMainSeg] = React.useState<number | null>(null);
+  const [deletingMainSeg, setDeletingMainSeg] = React.useState<number | null>(null);
   const [confirmResetPlanner, setConfirmResetPlanner] = React.useState(false);
   const [resettingPlanner, setResettingPlanner] = React.useState(false);
   const [clearPlannerTodos, setClearPlannerTodos] = React.useState(false);
@@ -146,6 +148,8 @@ export function useSessionsState(taskId: string) {
   const [sending, setSending] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
   const [mainChatRunning, setMainChatRunning] = React.useState<boolean | null>(null);
+  const [mainRunningSeg, setMainRunningSeg] = React.useState<number | null>(null);
+  const [mainSteerable, setMainSteerable] = React.useState(true);
   const [plannerMessage, setPlannerMessage] = React.useState("");
   const [plannerSending, setPlannerSending] = React.useState(false);
   const [plannerStopping, setPlannerStopping] = React.useState(false);
@@ -197,6 +201,43 @@ export function useSessionsState(taskId: string) {
     } finally {
       setCreatingMain(false);
       setConfirmNewMain(false);
+    }
+  }
+
+  async function deleteMainSession(seq: number) {
+    if (seq <= 0 || deletingMainSeg !== null) return;
+    setDeletingMainSeg(seq);
+    try {
+      const r = await api.deleteMainSession(taskId, seq);
+      const nextCurrent = r.current ?? 0;
+      setMainSegs((prev) => prev.filter((m) => m.seq !== seq));
+      setCurrentSeg(nextCurrent);
+      loadingKeysRef.current.delete(mainSessionKey(seq));
+      setStore((prev) => {
+        const next = { ...prev };
+        delete next[mainSessionKey(seq)];
+        return next;
+      });
+      if (mainRunningSeg === seq || runningMainSeg === seq) {
+        setMainChatRunning(false);
+        setMainRunningSeg(null);
+      }
+      if (locatedSession?.taskId === taskId && locatedSession.session.id === mainSessionId(seq)) {
+        setLocatedSession(undefined);
+      }
+      if (focusSession?.id === mainSessionId(seq)) {
+        approvalFocus.close();
+      }
+      if (activeId === mainSessionId(seq)) {
+        setActiveId(mainSessionId(nextCurrent));
+        setInput("");
+      }
+      toast.success(`已删除主 Agent #${seq} 会话`);
+    } catch (e) {
+      toast.error(`删除会话失败：${(e as Error).message}`);
+    } finally {
+      setDeletingMainSeg(null);
+      setDeleteMainSeg(null);
     }
   }
 
@@ -484,6 +525,10 @@ export function useSessionsState(taskId: string) {
     (event) => {
       if (event.error) return;
       setMainChatRunning(event.stats.chat_running);
+      if (!event.stats.chat_running) {
+        setMainRunningSeg(null);
+        setMainSteerable(true);
+      }
       if (typeof event.stats.planner_running === "boolean") {
         setPlannerRunningState(event.stats.planner_running);
       }
@@ -500,6 +545,8 @@ export function useSessionsState(taskId: string) {
         const [chatRes, plannerRes] = await Promise.allSettled([api.chatStatus(taskId), api.plannerStatus(taskId)]);
         if (alive() && chatRes.status === "fulfilled" && chatStatusRequestRef.current === chatRequest) {
           setMainChatRunning(chatRes.value.running);
+          setMainRunningSeg(chatRes.value.running ? (chatRes.value.seg ?? null) : null);
+          setMainSteerable(chatRes.value.running ? (chatRes.value.steerable ?? true) : true);
         }
         if (alive() && plannerRes.status === "fulfilled" && plannerStatusRequestRef.current === plannerRequest) {
           setPlannerRunningState(plannerRes.value.running);
@@ -581,6 +628,10 @@ export function useSessionsState(taskId: string) {
     setConfirmResetPlanner(false);
     setResettingPlanner(false);
     setClearPlannerTodos(false);
+    setConfirmNewMain(false);
+    setCreatingMain(false);
+    setDeleteMainSeg(null);
+    setDeletingMainSeg(null);
     plannerStatusRequestRef.current++;
     setActiveId(MAIN_ID); // a stale worker id from the previous task must not leak in
     // 全局播报/任务链接的 ?session=intent:<id> 深链：首屏定位到产生该节点的会话。
@@ -1096,8 +1147,16 @@ export function useSessionsState(taskId: string) {
   const activeItems = activeState?.items ?? [];
   const activeLast = activeItems[activeItems.length - 1];
   const activeSettled =
-    !!activeLast && (activeLast.kind === "result" || (activeLast.kind === "text" && activeLast.is_error));
-  const mainBusy = isMain && (sending || (!activeSettled && (mainChatRunning ?? recentLive(activeKey))));
+    !!activeLast &&
+    (activeLast.kind === "result" ||
+      (activeLast.kind === "text" &&
+        (activeLast.is_error || activeLast.summary === "（本轮对话已停止，可继续发送下一条指令）")));
+  const runningMainSeg = mainRunningSeg ?? liveMainSeg;
+  const mainSteerBlocked =
+    isMain &&
+    mainChatRunning === true &&
+    (!mainSteerable || (runningMainSeg !== null && (active.seg ?? 0) !== runningMainSeg));
+  const mainBusy = isMain && (sending || mainChatRunning === true || (!activeSettled && recentLive(activeKey)));
   const plannerBusy = isPlanner && (plannerSending || plannerLive);
   // 折叠态（手机端）标题栏要替代整张列表：显示当前会话名 + 其它会话的未读合计，
   // 否则收起后既不知道自己在看哪个会话，也看不到别处有新消息。
@@ -1370,14 +1429,29 @@ export function useSessionsState(taskId: string) {
   function stop() {
     if (stopping) return;
     setStopping(true);
-    void api.stopChat(taskId).finally(() => setStopping(false));
+    chatStatusRequestRef.current++;
+    void api
+      .stopChat(taskId)
+      .then((res) => {
+        if (res.status === "idle") {
+          chatStatusRequestRef.current++;
+          setMainChatRunning(false);
+          setMainRunningSeg(null);
+          setMainSteerable(true);
+        }
+      })
+      .catch((e) => {
+        toast.error(`停止失败：${(e as Error).message || "请稍后重试"}`);
+      })
+      .finally(() => setStopping(false));
   }
 
   function send() {
     const text = input.trim();
     const atts = attachments;
     if (side.handleCommand(text, () => setInput(""))) return;
-    if ((!text && atts.length === 0) || sending || mainBusy) return;
+    if ((!text && atts.length === 0) || sending || mainSteerBlocked) return;
+    const targetSeg = active.seg ?? 0;
     if (text) rememberInputHistory(`task:${taskId}:${active.id}`, text);
     // No optimistic echo: the backend persists+broadcasts the human turn before it
     // returns, so it streams back over SSE (worker="mainagent") with its real DB
@@ -1388,10 +1462,16 @@ export function useSessionsState(taskId: string) {
     setSending(true);
     chatStatusRequestRef.current++;
     api
-      .chat(text, taskId, atts.length > 0 ? atts : undefined, active.seg ?? 0)
-      .then(({ mode }) => {
+      .chat(text, taskId, atts.length > 0 ? atts : undefined, targetSeg)
+      .then(({ mode, steered, seg }) => {
         chatStatusRequestRef.current++;
-        setMainChatRunning(mode === "llm");
+        const runningNow = mode === "llm" || mode === "steered" || Boolean(steered);
+        setMainChatRunning(runningNow);
+        setMainRunningSeg(runningNow ? (seg ?? targetSeg) : null);
+        setMainSteerable(mode !== "vision" && mode !== "rule");
+        if (steered) {
+          toast.success("实时引导已投递：主 Agent 将在下一步动作前或本轮收束前读取并调整");
+        }
       })
       .catch((e) => {
         setInput(text); // restore so the user doesn't lose their text / attachments
@@ -1542,6 +1622,9 @@ export function useSessionsState(taskId: string) {
     setCreatingMain,
     confirmNewMain,
     setConfirmNewMain,
+    deleteMainSeg,
+    setDeleteMainSeg,
+    deletingMainSeg,
     confirmResetPlanner,
     setConfirmResetPlanner,
     resettingPlanner,
@@ -1642,6 +1725,8 @@ export function useSessionsState(taskId: string) {
     activeLast,
     activeSettled,
     mainBusy,
+    mainRunningSeg: runningMainSeg,
+    mainSteerBlocked,
     plannerBusy,
     activeDisplayTitle,
     hiddenUnread,
@@ -1676,5 +1761,6 @@ export function useSessionsState(taskId: string) {
     activeAssets,
     pickFiles,
     createMainSession,
+    deleteMainSession,
   };
 }

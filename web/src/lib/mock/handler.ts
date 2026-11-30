@@ -242,6 +242,16 @@ type MockTaskAssetSource = Pick<Asset, "task_source" | "task_source_summary" | "
 const mockTaskAssetSources = new Map<string, MockTaskAssetSource>();
 let nextMockTaskAssetID = D.tasks.length + 1;
 let mockActiveTask = D.ACTIVE_TASK;
+const mockMainSegsByTask = new Map<string, { seq: number; created_at: string }[]>();
+
+function getMockMainSessions(taskID?: string) {
+  const key = taskID || "default";
+  const existing = mockMainSegsByTask.get(key);
+  if (existing) return existing;
+  const init = [{ seq: 0, created_at: "" }];
+  mockMainSegsByTask.set(key, init);
+  return init;
+}
 
 function mockTaskAssetSourceKey(taskID: string, assetID: number): string {
   return JSON.stringify([taskID, assetID]);
@@ -2570,6 +2580,29 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const a = mockActivity.find((x) => x.seq === Number(seg[2]));
     return { detail: a?.detail ?? a?.summary ?? "" };
   }
+  if (path === "/exploration/main-sessions" && m === "GET") {
+    const sessions = getMockMainSessions(task);
+    const current = Math.max(...sessions.map((s) => s.seq), 0);
+    return { sessions: [...sessions], current };
+  }
+  if (path === "/exploration/main-session/new" && m === "POST") {
+    const sessions = getMockMainSessions(task);
+    const nextSeq = Math.max(...sessions.map((s) => s.seq), 0) + 1;
+    const item = { seq: nextSeq, created_at: new Date().toISOString() };
+    sessions.unshift(item);
+    return { ...item, current: nextSeq };
+  }
+  if (seg[0] === "exploration" && seg[1] === "main-sessions" && seg.length === 3 && m === "DELETE") {
+    const targetSeq = Number(seg[2]);
+    const sessions = getMockMainSessions(task);
+    if (!Number.isInteger(targetSeq) || targetSeq <= 0) {
+      return { deleted: 0, current: Math.max(...sessions.map((s) => s.seq), 0) };
+    }
+    const next = sessions.filter((s) => s.seq !== targetSeq);
+    mockMainSegsByTask.set(task || "default", next);
+    const current = Math.max(...next.map((s) => s.seq), 0);
+    return { deleted: targetSeq, current };
+  }
   if (path === "/tokens/daily") return D.dailyTokens;
   if (path === "/tokens/conversations") return D.convTokens;
 
@@ -2625,7 +2658,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
-    return { reply: "（demo）我已把该建议注入为一条高优意图，work agent 会尽快执行。", mode: "hint" };
+    return { reply: "（demo）我已把该建议注入为一条高优意图，work agent 会尽快执行。", mode: "hint", steered: false };
   if (path === "/gc") return { removed: 0 };
 
   // ── 工具执行历史 ──

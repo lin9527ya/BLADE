@@ -142,12 +142,30 @@ type providerState struct {
 	health *llmpool.Registry
 }
 
+type chatRunMeta struct {
+	seg       int
+	steerable bool
+}
+
+type mainSegKey struct {
+	taskID string
+	seg    int
+}
+
 // chatState 串行化每个任务的主 agent 运行：同一任务同时只跑一轮。
 type chatState struct {
 	mu   sync.Mutex
 	busy map[string]bool
 	// cancel 持有每个在跑会话的 cancel（按 convBusyKey），手动停止只中止那一个会话。
 	cancel map[string]context.CancelCauseFunc
+	// done 标识当前任务主 Agent 运行结束，供删段操作在取消后等待其退出。
+	done map[string]chan struct{}
+	// deletingSeg 记录正在删除的 (taskID, seg)，阻止并发 /api/chat 写入已删分段。
+	deletingSeg map[mainSegKey]bool
+	// meta 记录任务主 Agent 当前运行所属分段与是否支持运行中实时引导。
+	meta map[string]chatRunMeta
+	// steer 按 taskID 缓存主 Agent 本轮运行中等待注入的操作者实时指令（FIFO）。
+	steer map[string][]string
 }
 
 // agentState 是显式任务链使用的任务级 agent 组合。
@@ -247,8 +265,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		consoleTLS: consoleTLS{dir: filepath.Join(keyDir, ".blade-tls")},
 		m:          m, engine: NewEngine(m), ctx: ctx, cancel: cancel, skillDir: skillDir,
 		chatRuns: chatState{
-			busy:   map[string]bool{},
-			cancel: map[string]context.CancelCauseFunc{},
+			busy:        map[string]bool{},
+			cancel:      map[string]context.CancelCauseFunc{},
+			done:        map[string]chan struct{}{},
+			deletingSeg: map[mainSegKey]bool{},
+			meta:        map[string]chatRunMeta{},
+			steer:       map[string][]string{},
 		},
 		triggers: newTriggerQueue(),
 		providers: providerState{

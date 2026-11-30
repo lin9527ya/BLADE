@@ -1386,6 +1386,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetWebSearchFunc(func() agent.WebSearchOpts { return s.webSearchFor("mainagent") })
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
+	main.SetHumanSteerDrain(s.popMainSteer)
 	main.SetNotifyUserAsset(t.NotifyUserAsset)
 	main.SetResetPlannerContext(func(ctx context.Context, clearTodos bool, reason string) (agent.PlannerContextResetResult, error) {
 		if t == nil {

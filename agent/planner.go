@@ -422,20 +422,30 @@ func (p *Planner) hasHumanSteerHook() bool {
 	return has
 }
 
-type plannerSteerHooks struct {
-	inner harness.HookRunner
-	drain func() (string, bool)
+type humanSteerHooks struct {
+	inner  harness.HookRunner
+	drain  func() (string, bool)
+	format func(string) string
 }
+
+type plannerSteerHooks = humanSteerHooks
 
 func formatPlannerHumanSteer(msg string) string {
 	return "【操作者实时对话提示】" + strings.TrimSpace(msg) +
 		"\n（这是操作者在 Planner 对话框刚发送的实时指令/提问；当前计划调用的工具尚未执行，请立即结合该提示调整决策，并直接回应操作者。）"
 }
 
-func (h plannerSteerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+func (h humanSteerHooks) formatMessage(msg string) string {
+	if h.format != nil {
+		return h.format(msg)
+	}
+	return formatPlannerHumanSteer(msg)
+}
+
+func (h humanSteerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
 	if h.drain != nil {
 		if msg, ok := h.drain(); ok && strings.TrimSpace(msg) != "" {
-			return true, formatPlannerHumanSteer(msg), nil
+			return true, h.formatMessage(msg), nil
 		}
 	}
 	if h.inner != nil {
@@ -444,13 +454,13 @@ func (h plannerSteerHooks) PreToolUse(ctx context.Context, name string, input []
 	return false, "", nil
 }
 
-func (h plannerSteerHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+func (h humanSteerHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
 	if h.inner != nil {
 		h.inner.PostToolUse(ctx, name, input, result, isErr)
 	}
 }
 
-func (h plannerSteerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
+func (h humanSteerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
 	var (
 		prevent  bool
 		blocking []string
@@ -461,7 +471,7 @@ func (h plannerSteerHooks) Stop(ctx context.Context, messages []llm.Message) (bo
 	}
 	if !prevent && len(blocking) == 0 && h.drain != nil {
 		if steer, ok := h.drain(); ok && strings.TrimSpace(steer) != "" {
-			return false, []string{formatPlannerHumanSteer(steer)}, ""
+			return false, []string{h.formatMessage(steer)}, ""
 		}
 	}
 	return prevent, blocking, msg

@@ -64,6 +64,39 @@ import {
 import { SessionItem, WorkerAssetBadge } from "./_components/session-items";
 import { useSessionsState } from "./_components/use-sessions-state";
 
+function mainComposerCopy(
+  mainBusy: boolean,
+  mainSteerBlocked: boolean,
+  mainRunningSeg: number | null,
+  activeSeg: number,
+  isBtw: boolean,
+): { hint: string | null; placeholder: string; submitLabel: string } {
+  if (!mainBusy) {
+    return {
+      hint: null,
+      placeholder: "给主 Agent 发消息，@ 引用漏洞、资产等…",
+      submitLabel: "发送消息",
+    };
+  }
+  const submitLabel = isBtw ? "发送旁路问题" : "发送实时引导指令给运行中的主 Agent";
+  if (mainSteerBlocked) {
+    const hint =
+      mainRunningSeg !== null && mainRunningSeg !== activeSeg
+        ? `主 Agent 会话 #${mainRunningSeg} 正在运行中：请切回该会话引导或等待当前执行完成`
+        : "主 Agent 正在处理当前请求，暂不支持本条引导，请等待完成或点击停止";
+    return {
+      hint,
+      placeholder: "当前会话暂不可实时引导，可切回运行中会话或输入 /btw 提问…",
+      submitLabel,
+    };
+  }
+  return {
+    hint: "主 Agent 正在运行：发送指令将在下一步动作前或本轮收束前介入引导（/btw 仅旁路提问）",
+    placeholder: "主 Agent 正在运行，输入指令实时引导方向，@ 引用记录，/btw 提问…",
+    submitLabel,
+  };
+}
+
 // resolutionLabel names the LLM a session runs on. The badge shows this alone and
 // keeps the model id in its tooltip. Env-backed configs can arrive without a name,
 // so fall back to the model id rather than rendering an empty badge.
@@ -76,6 +109,9 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     creatingMain,
     confirmNewMain,
     setConfirmNewMain,
+    deleteMainSeg,
+    setDeleteMainSeg,
+    deletingMainSeg,
     confirmResetPlanner,
     setConfirmResetPlanner,
     resettingPlanner,
@@ -122,6 +158,8 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     activeKey,
     activeState,
     mainBusy,
+    mainRunningSeg,
+    mainSteerBlocked,
     plannerBusy,
     activeDisplayTitle,
     hiddenUnread,
@@ -149,7 +187,10 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     activeAssets,
     pickFiles,
     createMainSession,
+    deleteMainSession,
   } = useSessionsState(taskId);
+
+  const mainCopy = mainComposerCopy(mainBusy, mainSteerBlocked, mainRunningSeg, active.seg ?? 0, isBtwCommand(input));
 
   // 会话导出：把当前已加载的会话（Markdown 可读版 / JSON 原样）落盘。
   // 用当前页的 activity，而不是再向后端要一份——所见即所得，也不会把未加载的更早历史
@@ -364,9 +405,17 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                             setWorkerMessage("");
                             setWorkerMessageRequestId("");
                           }}
-                          controlling={controllingIntent === s.intent_id}
+                          controlling={
+                            s.role === "mainagent"
+                              ? deletingMainSeg === (s.seg ?? 0)
+                              : controllingIntent === s.intent_id
+                          }
                           deleted={meta?.deleted}
                           onCancel={() => {
+                            if (s.role === "mainagent") {
+                              if ((s.seg ?? 0) > 0) setDeleteMainSeg(s.seg ?? 0);
+                              return;
+                            }
                             setCancelIntent(s);
                           }}
                         />
@@ -643,6 +692,11 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                   className="hidden"
                   onChange={(e) => void pickFiles(e.target.files)}
                 />
+                {mainCopy.hint && (
+                  <div className="mb-2 flex items-center gap-2 text-muted-foreground text-xs">
+                    <span className="min-w-0 flex-1 truncate">{mainCopy.hint}</span>
+                  </div>
+                )}
                 <InputGroup className="min-h-9 has-disabled:opacity-100">
                   <MentionTextarea
                     inputGroup
@@ -650,9 +704,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                     aria-label="给主 Agent 发消息"
                     title="↑/↓ 翻阅已发送消息"
                     historyKey={`task:${taskId}:${active.id}`}
-                    placeholder={
-                      mainBusy ? "主 Agent 正在运行，可输入 /btw 提问…" : "给主 Agent 发消息，@ 引用漏洞、资产等…"
-                    }
+                    placeholder={mainCopy.placeholder}
                     value={input}
                     disabled={sending}
                     onValueChange={setInput}
@@ -674,36 +726,34 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                     >
                       {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
                     </InputGroupButton>
-                    {mainBusy && isBtwCommand(input) && (
-                      <InputGroupButton size="icon-xs" onClick={send} aria-label="发送旁路问题">
-                        <ArrowUpIcon />
-                      </InputGroupButton>
-                    )}
-                    {mainBusy ? (
+                    <div className="ml-auto flex items-center gap-1">
+                      {mainBusy && (
+                        <InputGroupButton
+                          size="icon-xs"
+                          variant="destructive"
+                          onClick={stop}
+                          disabled={stopping}
+                          title="停止当前执行"
+                          aria-label="停止当前执行"
+                        >
+                          {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
+                        </InputGroupButton>
+                      )}
                       <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={stop}
-                        disabled={stopping}
-                        title="停止当前执行"
-                        aria-label="停止当前执行"
-                      >
-                        {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
-                      </InputGroupButton>
-                    ) : (
-                      <InputGroupButton
-                        className="ml-auto"
                         size="icon-xs"
                         variant="default"
                         onClick={send}
-                        disabled={(!input.trim() && attachments.length === 0) || sending}
-                        title="发送消息"
-                        aria-label="发送消息"
+                        disabled={
+                          sending ||
+                          (!input.trim() && attachments.length === 0) ||
+                          (mainSteerBlocked && !isBtwCommand(input))
+                        }
+                        title={mainCopy.submitLabel}
+                        aria-label={mainCopy.submitLabel}
                       >
-                        {sending ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
+                        {sending ? <Spinner /> : <ArrowUpIcon />}
                       </InputGroupButton>
-                    )}
+                    </div>
                   </InputGroupAddon>
                 </InputGroup>
               </div>
@@ -1027,6 +1077,39 @@ export function SessionsTab({ taskId }: { taskId: string }) {
               <AlertDialogCancel disabled={creatingMain}>取消</AlertDialogCancel>
               <AlertDialogAction disabled={creatingMain} onClick={() => void createMainSession()}>
                 {creatingMain ? "开启中…" : "开启新会话"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog
+          open={deleteMainSeg !== null}
+          onOpenChange={(open) => {
+            if (!open && deletingMainSeg === null) setDeleteMainSeg(null);
+          }}
+        >
+          <AlertDialogContent className="max-w-[min(32rem,calc(100vw-2rem))]">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                删除主 Agent{deleteMainSeg !== null ? ` #${deleteMainSeg}` : ""} 会话？
+              </AlertDialogTitle>
+              <AlertDialogDescription className="whitespace-normal break-words">
+                该会话的对话记录与上下文转写将被彻底清除（若正在运行会先停止），任务图谱、资产、目标、累计用量统计与其他会话均不受影响。
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deletingMainSeg !== null}>取消</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                disabled={deletingMainSeg !== null || deleteMainSeg === null}
+                onClick={(e) => {
+                  // Keep dialog open until async stop + delete finishes so errors remain visible.
+                  e.preventDefault();
+                  if (deleteMainSeg !== null) void deleteMainSession(deleteMainSeg);
+                }}
+              >
+                {deletingMainSeg !== null ? <Loader2Icon className="animate-spin" /> : <Trash2Icon />}
+                {deletingMainSeg !== null ? "删除中…" : "确认删除"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
