@@ -836,14 +836,6 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state IN ('open','paused
 	return true, nil
 }
 
-func dependencyIDMatches(raw json.RawMessage, id int64) bool {
-	if id <= 0 {
-		return false
-	}
-	n, ok := parseDependencyID(raw)
-	return ok && n == id
-}
-
 func parseDependencyID(raw json.RawMessage) (int64, bool) {
 	var n int64
 	if json.Unmarshal(raw, &n) == nil && n > 0 {

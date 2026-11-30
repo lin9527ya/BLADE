@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lin9527ya/Norma/transcript"
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/Norma/transcript"
 
 	"github.com/lin9527ya/blade/db"
 )

@@ -43,10 +43,10 @@ type MainAgent struct {
 	rotateEgress        func(reason string) (string, error)                                                          // host callback: switch Clash egress node
 	humanSteerMu        sync.RWMutex
 	humanSteerDrain     func(taskID int64) (string, bool) // host callback: pop queued mid-turn operator guidance (nil = off)
-	nonStreamingFn      func() bool                                                                                  // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn        func() bool                                                                                  // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn         func() int                                                                                   // resolver: per-reply output cap (nil/0 = send no cap)
-	cacheOpts           cacheOptionResolvers                                                                         // prompt-cache TTL/retention & thinking-preservation options
+	nonStreamingFn      func() bool                       // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn        func() bool                       // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn         func() int                        // resolver: per-reply output cap (nil/0 = send no cap)
+	cacheOpts           cacheOptionResolvers              // prompt-cache TTL/retention & thinking-preservation options
 	// compactionLLM optionally supplies an independent provider for context
 	// summarization. nil = use this agent's provider.
 	compactionLLM func() (CompactionLLM, bool)
