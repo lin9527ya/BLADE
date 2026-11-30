@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [0.9.37] - 2026-11-30
+
+### Planner 并发算力利用率与有界待领缓冲
+
+- **有界待领缓冲策略与小并发预算校准**：在 `frontier_budget` 中新增 `focus_mode`、`standby_target`（`deepen` 收敛期为 `clamp(workers/2, 1, 2)`，`explore` 广度期为 `clamp(workers, 1, 4)`）与 `standby_deficit` 遥测，并收紧小并发队列软/硬上限为 `soft_cap = max(6, workers*2)`、`hard_cap = max(12, workers*3)`（保留 `priority >= 8` 或战果派生突破豁免），在鼓励自然分叉预留合理待领缓冲消除 Worker 换手空泡的同时防止假设陈旧积压。
+- **算力空闲提醒与稀疏启动唤醒**：在 `frontier_budget` 中注入 `idle_workers` 与 `【算力空闲提醒】` / `【队列缓冲提示】` 横幅并更新 Planner 提示词及哈希迁移；修复 `Engine.Run` 启程竞态、放宽 `explore` 模式空槽自动解挂与空闲槽位 `proposal` / `lead_fact` / `surface_fact` 触发唤醒，确保多 Worker 并发持续填满。
+- **防误判常驻锚点索引**：优化 `BuildContextIndex` 提示词为「平台锚点备忘 · 只读防遗忘索引」，消除模型误将注入索引当成空唤醒而跳过本轮决策的问题。
+
+### 900K 上下文准确估算、压缩回退与终态诊断
+
+- **基于会话实测的 Token 估算与超窗识别**：`llmpool` 新增按 `(session, member)` 实测 `input_tokens` 校准请求体积估算与 `ContextOverflowError` / `ErrContextWindowExceeded`，避免中文长上下文因字符粗估触发假超窗误报，同时精准向 `DomainCompactor` 与 `indexView` 暴露真超窗信号。
+- **Reactive 压缩小尾部恢复与冷启动重建**：增强 `DomainCompactor.IsOverflow` 与 `StaticOverheadTokens` 计算，支持工具前缀等小尾部会话（如 `postBoundaryContentCount <= 2`）触发 `Reactive` 时安全执行轻度历史折叠，并在 Planner 热会话超窗时由 `plannerLoop` 立即丢弃热会话走冷路径重建重试。
+- **角色感知终态提示**：修复 Planner/无意图回合因 `model_error` 中断时错误输出意图级「阻塞待重派」文案的问题，区分上下文超窗与非意图执行回合给出准确终态提示。
+
 ## [0.9.36] - 2026-11-30
 
 ### 主 Agent 实时引导与额外会话管理
