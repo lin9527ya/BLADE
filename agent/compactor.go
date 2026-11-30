@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"log"
@@ -21,6 +22,7 @@ import (
 	"github.com/lin9527ya/Norma/llm"
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/llmpool"
 )
 
 // P14 领域化上下文管理。两件事：
@@ -91,6 +93,8 @@ func (p *indexProjector) appendToFor(base []llm.Message, compacted bool) []llm.M
 type DomainCompactor struct {
 	cfg             compaction.Config
 	inner           *compaction.Compactor
+	summarize       compaction.Summarizer
+	staticOverhead  int
 	index           indexProjector
 	materialize     func([]llm.Message) ([]llm.Message, bool)
 	materializeOnce sync.Once
@@ -104,9 +108,10 @@ type DomainCompactor struct {
 // 压缩策略（怎么压）与请求投影（必须始终可见的职责）是两件事：这里只加投影，
 // Pre/Reactive/IsOverflow 原样委托；内层若自己也实现 ContextView，先取它的投影再接索引。
 type indexView struct {
-	inner       harness.Compactor
-	index       indexProjector
-	compactedFn func() bool
+	inner         harness.Compactor
+	contextWindow int
+	index         indexProjector
+	compactedFn   func() bool
 }
 
 var (
@@ -122,7 +127,25 @@ func (v *indexView) Reactive(ctx context.Context, msgs []llm.Message) ([]llm.Mes
 	return v.inner.Reactive(ctx, msgs)
 }
 
-func (v *indexView) IsOverflow(err error) bool { return v.inner.IsOverflow(err) }
+func (v *indexView) IsOverflow(err error) bool {
+	if v.inner.IsOverflow(err) {
+		return true
+	}
+	if !IsContextOverflowError(err) {
+		return false
+	}
+	window := v.contextWindow
+	var ov *llmpool.ContextOverflowError
+	if errors.As(err, &ov) && ov.MaxWindow > 0 {
+		window = ov.MaxWindow
+	}
+	if window > 0 {
+		_ = v.inner.IsOverflow(fmt.Errorf("maximum context length is %d: %w", window, err))
+	} else {
+		_ = v.inner.IsOverflow(fmt.Errorf("prompt is too long: %w", err))
+	}
+	return true
+}
 
 func (v *indexView) View(ctx context.Context, msgs []llm.Message) []llm.Message {
 	base := llm.MessagesForAPI(msgs)
@@ -147,11 +170,46 @@ func NewDomainCompactor(cfg compaction.Config, prov llm.Provider, maxTokens int,
 
 func newDomainCompactor(cfg compaction.Config, prov llm.Provider, maxTokens int, nonStreaming bool, dumpDir string, prefix compaction.SummaryPrefix, index func() string, indexWithState func(compacted bool) string) *DomainCompactor {
 	cfg = normalizedCompactionConfig(cfg)
+	sum := bladeSummarizerWithPrefix(prov, maxTokens, nonStreaming, dumpDir, prefix)
 	return &DomainCompactor{
-		cfg:   cfg,
-		inner: compaction.New(cfg, bladeSummarizerWithPrefix(prov, maxTokens, nonStreaming, dumpDir, prefix)),
-		index: indexProjector{index: index, indexWithState: indexWithState, ttl: contextIndexTTL},
+		cfg:       cfg,
+		inner:     compaction.New(cfg, sum),
+		summarize: sum,
+		index:     indexProjector{index: index, indexWithState: indexWithState, ttl: contextIndexTTL},
 	}
+}
+
+// IsContextOverflowError reports whether err is a context-window or prompt-too-long
+// failure from an upstream provider or llmpool's pre-flight window check.
+func IsContextOverflowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if compaction.IsOverflow(err) || errors.Is(err, llmpool.ErrContextWindowExceeded) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "超过所有配置的上下文窗口上限") ||
+		strings.Contains(s, "超过上下文窗口") ||
+		strings.Contains(s, "超出上下文窗口")
+}
+
+// StaticOverheadTokens estimates the calibrated token footprint of fixed per-request
+// sections (SystemPrompt + visible tool schemas + framing/reminder reserve) omitted
+// when measuring only conversation messages.
+func StaticOverheadTokens(system []string, tools []llm.ToolSchema) int {
+	total := 0
+	for _, s := range system {
+		total += stringTokenEstimate(s)
+	}
+	for _, t := range tools {
+		b, _ := json.Marshal(t.InputSchema)
+		total += stringTokenEstimate(t.Name) + stringTokenEstimate(t.Description) + stringTokenEstimate(string(b))
+	}
+	if len(system) > 0 || len(tools) > 0 {
+		total += 1000 // SystemReminder and API wrapper overhead headroom
+	}
+	return total
 }
 
 const (
@@ -166,6 +224,16 @@ var domainCompactableTools = map[string]bool{
 	"Read": true, "Bash": true, "Grep": true, "Glob": true,
 	"WebFetch": true, "WebSearch": true, "web_search": true,
 	"Edit": true, "Write": true,
+}
+
+var domainBulkyReadTools = map[string]bool{
+	"graph_overview":           true,
+	"node_detail":              true,
+	"list_facts":               true,
+	"list_findings":            true,
+	"get_worker_trace":         true,
+	"get_worker_output":        true,
+	"search_all_worker_traces": true,
 }
 
 func toolResultSizes(msgs []llm.Message) map[string]int {
@@ -188,6 +256,9 @@ func toolResultSizes(msgs []llm.Message) map[string]int {
 func isCompactableToolUse(b llm.ContentBlock, resultBytes map[string]int) bool {
 	if domainCompactableTools[b.Name] {
 		return true
+	}
+	if domainBulkyReadTools[b.Name] {
+		return resultBytes[b.ID] > domainMCPMicroMinBytes
 	}
 	if b.Name != actool.ExecuteExtraToolName {
 		return false
@@ -308,6 +379,13 @@ func isMicroCleared(blocks []llm.ContentBlock) bool {
 // microCompactMessages clears compactable tool results older than the most recent
 // domainMicroKeepRecent and reports the calibrated token count reclaimed.
 func microCompactMessages(msgs []llm.Message, minClear int) ([]llm.Message, bool, int) {
+	return microCompactMessagesKeep(msgs, minClear, domainMicroKeepRecent)
+}
+
+func microCompactMessagesKeep(msgs []llm.Message, minClear, keepRecent int) ([]llm.Message, bool, int) {
+	if keepRecent < 0 {
+		keepRecent = 0
+	}
 	resultBytes := toolResultSizes(msgs)
 	var ids []string
 	for _, m := range msgs {
@@ -317,11 +395,11 @@ func microCompactMessages(msgs []llm.Message, minClear int) ([]llm.Message, bool
 			}
 		}
 	}
-	if len(ids) <= domainMicroKeepRecent {
+	if len(ids) <= keepRecent {
 		return msgs, false, 0
 	}
-	clearSet := make(map[string]bool, len(ids)-domainMicroKeepRecent)
-	for _, id := range ids[:len(ids)-domainMicroKeepRecent] {
+	clearSet := make(map[string]bool, len(ids)-keepRecent)
+	for _, id := range ids[:len(ids)-keepRecent] {
 		clearSet[id] = true
 	}
 	if minClear > 1 {
@@ -366,6 +444,28 @@ func microCompactMessages(msgs []llm.Message, minClear int) ([]llm.Message, bool
 	return out, true, savedTok
 }
 
+func postBoundaryContentCount(msgs []llm.Message) int {
+	start := llm.LastBoundaryIndex(msgs) + 1
+	n := 0
+	for _, m := range msgs[start:] {
+		if !llm.IsBoundaryMarker(m) {
+			n++
+		}
+	}
+	return n
+}
+
+func (d *DomainCompactor) indexOverheadTokens(msgs []llm.Message, msgEst int, cfg compaction.Config) int {
+	if d.index.index == nil && d.index.indexWithState == nil {
+		return 0
+	}
+	if d.staticOverhead == 0 && msgEst+d.staticOverhead < domainMicroThreshold(cfg)/2 {
+		return 0
+	}
+	compacted := llm.LastBoundaryIndex(msgs) >= 0 || d.materialized.Load()
+	return stringTokenEstimate(d.index.blockFor(compacted))
+}
+
 // Pre 先执行微压缩与经 CJK/UTF-8 校准后的自动压缩门控，再按需委托给 SDK 摘要器：
 // SDK 原生在微压缩清理后会丢失实报 lastInputTokens 并退回 len(bytes)/3 虚估，
 // 对中文+JSON 会高估 30%–50%，导致大窗口在远低于上限时就提前 AutoCompact。
@@ -382,7 +482,9 @@ func (d *DomainCompactor) Pre(ctx context.Context, msgs []llm.Message, lastInput
 	if cfg.ContextWindow <= 0 {
 		return msgs
 	}
-	tok := estimateTokensCalibrated(llm.MessagesForAPI(msgs))
+	msgEst := estimateTokensCalibrated(llm.MessagesForAPI(msgs))
+	tailTok := d.indexOverheadTokens(msgs, msgEst, cfg)
+	tok := msgEst + d.staticOverhead + tailTok
 	if lastInputTokens > tok {
 		tok = lastInputTokens
 	}
@@ -391,13 +493,13 @@ func (d *DomainCompactor) Pre(ctx context.Context, msgs []llm.Message, lastInput
 	}
 	if out, changed, clearedTok := microCompactMessages(msgs, cfg.MicroCompactMinClear); changed {
 		msgs = out
-		estAfter := estimateTokensCalibrated(llm.MessagesForAPI(msgs))
+		estAfter := estimateTokensCalibrated(llm.MessagesForAPI(msgs)) + d.staticOverhead + tailTok
 		tok = max(estAfter, tok-clearedTok)
 	}
 	if cfg.MicroCompactMinClear > 1 && (tok >= domainAutoThreshold(cfg) || domainPredictiveOver(cfg, tok)) {
 		if out, changed, clearedTok := microCompactMessages(msgs, 0); changed {
 			msgs = out
-			estAfter := estimateTokensCalibrated(llm.MessagesForAPI(msgs))
+			estAfter := estimateTokensCalibrated(llm.MessagesForAPI(msgs)) + d.staticOverhead + tailTok
 			tok = max(estAfter, tok-clearedTok)
 		}
 	}
@@ -408,10 +510,38 @@ func (d *DomainCompactor) Pre(ctx context.Context, msgs []llm.Message, lastInput
 }
 
 func (d *DomainCompactor) Reactive(ctx context.Context, msgs []llm.Message) ([]llm.Message, bool) {
-	return d.inner.Reactive(ctx, msgs)
+	if out, ok := d.inner.Reactive(ctx, msgs); ok {
+		return out, true
+	}
+	fallbackReactive := func(m []llm.Message) ([]llm.Message, bool) {
+		if postBoundaryContentCount(m) < 3 || d.summarize == nil {
+			return m, false
+		}
+		minTailCfg := d.cfg
+		minTailCfg.KeepRecent = 2
+		return compaction.New(minTailCfg, d.summarize).Reactive(ctx, m)
+	}
+	// Run smaller-tail summarization BEFORE emergency micro-clearing so bulky
+	// head tool results still count toward the pre-compaction size check and
+	// produce a proper compaction boundary instead of leaving <=KeepRecent huge turns.
+	if out, ok := fallbackReactive(msgs); ok {
+		return out, true
+	}
+	if work, changed, _ := microCompactMessagesKeep(msgs, 0, 1); changed {
+		if out, ok := d.inner.Reactive(ctx, work); ok {
+			return out, true
+		}
+		if out, ok := fallbackReactive(work); ok {
+			return out, true
+		}
+		return work, true
+	}
+	return msgs, false
 }
 
-func (d *DomainCompactor) IsOverflow(err error) bool { return d.inner.IsOverflow(err) }
+func (d *DomainCompactor) IsOverflow(err error) bool {
+	return d.inner.IsOverflow(err) || IsContextOverflowError(err)
+}
 
 // View 是纯投影（绝不改历史）：在默认投影之后附一条平台注入的常驻索引。
 // 返回的切片只用于本次请求，宿主的 l.messages 原样不动。
@@ -933,7 +1063,7 @@ func bladeSummarizerWithPrefix(prov llm.Provider, maxTokens int, nonStreaming bo
 			if err == nil {
 				return formatSummary(raw), nil
 			}
-			if !compaction.IsOverflow(err) {
+			if !IsContextOverflowError(err) {
 				return "", err
 			}
 			lastErr = err
@@ -1018,7 +1148,7 @@ func summaryCallWithPrefix(ctx context.Context, p llm.Provider, maxOut int, head
 		if callErr == nil {
 			return text, nil
 		}
-		if compaction.IsOverflow(callErr) {
+		if IsContextOverflowError(callErr) {
 			return "", callErr
 		}
 		lastErr = callErr
@@ -1151,8 +1281,9 @@ func installContextManagerProjector(opts *agentcore.Options, windowTokens, maxTo
 	}
 	if opts.Compactor != nil {
 		opts.Compactor = &indexView{
-			inner: opts.Compactor,
-			index: indexProjector{index: index, indexWithState: indexWithState, ttl: contextIndexTTL},
+			inner:         opts.Compactor,
+			contextWindow: windowTokens,
+			index:         indexProjector{index: index, indexWithState: indexWithState, ttl: contextIndexTTL},
 		}
 		return
 	}
@@ -1168,12 +1299,13 @@ func installContextManagerProjector(opts *agentcore.Options, windowTokens, maxTo
 		nonStreaming = override[0].NonStreaming
 		useParentPrefix = false
 	}
+	visibleTools := visibleToolSchemas(opts.Tools, opts.DeferredTools)
 	var prefix compaction.SummaryPrefix
 	if useParentPrefix {
 		prefix = compaction.SummaryPrefix{
 			System:               opts.SystemPrompt,
 			DynamicBoundary:      opts.DynamicBoundary,
-			Tools:                visibleToolSchemas(opts.Tools, opts.DeferredTools),
+			Tools:                visibleTools,
 			PromptCacheKey:       opts.PromptCacheKey,
 			PromptCacheRetention: opts.PromptCacheRetention,
 			CacheTTL:             opts.CacheTTL,
@@ -1187,7 +1319,9 @@ func installContextManagerProjector(opts *agentcore.Options, windowTokens, maxTo
 			PreserveThinking:     override[0].PreserveThinking || providerPreservesThinking(prov),
 		}
 	}
-	opts.Compactor = newDomainCompactor(*cfg, prov, maxOut, nonStreaming, dumpDir, prefix, index, indexWithState)
+	dc := newDomainCompactor(*cfg, prov, maxOut, nonStreaming, dumpDir, prefix, index, indexWithState)
+	dc.staticOverhead = StaticOverheadTokens(opts.SystemPrompt, visibleTools)
+	opts.Compactor = dc
 	// Compactor 与 Compaction 互斥（SDK 会告警并忽略后者），显式清掉。
 	opts.Compaction = nil
 }

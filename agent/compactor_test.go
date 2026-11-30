@@ -18,6 +18,7 @@ import (
 	"github.com/lin9527ya/Norma/harness"
 	"github.com/lin9527ya/Norma/llm"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/llmpool"
 )
 
 // dumpPathRe finds the absolute dump path inside the summary-request prompt.
@@ -503,4 +504,181 @@ func TestDomainCompactorClearsOldLargeMCPResults(t *testing.T) {
 	if clearedByID["mcp_small"] {
 		t.Fatalf("small MCP confirmation must stay intact, got %+v", clearedByID)
 	}
+}
+
+func TestDomainCompactorIsOverflowAndSmallTailReactiveRecovery(t *testing.T) {
+	prov := &recordingProvider{text: "## 1. 授权范围与约束\n（无）\n## 7. 进度·死路·下一步\n已摘要"}
+	d := NewDomainCompactor(compaction.Config{ContextWindow: 200_000}, prov, 0, true, t.TempDir(), nil)
+
+	poolErr := &llmpool.ContextOverflowError{Estimated: 902_195, MaxWindow: 900_000}
+	if !d.IsOverflow(poolErr) {
+		t.Fatal("DomainCompactor.IsOverflow must recognize llmpool.ContextOverflowError")
+	}
+
+	// Fewer than KeepRecent=8 messages (6 total) with bulky planner snapshots would
+	// previously stall Reactive(); emergency keep=1 micro + KeepRecent=2 must shrink it.
+	var msgs []llm.Message
+	big := strings.Repeat("blackboard snapshot data ", 200)
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("ov_%d", i)
+		msgs = append(msgs, toolUseMsg(id, "graph_overview", `{}`))
+		msgs = append(msgs, llm.Message{
+			Role:    llm.RoleUser,
+			Content: []llm.ContentBlock{llm.ToolResultText(id, big, false)},
+		})
+	}
+	out, ok := d.Reactive(context.Background(), msgs)
+	if !ok {
+		t.Fatal("expected Reactive to recover on <=8 bulky messages")
+	}
+	if llm.LastBoundaryIndex(out) < 0 {
+		t.Fatalf("expected compaction boundary on fallback Reactive, len=%d", len(out))
+	}
+}
+
+type overflowOnceSummarizerProv struct {
+	reqs []llm.CompletionRequest
+}
+
+func (p *overflowOnceSummarizerProv) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.reqs = append(p.reqs, req)
+	if len(p.reqs) == 1 {
+		return llm.Message{}, "", llm.Usage{}, &llmpool.ContextOverflowError{Estimated: 910_000, MaxWindow: 900_000}
+	}
+	return assistantMsg("## 1. 授权范围与约束\nok"), "end_turn", llm.Usage{}, nil
+}
+
+func (p *overflowOnceSummarizerProv) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {}
+}
+
+func TestBladeSummarizerRetriesOnPoolContextOverflow(t *testing.T) {
+	prov := &overflowOnceSummarizerProv{}
+	sum := bladeSummarizer(prov, 0, true, t.TempDir())
+	msgs := []llm.Message{
+		llm.UserText("m1"), assistantMsg("a1"),
+		llm.UserText("m2"), assistantMsg("a2"),
+		llm.UserText("m3"), assistantMsg("a3"),
+		llm.UserText("m4"), assistantMsg("a4"),
+	}
+	got, err := sum(context.Background(), msgs)
+	if err != nil {
+		t.Fatalf("summarizer should drop oldest 1/4 and recover from pool overflow: %v", err)
+	}
+	if !strings.Contains(got, "授权范围与约束") || len(prov.reqs) != 2 {
+		t.Fatalf("unexpected summarizer recovery: reqs=%d got=%q", len(prov.reqs), got)
+	}
+	if len(prov.reqs[1].Messages) >= len(prov.reqs[0].Messages) {
+		t.Fatalf("retry summarizer did not shrink messages: %d -> %d", len(prov.reqs[0].Messages), len(prov.reqs[1].Messages))
+	}
+}
+
+func TestDomainCompactorAccountsStaticOverheadAndPlannerReadTools(t *testing.T) {
+	prov := &recordingProvider{text: "## 1. 授权范围与约束\n（无）"}
+	opts := &agentcore.Options{
+		Provider:     prov,
+		NonStreaming: true,
+		SystemPrompt: []string{strings.Repeat("静态系统约束", 3_500)}, // 21,000 CJK runes -> ~22K calibrated overhead
+	}
+	InstallContextManagerDynamic(opts, 120_000, 8000, t.TempDir(), func(bool) string {
+		return strings.Repeat("索引", 1_000)
+	})
+	dc, ok := opts.Compactor.(*DomainCompactor)
+	if !ok || dc.staticOverhead < 20_000 {
+		t.Fatalf("expected DomainCompactor staticOverhead >= 20000, got %+v", opts.Compactor)
+	}
+
+	// 6 graph_overview calls * 11K tokens = 66K messages (< 84K microThreshold alone).
+	// With ~22K staticOverhead + ~2K index = ~90K (>= 84K micro, < 99K auto and < 89K
+	// predictive after clearing 11K -> 79K), Pre must trigger MicroCompact only.
+	var msgs []llm.Message
+	body := strings.Repeat("node ", 9_000) // 45,000 ASCII bytes
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("go_%d", i)
+		msgs = append(msgs, toolUseMsg(id, "graph_overview", `{}`))
+		msgs = append(msgs, llm.Message{
+			Role:    llm.RoleUser,
+			Content: []llm.ContentBlock{llm.ToolResultText(id, body[:44000], false)}, // 11K tokens each
+		})
+	}
+	out := dc.Pre(context.Background(), msgs, 0)
+	if len(prov.reqs) != 0 {
+		t.Fatalf("expected MicroCompact only without AutoCompact, got %d summary calls", len(prov.reqs))
+	}
+	if !isMicroCleared(out[1].Content[0].Content) {
+		t.Fatalf("expected oldest graph_overview tool result cleared via staticOverhead alignment")
+	}
+	if isMicroCleared(out[3].Content[0].Content) {
+		t.Fatalf("expected newest 5 graph_overview results to remain intact")
+	}
+}
+
+func TestHarnessRecoversFromLLMPoolContextOverflowViaReactive(t *testing.T) {
+	// End-to-end: llmpool rejects oversized uncompacted messages with ContextOverflowError;
+	// DomainCompactor.IsOverflow triggers Reactive compaction and harness retries cleanly
+	// to ReasonCompleted instead of dying as ReasonModelError.
+	var modelCalls int
+	backing := &harnessReplayProv{
+		onComplete: func(req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+			modelCalls++
+			last := req.Messages[len(req.Messages)-1].Text()
+			if strings.Contains(last, "渗透测试会话压缩成一份") {
+				return assistantMsg("## 1. 授权范围与约束\n已总结历史"), "end_turn", llm.Usage{InputTokens: 800, OutputTokens: 30}, nil
+			}
+			return assistantMsg("recovered after compact"), "end_turn", llm.Usage{InputTokens: 2000, OutputTokens: 20}, nil
+		},
+	}
+	pool := llmpool.New([]*llmpool.Member{{
+		ID: 1, Name: "p900k", Model: "m", Rank: llmpool.RankActive, WindowTokens: 900_000,
+		ProfileConfigured: true, NonStreaming: true, Prov: backing,
+	}}, llmpool.NewRegistry(nil, nil))
+
+	opts := &agentcore.Options{
+		Provider:     pool,
+		NonStreaming: true,
+	}
+	InstallContextManager(opts, 900_000, 8000, t.TempDir(), nil)
+
+	// 14 user turns * 50K CJK runes = 700K calibrated (< 842K autoThreshold so Pre skips),
+	// yet cold llmpool estimates ~910K (> 900K WindowTokens). IsOverflow + Reactive must
+	// summarize the older head, shrink below 900K, and recover to ReasonCompleted.
+	var history []llm.Message
+	chunk := strings.Repeat("中", 50_000)
+	for i := 0; i < 14; i++ {
+		history = append(history, llm.UserText(fmt.Sprintf("u%d %s", i, chunk)))
+		history = append(history, assistantMsg(fmt.Sprintf("a%d", i)))
+	}
+
+	var terminal *harness.Terminal
+	for ev, err := range harness.Query(context.Background(), harness.QueryInput{
+		Provider:     pool,
+		NonStreaming: true,
+		Messages:     append(history, llm.UserText("final question")),
+		Compactor:    opts.Compactor,
+	}, harness.QueryDeps{}) {
+		if err != nil {
+			t.Fatalf("unexpected stream error: %v", err)
+		}
+		if ev.Kind == harness.KindResult {
+			terminal = ev.Terminal
+		}
+	}
+	if terminal == nil || terminal.Reason != harness.ReasonCompleted || terminal.Text != "recovered after compact" {
+		t.Fatalf("expected Reactive recovery to ReasonCompleted, got terminal=%+v", terminal)
+	}
+	if modelCalls < 2 {
+		t.Fatalf("expected summarizer + retried model call (>=2), got %d", modelCalls)
+	}
+}
+
+type harnessReplayProv struct {
+	onComplete func(llm.CompletionRequest) (llm.Message, string, llm.Usage, error)
+}
+
+func (p *harnessReplayProv) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return p.onComplete(req)
+}
+
+func (p *harnessReplayProv) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {}
 }

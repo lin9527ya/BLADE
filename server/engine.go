@@ -1859,6 +1859,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			if err == nil || roundCtx.Err() != nil || attempt == plannerAttempts {
 				break
 			}
+			if agent.IsContextOverflowError(err) {
+				log.Printf("[planner] task %s 规划触发上下文超窗（已丢弃热会话，立即以冷路径重建第 %d/%d 次）: %v", t.ID, attempt+1, plannerAttempts, err)
+				continue
+			}
 			wait := agent.EffectiveBackoff(plannerRetryBackoff, max(planRetryHint.Take(), agent.RetryAfterOf(err)), 60*time.Second)
 			log.Printf("[planner] task %s 规划出错（第 %d/%d 次，%v 后重试）: %v", t.ID, attempt, plannerAttempts, wait, err)
 			if sleepCtx(roundCtx, wait) {

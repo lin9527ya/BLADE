@@ -58,9 +58,40 @@ const RankActive = int(^uint(0)>>1) - 1
 // ErrExhausted is returned when every member of the chain failed.
 var ErrExhausted = errors.New("LLM 轮询：所有配置均不可用")
 
+// ErrContextWindowExceeded marks requests rejected locally because the calibrated
+// token estimate exceeds every configured member's context window.
+var ErrContextWindowExceeded = errors.New("请求估算超出上下文窗口上限")
+
+// ContextOverflowError wraps ErrExhausted and ErrContextWindowExceeded while
+// carrying the calibrated estimate and maximum configured window so outer
+// compactors can trigger reactive compaction cleanly.
+type ContextOverflowError struct {
+	Estimated int
+	MaxWindow int
+}
+
+func (e *ContextOverflowError) Error() string {
+	return fmt.Sprintf("%s：请求估算约 %d tokens，超过所有配置的上下文窗口上限", ErrExhausted, e.Estimated)
+}
+
+func (e *ContextOverflowError) Is(target error) bool {
+	return target == ErrExhausted || target == ErrContextWindowExceeded
+}
+
 type stickyEntry struct {
 	memberID int64
 	seq      uint64
+}
+
+type calibKey struct {
+	sid      string
+	memberID int64
+}
+
+type usageSample struct {
+	estAtCall int
+	realInput int
+	seq       uint64
 }
 
 // Pool is an llm.Provider that fails over across an ordered chain of members.
@@ -73,6 +104,9 @@ type Pool struct {
 	stickySeq atomic.Uint64
 	stickyMu  sync.Mutex
 	sticky    map[string]stickyEntry // sessionID -> last succeeded Member.ID for prefix KV cache affinity
+	calibSeq  atomic.Uint64
+	calibMu   sync.Mutex
+	calib     map[calibKey]usageSample // (sessionID, memberID) -> latest raw estimate vs provider-reported input tokens
 }
 
 const maxStickySessions = 4096
@@ -249,10 +283,10 @@ func hasOtherFormat(rest []*Member, minWindow int, curFmt string) bool {
 func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	ctx, _ = WithRetryHint(ctx)
 	sid := sessionKey(ctx, req)
-	order, est := p.orderFor(sid, req)
+	order, rawEst, est, maxWindow := p.orderFor(sid, req)
 	return func(yield func(llm.StreamEvent, error) bool) {
 		if len(order) == 0 {
-			yield(llm.StreamEvent{}, fmt.Errorf("%w：请求估算约 %d tokens，超过所有配置的上下文窗口上限", ErrExhausted, est))
+			yield(llm.StreamEvent{}, &ContextOverflowError{Estimated: est, MaxWindow: maxWindow})
 			return
 		}
 		var lastErr error
@@ -302,6 +336,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				} else {
 					p.health.Pass(m.ID)
 					p.pinSession(sid, m.ID)
+					p.recordUsage(sid, m.ID, rawEst, usage.InputTokens)
 					emitCompleteAsStream(yield, msg, sr, usage)
 					return
 				}
@@ -312,10 +347,14 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				} else {
 					seq = m.Prov.Stream(ctx, mReq)
 				}
+				streamInputTokens := 0
 				for ev, err := range seq {
 					if err != nil && !emitted && (shouldFailover(ctx, err) || (isCrossFormatCompatError(err) && hasOtherFormat(order[i+1:], minWindow, m.Format))) {
 						failed = err
 						break // safe window: nothing reached the caller yet
+					}
+					if ev.Type == llm.SEMessageDelta && ev.Usage.InputTokens > 0 {
+						streamInputTokens = ev.Usage.InputTokens
 					}
 					emitted = true
 					if !yield(ev, err) {
@@ -334,6 +373,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				if failed == nil {
 					p.health.Pass(m.ID) // completed cleanly
 					p.pinSession(sid, m.ID)
+					p.recordUsage(sid, m.ID, rawEst, streamInputTokens)
 					return
 				}
 			}
@@ -379,9 +419,9 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	ctx, _ = WithRetryHint(ctx)
 	sid := sessionKey(ctx, req)
-	order, est := p.orderFor(sid, req)
+	order, rawEst, est, maxWindow := p.orderFor(sid, req)
 	if len(order) == 0 {
-		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w：请求估算约 %d tokens，超过所有配置的上下文窗口上限", ErrExhausted, est)
+		return llm.Message{}, "", llm.Usage{}, &ContextOverflowError{Estimated: est, MaxWindow: maxWindow}
 	}
 	var lastErr error
 	minWindow := 0
@@ -414,6 +454,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		if err == nil {
 			p.health.Pass(m.ID)
 			p.pinSession(sid, m.ID)
+			p.recordUsage(sid, m.ID, rawEst, usage.InputTokens)
 			return msg, sr, usage, nil
 		}
 		if !shouldFailover(ctx, err) && !(isCrossFormatCompatError(err) && hasOtherFormat(order[i+1:], minWindow, m.Format)) {
@@ -472,11 +513,22 @@ func nextEligible(rest []*Member, minWindow int) *Member {
 // groups with sticky affinity, and keep same-format profiles ahead of cross-format
 // ones so prompt KV cache stays hot. If every fitting member is tripped, probes
 // ordered by earliest cooldown recovery; never forces a guaranteed-400 over-window request.
-func (p *Pool) orderFor(sid string, req llm.CompletionRequest) ([]*Member, int) {
-	est := estimateTokens(req)
+func (p *Pool) orderFor(sid string, req llm.CompletionRequest) ([]*Member, int, int, int) {
+	rawEst := estimateTokens(req)
 	var open, fitting []*Member
+	maxWindow := 0
+	reportedEst := rawEst
+	reportedSet := false
 	for _, m := range p.members {
-		if m.WindowTokens > 0 && est > m.WindowTokens {
+		if m.WindowTokens > maxWindow {
+			maxWindow = m.WindowTokens
+		}
+		mEst := p.effectiveEstimate(sid, m.ID, rawEst)
+		if m.WindowTokens > 0 && mEst > m.WindowTokens {
+			if !reportedSet || mEst < reportedEst {
+				reportedEst = mEst
+				reportedSet = true
+			}
 			continue // would 400 on length — not a useful target
 		}
 		fitting = append(fitting, m)
@@ -487,9 +539,9 @@ func (p *Pool) orderFor(sid string, req llm.CompletionRequest) ([]*Member, int) 
 	}
 	if len(open) == 0 {
 		if len(fitting) == 0 {
-			return nil, est
+			return nil, rawEst, reportedEst, maxWindow
 		}
-		return p.allTrippedOrder(fitting), est
+		return p.allTrippedOrder(fitting), rawEst, rawEst, maxWindow
 	}
 	var rotated []*Member
 	if sid == "" {
@@ -497,7 +549,7 @@ func (p *Pool) orderFor(sid string, req llm.CompletionRequest) ([]*Member, int) 
 	} else {
 		rotated = rotateGroupsSticky(open, sessionHash(sid), p.pinnedMember(sid))
 	}
-	return preferSameFormat(rotated, p.preferredFormat(sid, open)), est
+	return preferSameFormat(rotated, p.preferredFormat(sid, open)), rawEst, rawEst, maxWindow
 }
 
 func (p *Pool) allTrippedOrder(fitting []*Member) []*Member {
@@ -606,6 +658,22 @@ func (p *Pool) pinnedMember(sid string) int64 {
 	return p.sticky[sid].memberID
 }
 
+func evictOldestQuarter[K comparable, V any](m map[K]V, seqOf func(V) uint64) {
+	type kv struct {
+		k   K
+		seq uint64
+	}
+	entries := make([]kv, 0, len(m))
+	for k, v := range m {
+		entries = append(entries, kv{k: k, seq: seqOf(v)})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].seq < entries[j].seq })
+	drop := max(len(entries)/4, 1)
+	for i := range drop {
+		delete(m, entries[i].k)
+	}
+}
+
 func (p *Pool) pinSession(sid string, memberID int64) {
 	if sid == "" || memberID <= 0 {
 		return
@@ -617,21 +685,52 @@ func (p *Pool) pinSession(sid string, memberID int64) {
 		p.sticky = make(map[string]stickyEntry, 64)
 	} else if _, exists := p.sticky[sid]; !exists && len(p.sticky) >= maxStickySessions {
 		// Evict the oldest 25% of sticky pins instead of wiping all 4096 active sessions.
-		type kv struct {
-			k   string
-			seq uint64
-		}
-		entries := make([]kv, 0, len(p.sticky))
-		for k, v := range p.sticky {
-			entries = append(entries, kv{k: k, seq: v.seq})
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].seq < entries[j].seq })
-		drop := max(len(entries)/4, 1)
-		for i := range drop {
-			delete(p.sticky, entries[i].k)
-		}
+		evictOldestQuarter(p.sticky, func(e stickyEntry) uint64 { return e.seq })
 	}
 	p.sticky[sid] = stickyEntry{memberID: memberID, seq: seq}
+}
+
+func (p *Pool) recordUsage(sid string, memberID int64, estAtCall, realInput int) {
+	if p == nil || sid == "" || memberID <= 0 || estAtCall <= 0 || realInput <= 0 {
+		return
+	}
+	key := calibKey{sid: sid, memberID: memberID}
+	seq := p.calibSeq.Add(1)
+	p.calibMu.Lock()
+	defer p.calibMu.Unlock()
+	if p.calib == nil {
+		p.calib = make(map[calibKey]usageSample, 64)
+	} else if _, exists := p.calib[key]; !exists && len(p.calib) >= maxStickySessions {
+		evictOldestQuarter(p.calib, func(s usageSample) uint64 { return s.seq })
+	}
+	p.calib[key] = usageSample{estAtCall: estAtCall, realInput: realInput, seq: seq}
+}
+
+func (p *Pool) effectiveEstimate(sid string, memberID int64, rawEst int) int {
+	if p == nil || rawEst <= 0 || sid == "" || memberID <= 0 {
+		return rawEst
+	}
+	p.calibMu.Lock()
+	s, ok := p.calib[calibKey{sid: sid, memberID: memberID}]
+	p.calibMu.Unlock()
+	if !ok || s.estAtCall <= 0 || s.realInput <= 0 {
+		return rawEst
+	}
+	var anchored int
+	if rawEst >= s.estAtCall {
+		anchored = s.realInput + (rawEst - s.estAtCall)
+	} else {
+		ratio := float64(s.realInput) / float64(s.estAtCall)
+		if ratio < 0.35 {
+			ratio = 0.35
+		}
+		anchored = int(float64(rawEst) * ratio)
+	}
+	floor := max(rawEst/3, 1)
+	if anchored < floor {
+		return floor
+	}
+	return anchored
 }
 
 // rotateGroups rotates each run of equal-ranked members by n, so profiles sharing
@@ -800,8 +899,10 @@ func textTokenTenths(s string) int {
 		nonASCII++
 		i += size
 	}
-	// Conservative weights in tenths of a token: ASCII ~0.28/byte, non-ASCII ~1.6/rune.
-	return (asciiBytes*28+9)/10 + nonASCII*16
+	// Calibrated conservative weights in tenths of a token: ASCII ~0.26/byte,
+	// non-ASCII ~1.3/rune. Leaves ~25-30% headroom above compactors without
+	// inflating long Chinese/JSON prompts by 2x-3x on cold starts.
+	return (asciiBytes*26+9)/10 + nonASCII*13
 }
 
 func blocksTokenTenths(bs []llm.ContentBlock) int {

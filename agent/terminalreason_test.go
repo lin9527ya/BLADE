@@ -10,6 +10,7 @@ import (
 
 	"github.com/lin9527ya/Norma/harness"
 	"github.com/lin9527ya/Norma/llm"
+	"github.com/lin9527ya/blade/llmpool"
 )
 
 func TestReasonHintCoversEveryTerminalReason(t *testing.T) {
@@ -165,5 +166,36 @@ func TestFirstLineCapsByRuneNotByte(t *testing.T) {
 	}
 	if got := firstLine("头\n尾", 100); got != "头" {
 		t.Fatalf("firstLine did not stop at newline: %q", got)
+	}
+}
+
+func TestTerminalTextRoleAndOverflowModelError(t *testing.T) {
+	trace := &runTrace{startedAt: time.Now()}
+
+	// Non-worker (Planner, IntentID=0) real transport error must not talk about worker intents.
+	plannerCtx := WithRunInfo(context.Background(), RunInfo{TaskID: 1, ExplorationID: 2})
+	_, plannerDetail := terminalText(plannerCtx, &harness.Terminal{
+		Reason: harness.ReasonModelError, Err: errors.New("429 rate limit"),
+	}, trace)
+	if strings.Contains(plannerDetail, "意图标记为 blocked") || strings.Contains(plannerDetail, "get_worker_trace") {
+		t.Fatalf("non-worker model_error must not show worker intent hint:\n%s", plannerDetail)
+	}
+
+	// Worker (IntentID>0) real transport error retains intent blocked + trace guidance.
+	workerCtx := WithRunInfo(context.Background(), RunInfo{TaskID: 1, ExplorationID: 2, IntentID: 99})
+	_, workerDetail := terminalText(workerCtx, &harness.Terminal{
+		Reason: harness.ReasonModelError, Err: errors.New("502 bad gateway"),
+	}, trace)
+	if !strings.Contains(workerDetail, "意图标记为 blocked") || !strings.Contains(workerDetail, "get_worker_trace") {
+		t.Fatalf("worker model_error lost worker intent hint:\n%s", workerDetail)
+	}
+
+	// Context overflow error must never blame transport failures.
+	ovSum, ovDetail := terminalText(plannerCtx, &harness.Terminal{
+		Reason: harness.ReasonModelError,
+		Err:    &llmpool.ContextOverflowError{Estimated: 902_195, MaxWindow: 900_000},
+	}, trace)
+	if strings.Contains(ovSum, "传输层故障") || strings.Contains(ovDetail, "传输层故障") || !strings.Contains(ovDetail, "上下文窗口上限") {
+		t.Fatalf("overflow model_error mislabeled as transport failure:\n%s\n%s", ovSum, ovDetail)
 	}
 }

@@ -540,3 +540,65 @@ func (s backupProviderSpy) Complete(ctx context.Context, req llm.CompletionReque
 	}
 	return s.inner.Complete(ctx, req)
 }
+
+func TestProviderUsageCalibratesOverestimatedCJKWindow(t *testing.T) {
+	cjkBase := strings.Repeat("中文渗透分析报告上下文", 55_000) // 550,000 CJK runes -> rawEst ~715,000
+	cjkBig := strings.Repeat("中文渗透分析报告上下文", 72_000)  // 720,000 CJK runes -> rawEst ~936,000 (> 900K without calibration)
+
+	turn1Prov := &fakeProv{
+		name: "calibrated",
+		events: [][]llm.StreamEvent{
+			{
+				{Type: llm.SETextDelta, Text: "turn1"},
+				{Type: llm.SEMessageDelta, StopReason: "end_turn", Usage: llm.Usage{InputTokens: 285_000, OutputTokens: 500}},
+			},
+			{
+				{Type: llm.SETextDelta, Text: "turn2"},
+				{Type: llm.SEMessageDelta, StopReason: "end_turn", Usage: llm.Usage{InputTokens: 885_000, OutputTokens: 500}},
+			},
+		},
+	}
+	m := member(1, "p900", RankActive, turn1Prov)
+	m.WindowTokens = 900_000
+	pool := New([]*Member{m}, NewRegistry(nil, nil))
+	ctx := transcript.WithSessionID(context.Background(), "exp1-planner")
+
+	// Turn 1 fits cold threshold (raw ~715K <= 900K) and calibrates real=285K.
+	got, err := drain(pool.Stream(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText(cjkBase)}}))
+	if err != nil || got != "turn1" {
+		t.Fatalf("turn1 got=%q err=%v, want turn1", got, err)
+	}
+
+	// Turn 2 grows rawEst to ~936K (> 900K), yet calibrated est (285K + ~221K = ~506K) stays well inside 900K.
+	got, err = drain(pool.Stream(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText(cjkBig)}}))
+	if err != nil || got != "turn2" {
+		t.Fatalf("turn2 got=%q err=%v, want turn2 with provider calibration", got, err)
+	}
+
+	// Turn 2 reported real=885K near 900K; a further +25K growth must still be caught pre-flight!
+	cjkOver := cjkBig + strings.Repeat("增量", 12_000)
+	_, err = drain(pool.Stream(ctx, llm.CompletionRequest{Messages: []llm.Message{llm.UserText(cjkOver)}}))
+	if !errors.Is(err, ErrContextWindowExceeded) {
+		t.Fatalf("real near-window + delta should reject cleanly, got err=%v", err)
+	}
+}
+
+func TestContextOverflowErrorMatchesSentinelsAndMaxWindow(t *testing.T) {
+	p := member(1, "small", RankActive, okProv("small", "unused"))
+	p.WindowTokens = 100
+	pool := New([]*Member{p}, NewRegistry(nil, nil))
+
+	_, err := drain(pool.Stream(context.Background(), llm.CompletionRequest{
+		Messages: []llm.Message{llm.UserText(strings.Repeat("x", 5000))},
+	}))
+	if !errors.Is(err, ErrExhausted) || !errors.Is(err, ErrContextWindowExceeded) {
+		t.Fatalf("err=%v must wrap both ErrExhausted and ErrContextWindowExceeded", err)
+	}
+	if !strings.Contains(err.Error(), "超过所有配置的上下文窗口上限") {
+		t.Fatalf("unexpected error text: %v", err)
+	}
+	var ov *ContextOverflowError
+	if !errors.As(err, &ov) || ov.MaxWindow != 100 || ov.Estimated <= 100 {
+		t.Fatalf("ContextOverflowError fields mismatch: %+v", ov)
+	}
+}

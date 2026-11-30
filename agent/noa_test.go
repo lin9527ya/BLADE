@@ -14,6 +14,7 @@ import (
 	"github.com/lin9527ya/Norma/llm"
 	"github.com/lin9527ya/Norma/noa"
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/llmpool"
 )
 
 func noaPressureFixture() []llm.Message {
@@ -250,5 +251,36 @@ func TestScaledNoaConfigLargeWindow(t *testing.T) {
 	})
 	if d.ShouldInject {
 		t.Fatalf("800K window at 50%% usage must not trigger early nudge: %s", d.Reason)
+	}
+}
+
+type capturingCompactor struct {
+	seen []error
+}
+
+func (c *capturingCompactor) Pre(_ context.Context, msgs []llm.Message, _ int) []llm.Message {
+	return msgs
+}
+
+func (c *capturingCompactor) Reactive(_ context.Context, msgs []llm.Message) ([]llm.Message, bool) {
+	return msgs, false
+}
+
+func (c *capturingCompactor) IsOverflow(err error) bool {
+	c.seen = append(c.seen, err)
+	return compaction.IsOverflow(err)
+}
+
+func TestIndexViewTranslatesPoolOverflowForNoa(t *testing.T) {
+	inner := &capturingCompactor{}
+	opts := &agentcore.Options{Compactor: inner}
+	InstallContextManager(opts, 900_000, 0, t.TempDir(), nil)
+
+	iv := opts.Compactor.(*indexView)
+	if !iv.IsOverflow(&llmpool.ContextOverflowError{Estimated: 902_195, MaxWindow: 900_000}) {
+		t.Fatal("indexView must recognize llmpool.ContextOverflowError")
+	}
+	if len(inner.seen) < 2 || !strings.Contains(inner.seen[len(inner.seen)-1].Error(), "maximum context length is 900000") {
+		t.Fatalf("expected indexView to translate overflow with MaxWindow for noa learning, saw=%+v", inner.seen)
 	}
 }

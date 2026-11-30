@@ -1377,7 +1377,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		if !keepSession {
 			adoptedCleanup = cleanup
 		}
-		p.parkHotSession(s, tsx, input, runText, ts.ID(), contextSeg, nextNodeCursor, nextChangeCursor, adoptedCleanup)
+		staticOverhead := StaticOverheadTokens(opts.SystemPrompt, visibleToolSchemas(opts.Tools, opts.DeferredTools))
+		p.parkHotSessionWithOverhead(s, tsx, input, runText, ts.ID(), contextSeg, nextNodeCursor, nextChangeCursor, staticOverhead, adoptedCleanup)
 		if adoptedCleanup != nil {
 			releaseRoundResources = false
 		}
@@ -1503,6 +1504,10 @@ func (p *Planner) takeHotSession() (*agentcore.Session, *ToolSet, int64, int64, 
 // 保留 Turn 1 完整黑板前缀及后续增量对话吃满 KV 缓存；超出消息/token 阈值时折叠并重置游标，
 // 让下轮重建干净基准快照，确保上下文体积始终有界。
 func (p *Planner) parkHotSession(s *agentcore.Session, tools *ToolSet, roundInput, lastText string, expID int64, contextSeg int, nextNodeCursor int64, nextChangeCursor string, cleanups ...func()) {
+	p.parkHotSessionWithOverhead(s, tools, roundInput, lastText, expID, contextSeg, nextNodeCursor, nextChangeCursor, 0, cleanups...)
+}
+
+func (p *Planner) parkHotSessionWithOverhead(s *agentcore.Session, tools *ToolSet, roundInput, lastText string, expID int64, contextSeg int, nextNodeCursor int64, nextChangeCursor string, staticOverhead int, cleanups ...func()) {
 	if s == nil || tools == nil {
 		return
 	}
@@ -1512,7 +1517,7 @@ func (p *Planner) parkHotSession(s *agentcore.Session, tools *ToolSet, roundInpu
 	if maxTok <= 0 {
 		maxTok = defaultWindowK * 1000 * 3 / 4
 	}
-	withinWindow := !compacted && len(msgs) <= plannerHotMaxMessages && estimateTokensCalibrated(msgs) <= maxTok
+	withinWindow := !compacted && len(msgs) <= plannerHotMaxMessages && estimateTokensCalibrated(msgs)+staticOverhead <= maxTok
 	if !withinWindow {
 		s.Reset()
 		s.AppendMessages(hotPrefixMessages(roundInput, lastText)...)

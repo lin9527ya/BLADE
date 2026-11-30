@@ -72,7 +72,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 	} else if reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout {
 		sum = "（达到运行预算上限(" + string(reason) + ")，已收尾写回事实" + progressSuffix(term, tr) + "；本次无文字总结）"
 	} else {
-		hint := terminalReasonHint(reason)
+		hint := terminalHintFor(ctx, reason, term.Err)
 		sum = "（无文字总结，终态 " + terminalReasonLabel(reason) + "：" + firstLine(hint, 80) + "）"
 	}
 
@@ -80,7 +80,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 	b.WriteString(sum)
 	b.WriteString("\n\n")
 	displayReason := terminalReasonLabel(reason)
-	fmt.Fprintf(&b, "- **终态**: `%s` - %s\n", displayReason, terminalReasonHint(reason))
+	fmt.Fprintf(&b, "- **终态**: `%s` - %s\n", displayReason, terminalHintFor(ctx, reason, term.Err))
 	if aborted {
 		code, _, why, ok := AbortReason(ctx)
 		if ok {
@@ -133,6 +133,18 @@ func terminalReasonHint(reason harness.TerminalReason) string {
 		return "运行的 context 已取消，但底层没有产生 Terminal 事件"
 	}
 	return "未知终态；harness 可能新增了 TerminalReason，请补充 reasonHint"
+}
+
+func terminalHintFor(ctx context.Context, reason harness.TerminalReason, err error) string {
+	if reason == harness.ReasonModelError {
+		if IsContextOverflowError(err) {
+			return "请求上下文超出模型窗口上限（未能在发送前完成压缩或压缩后仍超限）；请减少单轮上下文体积或检查上下文压缩配置"
+		}
+		if RunInfoFrom(ctx).IntentID <= 0 {
+			return "模型或 API 调用失败（网络、鉴权、限流、供应商 5xx 等），重试用尽后本轮未完成"
+		}
+	}
+	return terminalReasonHint(reason)
 }
 
 func progressSuffix(term *harness.Terminal, tr *runTrace) string {
