@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.9.38] - 2026-11-30
+
+### Planner 探索目标对齐与调度信号校准
+
+- **意图目标关联与候选/确认分离**：`add_intent` 新增 `goal_id`，校验目标仍 open 并写入 `goal --spawns--> intent`；概览 `goals` 展示每个目标的 linked/open/running/done 意图数与证据数，前端调度解释新增「目标关联」分项；调度器增加目标关联软信号。新增 `findings_confirmed_total`，RouteScorecard、yield momentum 与突破父节点只认确认漏洞，`prove_goal` 拒绝用候选或已关闭证据证明未达成目标。
+- **focus 生命周期与 delta 召回**：deepen 焦点增加 20 分钟 TTL 与 8 分钟空转宽限，由 dispatcher 周期检查，到期自动切回 explore 并恢复 `deferred_for_focus` 暂缓支线（即使 worker 全忙也立即放回队列）；delta 轮补齐 `recent_done_intents`、`attention_oldest_leads`、`attention_oldest_unresolved` 与最老事实召回，避免旧方向在两次全量对账之间掉出视野。
+- **父节点校验与漂移诊断**：拒绝已排除/撤回/重复/忽略的 finding 以及 negative/dismissed 事实作为新意图父节点（复核实验可设 `verification=true` 并写入载荷）；概览 full/delta 新增 `drift` 诊断，暴露未关联目标的活意图数、无 live 意图的 open 目标数、焦点年龄与候选/确认产出比。
+
 ## [0.9.37] - 2026-11-30
 
 ### Planner 并发算力利用率与有界待领缓冲
