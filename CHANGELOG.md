@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.9.36] - 2026-11-30
+
+### 主 Agent 实时引导与额外会话管理
+
+- **主 Agent 运行中实时对话引导**：支持主 Agent 回合运行期间在当前分段持续输入指令，通过 `PreToolUse` 与 `Stop` 钩子实时注入操作者提示词并保持跨分段互斥校验；手动停止或取消回合时自动清理未消费引导队列并广播收敛状态。
+- **额外主 Agent 会话分段删除**：新增 `DELETE /api/exploration/main-sessions/{seq}` 与前端会话列表删除操作及确认弹窗，支持删除 `seq >= 1` 的额外主 Agent 分段及其对应 `activity`、transcript 与 `noa` 归档（运行中分段会先中止并等待收尾再删除，默认主会话 `seq = 0` 受保护不可删除）；删除前自动将分段消耗按 UTC 自然日归档至 `token-ledger`，确保任务图谱、资产、目标、其余会话及累计用量统计完整不受影响，并拦截向已删分段的并发发送。
+
+### 黑板架构与事件驱动探索优化
+
+- **纯事件驱动唤醒 Planner 与流式收敛**：将 Planner 唤醒链路切换为纯事件驱动并加速前端会话流式渲染与状态收敛。
+- **黑板投影与意图依赖清理修复**：修复黑板投影增量推进、并发任务事件唤醒及意图取消/依赖移除时的状态与载荷一致性缺陷。
+
+### 工程规范与工作流修复
+
+- 修复 `agent/blackboard_exploration_fixes_test.go`、`agent/mainagent.go` 与 `server/orchestration.go` 的 `gofmt` 对齐问题，并移除 `db/exploration.go` 中未使用的 `dependencyIDMatches` 函数，消除 CI `gofmt` 与 `staticcheck (U1000)` 告警。
+
 ## [0.9.35] - 2026-11-29
 
 ### LLM 峰谷计费、节假日日历与会话成本可视化
