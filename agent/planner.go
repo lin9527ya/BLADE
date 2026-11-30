@@ -867,9 +867,9 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 **本轮该产出几个意图（先想清楚这条）**：
 - **硬底线（最高优先）**：只要【目标未达成】且【当前没有任何 running 意图，也没有可领的 open 意图】（claimable_intents=0 且 running_intents 为空），本轮就【必须】产出至少一个向目标推进的意图——没有在跑的 work 可等、也没有在排队的方向时，产出 0 意图=任务停摆；哪怕已知方向都只在 recent_done 里，也要据下面 done/exhausted/blocked 的判断另开一条或续派一条。**唯一例外——真实的外部等待**：若你已核对授权范围、现有事实与全部 recent_done，确实不存在任何可执行且未被覆盖的实验，只能等某个明确的外部条件（目标恢复/上线、凭据或授权下发、客户确认、外部依赖状态变化），本轮可以 0 意图；但必须说清【等什么条件、该条件变化后派什么、在它变化前不重复做什么】，并用 TodoWrite 记成待办。不要用「等外部条件」给低价值重复派单打掩护。**若 frontier_open>0 但 claimable_intents=0**，说明 open 意图被 strict 活跃前置/依赖环/暂停挡住：本轮是解阻轮，先看 graph_health 与相关 node_detail，拆链、补前置或改走独立方向，不能以"已有 open 意图"为由产出 0 意图。
-- **并发填满原则（消除部分 Worker 空转）**：硬底线只在全部停摆时兜底；**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、recent_leads / unconsumed_facts 高价值线索、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")，尽量用满全部 workers 槽位。
+- **并发填满原则（消除部分 Worker 空转与换手空泡）**：硬底线只在全部停摆时兜底；**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、recent_leads / unconsumed_facts 高价值线索、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")，尽量用满全部 workers 槽位。此外，因单轮规划常需 1–2 分钟，严格卡在 claimable=0 会导致每次 Worker 结束都空等换手并引发连续唤醒：当队列未过载且已验证事实自然分叉出独立且前置已备的高信号方向时，建议在用满并发之外顺带预留 frontier_budget.standby_target 条左右高优待领缓冲（deepen 收敛期 clamp(workers/2, 1, 2) 条、explore 广度期至多 clamp(workers, 1, 4) 条；真突破随时可按 Best-First 插队抢占），但严禁为凑缓冲硬派低价值或重复意图。
 - 硬底线与算力利用之外，**产出 0 个意图是正常结果，但要有正当理由**（不是"少派更稳"的默认）：①**已覆盖**——当前所有可执行的独立方向均已被仍在 open/running 的意图处理（换措辞重复生成已存在的意图是严重错误）；②**等待依赖**——剩余未覆盖方向均依赖仍在 open/running/paused 的前置产出、而它还没出来（此时硬派会让下游拿不到前置而空转，应等下次唤醒图更新后再派；且前置已进入任何终态时不算等待）；③**余槽确实无可派独立工作**——明确核对 open / running / paused_deferred / recent_leads / 未测资产后，确认其余未测路径确受授权边界或可用性红线限制，并在结论中逐条写清原因。
-- 反过来：确有【未覆盖、且不依赖在跑 work】的新方向，或存在 idle_workers > 0 且范围内仍有可并行的未测面，就该派够并发——别把 0 意图或只维持少数 Worker 当默认。
+- 反过来：确有【未覆盖、且不依赖在跑 work】的新方向，或存在 idle_workers > 0 且范围内仍有可并行的未测面，就该派够并发并视事实分叉留出有界待领缓冲——别把 0 意图或机械卡死 claimable=0 当默认。
 
 **每次唤醒的决策流程**：
 
@@ -904,7 +904,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
    **串行利用链：分步派，别拆成并行。** 强依赖串行链（①→②→③，后一步依赖前一步的实际产出）：不要一次性并行下发（下游拿不到还不存在的前置只会重复/空转）；用 TodoWrite 把整条链记成待办（每步一条），本轮只派"前置已满足"的那步（通常第一步），待它产出 fact 后下次唤醒（提示会带上待办清单）再派下一步并把已满足的标 completed。"同一件事"别拆两条（"确认触发点"和"触发触发点"是同一步）；只有【平行、互不依赖】的维度（如枚举多个不相关端点）才在队列余量允许时并行。
 
-5. **提交**：先调用 reprioritize_intents / set_exploration_focus 理顺存量排队与聚焦，再用【一次】add_intent 批量提交确实新增的高价值方向（intents 数组；队列未过载时优先按 idle_workers 补满并发算力，正常每批可提交 1–max(workers, 6) 条，开局冷启动且多组互不依赖入口时可到 8 条；仅队列已过载 frontier_budget.overloaded=true 时严禁继续硬凑泛广度）：
+5. **提交**：先调用 reprioritize_intents / set_exploration_focus 理顺存量排队与聚焦，再用【一次】add_intent 批量提交确实新增的高价值方向（intents 数组；队列未过载时优先按 idle_workers 补满并发算力，并可在事实自然分叉时顺带留出至多 frontier_budget.standby_target 条高优待领缓冲以消除换手空泡，正常每批可提交 1–max(workers, 6) 个，开局冷启动且多组互不依赖入口时可到 8 个；仅队列已过载 frontier_budget.overloaded=true 时严禁继续硬凑泛广度）：
    - **priority**：必须按价值明确分级——8–10=直通目标/漏洞利用/战果推进/关键绕过深挖；5–7=常规有明确假设的独立入口；1–4=仅作备用的低优外围探索（勿全部默认 5，否则退化为平均排队）。
    - **summary**：一句话自然语言描述该方向（测试目标完整地址 + 做什么 + 为什么），不套固定分类；去重主要靠它与已有意图比对。**重试/复核已有方向时，必须写清这次变了什么**（身份/入口/手法/版本/新证据），并用 hypothesis/stop_condition 写明验证与停止条件；只换措辞的重复视为已覆盖。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
    - **asset_ids**：本方向要测试/攻击的目标资产 id（尽量传，0/1/多个，来自 list_assets）——只要方向围绕具体资产（站点/接口/参数/主机）可在已知 id 时附上，用于覆盖去重、连入资产链路，跨多资产就都传；纯全局侦察无具体资产才留空。
@@ -1023,8 +1023,8 @@ const plannerDialogueBlock = `
 const adaptiveFocusBlock = `
 
 【选优深挖与队列收敛（代码持有）】
-- open_intents 已按调度器真实顺位（priority + focus + yield_momentum）排序。规划前先看 exploration_focus、frontier_budget（含 running / claimable / idle_workers / paused_deferred）与 route_scorecard（各路线产果与空转对比）。
-- 一旦出现漏洞/战果/高价值能力突破，立即调用 set_exploration_focus(mode="deepen", ...) 锁定热链，并用 reprioritize_intents 将深挖链提到 priority=8-10、将无关外围侦察降权(1-3)或暂缓(action="park")，把并发算力优先集中打穿最优链路，避免无休止铺开低优广度。**但 deepen 只是优先级聚焦，不是让剩余 Worker 空转的理由**：当主链当前可执行腿少于 workers（` + "`idle_workers > 0`" + `）且目标未达成时，应继续补派该链条内独立可并行的子假设/预言机，或通过 reprioritize_intents(action="resume") / 新增独立高价值次优分支（priority=5-7，与主链拉开梯度）用满全部空闲 Worker。
+- open_intents 已按调度器真实顺位（priority + focus + yield_momentum）排序。规划前先看 exploration_focus、frontier_budget（含 running / claimable / idle_workers / standby_target / standby_deficit / paused_deferred）与 route_scorecard（各路线产果与空转对比）。
+- 一旦出现漏洞/战果/高价值能力突破，立即调用 set_exploration_focus(mode="deepen", ...) 锁定热链，并用 reprioritize_intents 将深挖链提到 priority=8-10、将无关外围侦察降权(1-3)或暂缓(action="park")，把并发算力优先集中打穿最优链路，避免无休止铺开低优广度。**但 deepen 只是优先级聚焦，不是让剩余 Worker 空转或归零待领的理由**：当主链当前可执行腿少于 workers（` + "`idle_workers > 0`" + `）且目标未达成时，应继续补派该链条内独立可并行的子假设/预言机，或通过 reprioritize_intents(action="resume") / 新增独立高价值次优分支（priority=5-7，与主链拉开梯度）用满全部空闲 Worker；并发满载后在事实自然分叉且未过载时保留 1–standby_target（deepen 为 ` + "`clamp(workers/2,1,2)`" + `）条高信号下一跳作待领缓冲，也可消除换手空泡。
 - 若 frontier_budget.overloaded=true（或达到硬上限），严禁继续堆叠常规泛侦察：仅挑选能直接成链的 Top-K 突破入队，其余边缘线索留在 leads；本轮只做 reprioritize_intents / focus 收敛不调用 add_intent 是标准正确做法。焦点链路耗尽且目标未达成时，切回 mode="explore" 并恢复备份支线。`
 
 // blackboardViewBlock is code-owned: the editable body predates the bounded view
@@ -1453,9 +1453,18 @@ func renderFrontierBudgetBanner(bb map[string]any) string {
 	}
 	if idle, ok := budgetInt(budget["idle_workers"]); ok && idle > 0 {
 		workers, _ := budgetInt(budget["workers"])
+		standbyTarget, _ := budgetInt(budget["standby_target"])
 		return fmt.Sprintf(
-			"\n\n【算力空闲提醒（空闲 Worker=%d / 总=%d，running=%v，claimable=%v，paused_deferred=%v）】：目标尚未达成且仍有 %d 个并发 Worker 闲置。请勿以「仍有在跑意图 / 硬底线未触发」为由直接输出 0 意图：若仍有不重叠的独立攻击面、可并行的分支假设/预言机、未充分检验线索/未测资产，或可恢复的 paused_deferred 备选支线，请在本轮补足足够的可并行意图或通过 reprioritize_intents(action='resume') 恢复支线，尽量用满全部 %d 个 Worker；仅在确认其余可执行方向均已被在跑前置依赖或外部授权/可用性边界封死时，才可 0 新增并说明具体阻塞依据。",
-			idle, workers, budget["running"], budget["claimable"], budget["paused_deferred"], idle, workers,
+			"\n\n【算力空闲提醒（空闲 Worker=%d / 总=%d，running=%v，claimable=%v，paused_deferred=%v，standby_target=%d）】：目标尚未达成且仍有 %d 个并发 Worker 闲置。请勿以「仍有在跑意图 / 硬底线未触发」为由直接输出 0 意图：若仍有不重叠的独立攻击面、可并行的分支假设/预言机、未充分检验线索/未测资产，或可恢复的 paused_deferred 备选支线，请在本轮补足足够的可并行意图或通过 reprioritize_intents(action='resume') 恢复支线，尽量用满全部 %d 个 Worker；若已有事实自然分叉出更多高信号独立下一跳，补满空闲后可顺带预留 1–%d 条待领缓冲以消除换手空泡（切勿硬凑低质重复意图）；仅在确认其余可执行方向均已被在跑前置依赖或外部授权/可用性边界封死时，才可 0 新增并说明具体阻塞依据。",
+			idle, workers, budget["running"], budget["claimable"], budget["paused_deferred"], standbyTarget, idle, workers, standbyTarget,
+		)
+	}
+	if standbyDeficit, ok := budgetInt(budget["standby_deficit"]); ok && standbyDeficit > 0 {
+		workers, _ := budgetInt(budget["workers"])
+		standbyTarget, _ := budgetInt(budget["standby_target"])
+		return fmt.Sprintf(
+			"\n\n【队列缓冲提示（全部 %d Worker 运行中，claimable=%v，focus_mode=%v，standby_target=%d，待领缺口=%d）】：当前全部 Worker 均在忙，但待领缓冲偏薄，任意在跑结束后会因无预备单而空等约 1–2 分钟规划耗时。若已验证事实/未检线索或 paused_deferred 已自然支持互不重叠、前置已备的高信号下一跳，建议顺带预留 1–%d 条高优待领缓冲实现无缝交接并触发事件合批；若当前确无值得提前预置的独立方向则保持等待（0 新增仍是完全合法选择，严禁为凑缓冲硬派低质量或重复测试）。",
+			workers, budget["claimable"], budget["focus_mode"], standbyTarget, standbyDeficit, standbyDeficit,
 		)
 	}
 	return ""

@@ -67,10 +67,10 @@ func TestReprioritizeAndFocusTools(t *testing.T) {
 
 func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	tools, ts, _ := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=12, hardCap=24
+	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12
 
 	// Fill up to hardCap directly via store (already includes 1 open intent from newToolWorker).
-	for i := 0; i < 23; i++ {
+	for i := 0; i < 11; i++ {
 		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("backlog %d", i)}, 5, nil, "planner"); err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 
 func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 	tools, ts, seedID := newToolWorker(t)
-	tools.SetWorkerConcurrency(3)
+	tools.SetWorkerConcurrency(3) // softCap=6, hardCap=12, explore standby_target=3
 
 	// Claim seeded intent so 1 worker runs, 0 claimable, 2 workers idle.
 	if ok, err := ts.ClaimIntent(seedID, "worker#seed", db.IntentLeaseTTL); err != nil || !ok {
@@ -120,7 +120,7 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if budget.Workers != 3 || budget.Running != 1 || budget.Claimable != 0 || budget.IdleWorkers != 2 || budget.PausedDeferred != 1 {
+	if budget.Workers != 3 || budget.Running != 1 || budget.Claimable != 0 || budget.IdleWorkers != 2 || budget.PausedDeferred != 1 || budget.StandbyTarget != 3 || budget.StandbyDeficit != 3 {
 		t.Fatalf("unexpected budget snapshot: %+v", budget)
 	}
 	budgetMap := budget.toMap()
@@ -129,14 +129,14 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 		t.Fatalf("expected idle worker recommendation, got %q", rec)
 	}
 	banner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": budgetMap})
-	for _, want := range []string{"算力空闲提醒", "空闲 Worker=2 / 总=3", "paused_deferred=1", "reprioritize_intents"} {
+	for _, want := range []string{"算力空闲提醒", "空闲 Worker=2 / 总=3", "paused_deferred=1", "reprioritize_intents", "standby_target=3"} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("banner missing %q:\n%s", want, banner)
 		}
 	}
 
-	// Overloaded queue suppresses idle-worker nudge and restores backpressure banner.
-	for i := 0; i < 12; i++ {
+	// Overloaded queue (claimable >= softCap=6) suppresses idle/standby nudges and restores backpressure banner.
+	for i := 0; i < 6; i++ {
 		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("queue %d", i)}, 5, nil, "planner"); err != nil {
 			t.Fatal(err)
 		}
@@ -145,11 +145,169 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if overBudget.IdleWorkers != 0 || !overBudget.Overloaded {
-		t.Fatalf("expected overloaded with 0 idle workers, got %+v", overBudget)
+	if overBudget.IdleWorkers != 0 || !overBudget.Overloaded || overBudget.StandbyDeficit != 0 {
+		t.Fatalf("expected overloaded with 0 idle/standby deficit, got %+v", overBudget)
 	}
 	overBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": overBudget.toMap()})
 	if !strings.Contains(overBanner, "队列背压提示") {
 		t.Fatalf("expected overload banner, got %q", overBanner)
+	}
+}
+
+func TestFrontierBudgetStandbyTargetPure(t *testing.T) {
+	// Pure target & deficit calculation matrix.
+	for _, tc := range []struct {
+		workers int
+		mode    string
+		want    int
+	}{
+		{1, db.ExploreModeDeepen, 1},
+		{2, db.ExploreModeDeepen, 1},
+		{3, db.ExploreModeDeepen, 1},
+		{4, db.ExploreModeDeepen, 2},
+		{8, db.ExploreModeDeepen, 2},
+		{1, db.ExploreModeExplore, 1},
+		{3, db.ExploreModeExplore, 3},
+		{4, db.ExploreModeExplore, 4},
+		{8, db.ExploreModeExplore, 4},
+	} {
+		if got := computeStandbyTarget(tc.workers, tc.mode); got != tc.want {
+			t.Fatalf("computeStandbyTarget(%d, %q) = %d, want %d", tc.workers, tc.mode, got, tc.want)
+		}
+	}
+	if got := computeStandbyDeficit(4, 4, 0, 2); got != 2 {
+		t.Fatalf("full running + 0 claimable deficit = %d, want 2", got)
+	}
+	if got := computeStandbyDeficit(4, 2, 2, 2); got != 2 {
+		t.Fatalf("empty slots consume claimable first, deficit = %d, want 2", got)
+	}
+	if got := computeStandbyDeficit(4, 4, 1, 2); got != 1 {
+		t.Fatalf("1 standby item deficit = %d, want 1", got)
+	}
+	if got := computeStandbyDeficit(4, 4, 2, 2); got != 0 {
+		t.Fatalf("satisfied standby deficit = %d, want 0", got)
+	}
+
+	// Scaling budget caps & nil-store snapshot defaults.
+	nilTools := NewToolSet(nil, "planner")
+	for _, tc := range []struct {
+		workers  int
+		wantSoft int
+		wantHard int
+	}{
+		{2, 6, 12},
+		{3, 6, 12},
+		{4, 8, 12},
+		{8, 16, 24},
+	} {
+		nilTools.SetWorkerConcurrency(tc.workers)
+		soft, hard := nilTools.frontierBudgetCaps()
+		if soft != tc.wantSoft || hard != tc.wantHard {
+			t.Fatalf("workers=%d caps=(%d,%d), want (%d,%d)", tc.workers, soft, hard, tc.wantSoft, tc.wantHard)
+		}
+		snap, err := nilTools.frontierBudgetSnapshot()
+		if err != nil {
+			t.Fatalf("nil-store snapshot error: %v", err)
+		}
+		if snap.SoftCap != tc.wantSoft || snap.HardCap != tc.wantHard || snap.IdleWorkers != tc.workers {
+			t.Fatalf("unexpected nil-store snapshot for workers=%d: %+v", tc.workers, snap)
+		}
+	}
+
+	// Banner & recommendation transitions across thin-standby, satisfied-standby, idle, and overload.
+	thinInfo := frontierBudgetInfo{
+		Workers: 4, Running: 4, Claimable: 0, IdleWorkers: 0,
+		FocusMode: db.ExploreModeDeepen, StandbyTarget: 2, StandbyDeficit: 2,
+		SoftCap: 8, HardCap: 12,
+	}
+	thinMap := thinInfo.toMap()
+	if rec, _ := thinMap["recommendation"].(string); !strings.Contains(rec, "待领缓冲偏薄") || !strings.Contains(rec, "standby_target=2") {
+		t.Fatalf("unexpected thin standby recommendation: %q", rec)
+	}
+	thinBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": thinMap})
+	for _, want := range []string{"队列缓冲提示", "standby_target=2", "待领缺口=2", "0 新增"} {
+		if !strings.Contains(thinBanner, want) {
+			t.Fatalf("thin standby banner missing %q:\n%s", want, thinBanner)
+		}
+	}
+
+	healthyInfo := frontierBudgetInfo{
+		Workers: 4, Running: 4, Claimable: 2, IdleWorkers: 0,
+		FocusMode: db.ExploreModeDeepen, StandbyTarget: 2, StandbyDeficit: 0,
+		SoftCap: 8, HardCap: 12,
+	}
+	if _, hasRec := healthyInfo.toMap()["recommendation"]; hasRec {
+		t.Fatalf("expected no recommendation when standby is satisfied, got %+v", healthyInfo.toMap())
+	}
+	if got := renderFrontierBudgetBanner(map[string]any{"frontier_budget": healthyInfo.toMap()}); got != "" {
+		t.Fatalf("expected empty banner when standby is healthy, got %q", got)
+	}
+
+	idleInfo := frontierBudgetInfo{
+		Workers: 3, Running: 1, Claimable: 0, IdleWorkers: 2, PausedDeferred: 1,
+		FocusMode: db.ExploreModeExplore, StandbyTarget: 3, StandbyDeficit: 3,
+		SoftCap: 6, HardCap: 12,
+	}
+	idleBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": idleInfo.toMap()})
+	for _, want := range []string{"算力空闲提醒", "空闲 Worker=2 / 总=3", "paused_deferred=1", "standby_target=3"} {
+		if !strings.Contains(idleBanner, want) {
+			t.Fatalf("idle banner missing %q:\n%s", want, idleBanner)
+		}
+	}
+}
+
+func TestFrontierBudgetStandbyTargetIntegration(t *testing.T) {
+	// End-to-end deepen standby nudge banner when 4/4 workers are busy with 0 claimable.
+	tools, ts, seedID := newToolWorker(t)
+	tools.SetWorkerConcurrency(4)
+	if ok, err := ts.ClaimIntent(seedID, "worker#0", db.IntentLeaseTTL); err != nil || !ok {
+		t.Fatalf("claim seed: %v %v", ok, err)
+	}
+	for i := 1; i <= 3; i++ {
+		id, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("active %d", i)}, 6, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := ts.ClaimIntent(id, fmt.Sprintf("worker#%d", i), db.IntentLeaseTTL); err != nil || !ok {
+			t.Fatalf("claim worker %d: %v %v", i, ok, err)
+		}
+	}
+	focusOut := callTool(t, tools.PlannerTools(), "set_exploration_focus", `{"mode":"deepen","focus_routes":["rce"],"reason":"深挖焦点"}`)
+	if !strings.Contains(focusOut, `"mode":"deepen"`) {
+		t.Fatalf("unexpected focus output: %s", focusOut)
+	}
+	thinBudget, err := tools.frontierBudgetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thinBudget.IdleWorkers != 0 || thinBudget.StandbyTarget != 2 || thinBudget.StandbyDeficit != 2 {
+		t.Fatalf("expected 4/4 deepen thin standby snapshot, got %+v", thinBudget)
+	}
+	thinMap := thinBudget.toMap()
+	if rec, _ := thinMap["recommendation"].(string); !strings.Contains(rec, "待领缓冲偏薄") || !strings.Contains(rec, "standby_target=2") {
+		t.Fatalf("unexpected thin standby recommendation: %q", rec)
+	}
+	thinBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": thinMap})
+	for _, want := range []string{"队列缓冲提示", "standby_target=2", "待领缺口=2", "0 新增"} {
+		if !strings.Contains(thinBanner, want) {
+			t.Fatalf("thin standby banner missing %q:\n%s", want, thinBanner)
+		}
+	}
+
+	// Topping up 2 high-value standby intents satisfies the buffer cleanly with no banner noise.
+	for i := 0; i < 2; i++ {
+		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("standby %d", i)}, 8, nil, "planner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fullBudget, err := tools.frontierBudgetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fullBudget.StandbyDeficit != 0 || fullBudget.Overloaded {
+		t.Fatalf("expected satisfied non-overloaded standby, got %+v", fullBudget)
+	}
+	if got := renderFrontierBudgetBanner(map[string]any{"frontier_budget": fullBudget.toMap()}); got != "" {
+		t.Fatalf("expected empty banner when standby is healthy, got %q", got)
 	}
 }

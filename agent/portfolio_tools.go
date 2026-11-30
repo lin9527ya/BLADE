@@ -25,30 +25,37 @@ func (t *ToolSet) effectiveWorkerConcurrency() int {
 	return 4
 }
 
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 func (t *ToolSet) frontierBudgetCaps() (softCap, hardCap int) {
 	workers := t.effectiveWorkerConcurrency()
-	softCap = workers * 3
-	if softCap < 12 {
-		softCap = 12
-	}
-	hardCap = workers * 5
-	if hardCap < 24 {
-		hardCap = 24
-	}
+	softCap = max(6, workers*2)
+	hardCap = max(12, workers*3)
 	return softCap, hardCap
 }
 
 type frontierBudgetInfo struct {
-	Claimable      int  `json:"claimable"`
-	OpenTotal      int  `json:"open_total"`
-	Running        int  `json:"running"`
-	IdleWorkers    int  `json:"idle_workers"`
-	PausedDeferred int  `json:"paused_deferred"`
-	Workers        int  `json:"workers"`
-	SoftCap        int  `json:"soft_cap"`
-	HardCap        int  `json:"hard_cap"`
-	Overloaded     bool `json:"overloaded"`
-	AtHardCap      bool `json:"at_hard_cap"`
+	Claimable      int    `json:"claimable"`
+	OpenTotal      int    `json:"open_total"`
+	Running        int    `json:"running"`
+	IdleWorkers    int    `json:"idle_workers"`
+	PausedDeferred int    `json:"paused_deferred"`
+	Workers        int    `json:"workers"`
+	FocusMode      string `json:"focus_mode"`
+	StandbyTarget  int    `json:"standby_target"`
+	StandbyDeficit int    `json:"standby_deficit"`
+	SoftCap        int    `json:"soft_cap"`
+	HardCap        int    `json:"hard_cap"`
+	Overloaded     bool   `json:"overloaded"`
+	AtHardCap      bool   `json:"at_hard_cap"`
 }
 
 func computeIdleWorkers(workers, running, claimable int) int {
@@ -62,15 +69,58 @@ func computeIdleWorkers(workers, running, claimable int) int {
 	return idle
 }
 
+// computeStandbyTarget returns the target number of claimable standby intents
+// kept ready above active workers to prevent Planner turnaround bubbles.
+func computeStandbyTarget(workers int, focusMode string) int {
+	if workers <= 0 {
+		workers = 4
+	}
+	if strings.EqualFold(strings.TrimSpace(focusMode), db.ExploreModeDeepen) {
+		return clampInt(workers/2, 1, 2)
+	}
+	return clampInt(workers, 1, 4)
+}
+
+// computeStandbyDeficit computes remaining standby buffer shortfall after any
+// claimable items first backfill currently unoccupied worker slots.
+func computeStandbyDeficit(workers, running, claimable, standbyTarget int) int {
+	if standbyTarget <= 0 {
+		return 0
+	}
+	emptySlots := 0
+	if workers > running {
+		emptySlots = workers - running
+	}
+	standbyAvailable := claimable - emptySlots
+	if standbyAvailable < 0 {
+		standbyAvailable = 0
+	}
+	if standbyAvailable >= standbyTarget {
+		return 0
+	}
+	return standbyTarget - standbyAvailable
+}
+
 func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	softCap, hardCap := t.frontierBudgetCaps()
+	focusMode := db.ExploreModeExplore
+	if t != nil && t.ts != nil {
+		if focus, ferr := t.ts.GetExplorationFocus(); ferr == nil && strings.TrimSpace(focus.Mode) != "" {
+			focusMode = focus.Mode
+		}
+	}
+	workers := t.effectiveWorkerConcurrency()
+	standbyTarget := computeStandbyTarget(workers, focusMode)
 	info := frontierBudgetInfo{
-		Workers: t.effectiveWorkerConcurrency(),
-		SoftCap: softCap,
-		HardCap: hardCap,
+		Workers:       workers,
+		FocusMode:     focusMode,
+		StandbyTarget: standbyTarget,
+		SoftCap:       softCap,
+		HardCap:       hardCap,
 	}
 	if t == nil || t.ts == nil {
 		info.IdleWorkers = computeIdleWorkers(info.Workers, 0, 0)
+		info.StandbyDeficit = computeStandbyDeficit(info.Workers, 0, 0, info.StandbyTarget)
 		return info, nil
 	}
 	snap, err := t.ts.IntentDispatchSnapshot()
@@ -81,6 +131,7 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	info.OpenTotal = snap.Open
 	info.Running = snap.Running
 	info.IdleWorkers = computeIdleWorkers(info.Workers, snap.Running, snap.Claimable)
+	info.StandbyDeficit = computeStandbyDeficit(info.Workers, snap.Running, snap.Claimable, info.StandbyTarget)
 	info.Overloaded = snap.Claimable >= softCap
 	info.AtHardCap = snap.Claimable >= hardCap
 	if parked, perr := t.ts.CountDeferredParkedIntents(); perr == nil {
@@ -97,6 +148,9 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		"idle_workers":    b.IdleWorkers,
 		"paused_deferred": b.PausedDeferred,
 		"workers":         b.Workers,
+		"focus_mode":      b.FocusMode,
+		"standby_target":  b.StandbyTarget,
+		"standby_deficit": b.StandbyDeficit,
 		"soft_cap":        b.SoftCap,
 		"hard_cap":        b.HardCap,
 		"overloaded":      b.Overloaded,
@@ -109,8 +163,13 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		m["recommendation"] = "活跃队列已过载：停止扩撒泛侦察；优先切入 set_exploration_focus(deepen) 并用 reprioritize_intents 集中打穿最优路线，边缘线索留在 leads。"
 	case b.IdleWorkers > 0:
 		m["recommendation"] = fmt.Sprintf(
-			"当前尚有 %d 个空闲 Worker 槽位（running=%d, claimable=%d, workers=%d, paused_deferred=%d）：目标未达成时请勿以『仍有在跑意图/硬底线未触发』直接结束，优先补派独立可并行方向、未测资产/线索或恢复 paused_deferred 支线用满并发；仅当确认其余方向均被在跑前置或授权边界阻塞时才 0 新增并说明具体阻塞依据。",
-			b.IdleWorkers, b.Running, b.Claimable, b.Workers, b.PausedDeferred,
+			"当前尚有 %d 个空闲 Worker 槽位（running=%d, claimable=%d, workers=%d, paused_deferred=%d, standby_target=%d）：目标未达成时请勿以『仍有在跑意图/硬底线未触发』直接结束，优先补派独立可并行方向、未测资产/线索或恢复 paused_deferred 支线用满并发；若已验证事实自然支持更多独立下一跳，补满空闲后可顺带预留 1–%d 条高优待领缓冲防换手空泡（切勿硬凑低质重复意图）；仅当确认其余方向均被在跑前置或授权边界阻塞时才 0 新增并说明具体阻塞依据。",
+			b.IdleWorkers, b.Running, b.Claimable, b.Workers, b.PausedDeferred, b.StandbyTarget, b.StandbyTarget,
+		)
+	case b.StandbyDeficit > 0:
+		m["recommendation"] = fmt.Sprintf(
+			"全部 %d 个 Worker 均在忙，但待领缓冲偏薄（running=%d, claimable=%d, focus_mode=%s, standby_target=%d, standby_deficit=%d）：一旦某条在跑结束将因无预备单而空等约 1–2 分钟规划耗时。若已验证事实/未检线索或 paused_deferred 已自然分叉出互不重叠、前置已备的高信号下一跳，建议顺带补留 1–%d 条高优待领缓冲实现无缝交接；若暂无需新增独立方向则保持等待即可，勿为凑缓冲硬派低质量或重复测试。",
+			b.Workers, b.Running, b.Claimable, b.FocusMode, b.StandbyTarget, b.StandbyDeficit, b.StandbyDeficit,
 		)
 	}
 	return m
