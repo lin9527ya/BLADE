@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [0.9.40] - 2026-12-02
+
+### 黑板调度广度防饿死与深挖收敛均衡
+
+- **强制保留广度并发槽位**：新增 `BreadthReserveSlots` 与 `FrontierForConcurrency(limit, workers)`，在多并发（`workers >= 3`）时强制为非支配路线保留 `clamp(workers/4, 1, 2)` 个并发槽位，当支配路线达到 `workers - reserve` 且存在未冷却（`RouteMomentum > -40`）、无依赖阻塞的 `Priority >= 4` 独立路线时优先调度外部路线（无他路时回落原序不闲置 Worker）；同步升级 `frontierDivergentTail` 按路由分区优先采样，并在 `scoreIntentWithSignals` 的 tier 计算中加入同路线超额并发阻尼（`running >= 2`）与长等待健康探索分支（`explore` / `Priority >= 4` / `>= 30m`）防饿死提权。
+- **`RouteMomentum` 5 连败冷却与 `deepen` 周期收敛**：`IntentDispatchSignals` 优先判定同一路线最近 5 条已终结意图（`no_output`、`negative` 与零有效产出的 `exhausted`）连败状态，连续 5 次无产出即覆盖历史突破/能力加分直接触发 `-40` 冷却；`ExplorationFocus` 新增 `DeepenStartedAt`，`maybeExpireFocus` 增加 40 分钟连续深挖墙钟上限并取消 `parked <= 0` 的早退盲区；`tryUnparkDeferredForFocus` 允许 `deepen` 串行工作留出闲置 Worker 超过 `90s` 宽限期后自动解冻 `deferred_for_focus` 备选支线填补空槽。
+- **准入背压防淹没与 Planner 协同**：`add_intent` 在达到 `hardCap` 时限制非 `unrouted` 单路线活跃积压不超过 `max(6, workers*2)`，同时为带明确 `route`/`risk_area`/`asset_ids`、`Priority >= 5` 的全新独立路线预留 `max(2, workers/2)` 广度准入缓冲；更新 Planner 提示词保持主链猛攻与次优旁路双轨并行。
+
+### 任务 SRC 报告、Burp / Yakit MCP 流量截图与拦截修正
+
+- **按需 SRC 报告生成与图文导出**：任务「报告」工作台新增与「渗透测试报告」并列的「SRC 报告」切换面板（默认不自动生成，点击未生成漏洞时弹出确认提示并支持批量生成），新增专用 Agent `src_reporter`、`finding_src_reports` 状态机表及离线渲染/无头 Chromium 混合截图流程，支持模板校验及 `Markdown`、`DOCX`（内嵌图片）与 `ZIP`（含原图与 `SHA256SUMS`）导出。
+- **Burp / Yakit MCP 前置校验与推荐目录**：新增 `checkSrcTrafficMCP` 强制检查系统是否启用并可连通 **Burp Suite** 或 **Yakit** MCP 抓包数据源，缺失或不可连时阻断生成并引导配置；在系统 MCP 推荐目录中新增 **Yakit MCP** 预设项及本地排查提示，并在 MCP HTTP/SSE 与 stdio 客户端统一解析标准 `image` 图块响应。
+- **User-Agent 版本号误判修复**：修正 `intercept.ExtractTargetsDetailed` 将 User-Agent 产品版本号（如 `Chrome/120.0.0.0`）及 5 段以上数字版本号/OID 误识别为任务范围外目标 IP 的问题，同时保留 URL、端口、CIDR 与路径内真实 IP 的严格范围拦截。
+
 ## [0.9.39] - 2026-12-01
 
 ### 黑板防偏航契约、漏洞分层激励与证据溯源加固
