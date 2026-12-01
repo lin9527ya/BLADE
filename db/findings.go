@@ -102,16 +102,47 @@ func FindingPromotableForKnowledge(status string) error {
 	return nil
 }
 
+// FindingTriageByNodeID 返回某个 finding 节点对应的最新 findings 行状态与严重度（"" = 无对应行）。
+func (s *ExplorationStore) FindingTriageByNodeID(nodeID int64) (status, severity string, err error) {
+	err = s.db.QueryRow(`SELECT COALESCE(status,''), COALESCE(severity,'') FROM findings WHERE node_id=$1 ORDER BY id DESC LIMIT 1`, nodeID).Scan(&status, &severity)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	return status, severity, err
+}
+
 // FindingStatusByNodeID 取某个 finding 节点对应的独立 findings 行状态（"" = 没有对应行）。
 // 沉淀门（P23）用它：**节点状态不反映 triage 状态**——撤回只翻 findings 行、图节点仍是
 // confirmed，只判节点状态会把被推翻的结论放出去（验收抓出来的）。
 func (s *ExplorationStore) FindingStatusByNodeID(nodeID int64) (string, error) {
-	var st string
-	err := s.db.QueryRow(`SELECT COALESCE(status,'') FROM findings WHERE node_id=$1 ORDER BY id DESC LIMIT 1`, nodeID).Scan(&st)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
+	st, _, err := s.FindingTriageByNodeID(nodeID)
 	return st, err
+}
+
+// NormalizeFindingSeverityTier 将 finding 严重度归一为调度/突破层级："high"、"medium" 或 "low"。
+// 未标定历史/测试记录（""）保持 "high" 兼容现有语义；显式 low/info 归入 "low"。
+func NormalizeFindingSeverityTier(severity string) string {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "low", "info", "informational":
+		return "low"
+	case "medium":
+		return "medium"
+	default:
+		return "high"
+	}
+}
+
+// ConfirmedFindingIsBreakthroughParent 判断已确认漏洞作为父节点时是否具备硬上限豁免资格：
+// critical/high（及未标定历史）始终豁免，medium 仅在显式关联 open goal 时豁免，low/info 不豁免。
+func ConfirmedFindingIsBreakthroughParent(severity string, goalLinked bool) bool {
+	switch NormalizeFindingSeverityTier(severity) {
+	case "high":
+		return true
+	case "medium":
+		return goalLinked
+	default:
+		return false
+	}
 }
 
 // ValidFindingStatus reports whether s is a known triage state.

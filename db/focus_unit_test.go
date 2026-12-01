@@ -62,3 +62,34 @@ func TestScoreIntentWithSignalsTierAndBoundedAging(t *testing.T) {
 		t.Fatalf("score mismatch sum=%.4f total=%.4f", sum, scFocus.Score)
 	}
 }
+
+func TestFindingSeverityTiersAndBreakthrough(t *testing.T) {
+	for _, tc := range []struct {
+		sev        string
+		wantTier   string
+		wantBonus  float64
+		breakFree  bool
+		breakBound bool
+	}{
+		{"critical", "high", 140, true, true},
+		{"HIGH", "high", 140, true, true},
+		{"", "high", 140, true, true},
+		{" medium ", "medium", 80, false, true},
+		{"low", "low", 30, false, false},
+		{"INFO", "low", 30, false, false},
+		{"informational", "low", 30, false, false},
+	} {
+		if got := NormalizeFindingSeverityTier(tc.sev); got != tc.wantTier {
+			t.Fatalf("NormalizeFindingSeverityTier(%q) = %q, want %q", tc.sev, got, tc.wantTier)
+		}
+		if got := confirmedFindingAncestryBonus(tc.sev); got != tc.wantBonus {
+			t.Fatalf("confirmedFindingAncestryBonus(%q) = %.0f, want %.0f", tc.sev, got, tc.wantBonus)
+		}
+		if got := ConfirmedFindingIsBreakthroughParent(tc.sev, false); got != tc.breakFree {
+			t.Fatalf("ConfirmedFindingIsBreakthroughParent(%q, false) = %v, want %v", tc.sev, got, tc.breakFree)
+		}
+		if got := ConfirmedFindingIsBreakthroughParent(tc.sev, true); got != tc.breakBound {
+			t.Fatalf("ConfirmedFindingIsBreakthroughParent(%q, true) = %v, want %v", tc.sev, got, tc.breakBound)
+		}
+	}
+}

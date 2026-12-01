@@ -753,7 +753,7 @@ func (s *Server) seedOrchestrationTools() {
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v12_intent_goal"
+	const flag = "tool_schema_refresh_v13_park_retire"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -778,9 +778,9 @@ func (s *Server) refreshBuiltinToolSchemas() {
 		// report_artifact 新增 url（访问入口）：旧库的 schema 里没有这个参数，模型也就不会填；
 		// 报告因此只有绝对路径、没有访问 URL。只刷新 description/schema，绑定与开关保持不变。
 		"report_artifact": true,
-		// add_intent 新增 goal_unlinked_reason/note 并收紧 goal_id 契约；prove_goal 新增 external。
-		// 旧库首插不更新，必须在这一轮刷新，否则模型看不到新参数。
-		"add_intent": true, "prove_goal": true}
+		// add_intent 新增 goal_unlinked_reason/note 并收紧 goal_id 契约；prove_goal 新增 external；
+		// reprioritize_intents 新增 retire 封存动作。旧库首插不更新，必须在这一轮刷新，否则模型看不到新参数。
+		"add_intent": true, "prove_goal": true, "reprioritize_intents": true}
 	for _, sd := range agent.BuiltinToolSeeds() {
 		if !refreshBuiltin[sd.Key] {
 			continue

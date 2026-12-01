@@ -292,3 +292,37 @@ WHERE p.exploration_id=$1 AND p.dst_id=$2 AND p.rel='proves' AND n.state<>'confi
 		}
 	}
 }
+
+func TestProveGoalMultiHopDerivedFromAndDeletionReopen(t *testing.T) {
+	d, s := intentLeaseFixture(t)
+	goal, intent1 := proofGoalWithIntent(t, s)
+
+	// Build a 3-intent derived_from + yields chain:
+	// goal --spawns--> intent1 --yields--> fact1 --derived_from--> intent2 --yields--> fact2 --derived_from--> intent3 --yields--> finding3
+	fact1 := proofLinkedFact(t, s, intent1, "confirmed")
+	intent2, err := s.AddIntentGraph(map[string]any{"summary": "step 2"}, 6, nil, "planner", []IntentEdge{{From: fact1, Rel: RelDerivedFrom}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact2 := proofLinkedFact(t, s, intent2, "confirmed")
+	intent3, err := s.AddIntentGraph(map[string]any{"summary": "step 3"}, 7, nil, "planner", []IntentEdge{{From: fact2, Rel: RelDerivedFrom}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding3, _ := testFindingEvidence(t, d, s, intent3, FindingConfirmed)
+
+	out, err := s.ProveGoal(goal, finding3, "三跳深挖派生确认漏洞")
+	if err != nil || out == nil || out.MetGoals != 1 {
+		t.Fatalf("multi-hop derived_from proof failed: out=%+v err=%v", out, err)
+	}
+	node, err := s.GetNode(goal)
+	if err != nil || node == nil || node.State != "met" {
+		t.Fatalf("expected goal met after multi-hop proof, got %+v (%v)", node, err)
+	}
+
+	// Deleting root intent1 cascades down derived_from/yields and must reopen the goal.
+	if _, err := s.CancelIntent(intent1); err != nil {
+		t.Fatal(err)
+	}
+	mustOpenGoal(t, s, goal)
+}

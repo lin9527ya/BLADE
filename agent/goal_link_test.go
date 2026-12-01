@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lin9527ya/blade/db"
 )
@@ -125,5 +126,151 @@ func TestAddIntentRejectsNegativeFactParentUnlessVerification(t *testing.T) {
 	}
 	if payload["verification"] != true {
 		t.Fatalf("verification flag not persisted: %+v", payload)
+	}
+}
+
+func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	tools.SetWorkerConcurrency(2) // exploreCap = max(3, 2) = 3
+
+	planGoal, err := ts.AddGoal(map[string]any{"text": "输出内网横向路径与整改方案"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Single-batch submission of 3 exploration intents fills the exploration cap.
+	batchOut := callTool(t, tools.PlannerTools(), "add_intent", `{"intents":[
+		{"summary":"泛探端口 A","goal_unlinked_reason":"exploration"},
+		{"summary":"泛探端口 B","goal_unlinked_reason":"exploration"},
+		{"summary":"泛探端口 C","goal_unlinked_reason":"exploration"}
+	]}`)
+	var batchRes struct {
+		IDs    []int64           `json:"ids"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(batchOut), &batchRes); err != nil {
+		t.Fatalf("unmarshal batchOut: %v\n%s", err, batchOut)
+	}
+	if len(batchRes.IDs) != 3 || len(batchRes.Errors) != 0 || batchRes.IDs[0] <= 0 || batchRes.IDs[1] <= 0 || batchRes.IDs[2] <= 0 {
+		t.Fatalf("expected all 3 exploration intents to succeed, got: %s", batchOut)
+	}
+
+	// 4th unlinked exploration intent must be blocked when open goals exist.
+	overOut := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"第4条纯探索泛扫描","goal_unlinked_reason":"exploration"}`)
+	if !strings.Contains(overOut, "无目标探索") || !strings.Contains(overOut, "已达上限") {
+		t.Fatalf("expected 4th exploration intent to be capped, got: %s", overOut)
+	}
+
+	// Goal-linked scheme/plan generation intent must NOT be blocked by the exploration quota,
+	// even in a mixed batch alongside an exploration item that gets rejected.
+	mixedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"intents":[
+		{"summary":"汇总已验证路径并制定分阶段整改方案","goal_id":%d,"stop_condition":"方案涵盖每条已证实漏洞的修复与验证步骤后停止"},
+		{"summary":"被超额拦截的泛探索","goal_unlinked_reason":"exploration"}
+	]}`, planGoal))
+	var mixedRes struct {
+		IDs    []int64           `json:"ids"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(mixedOut), &mixedRes); err != nil {
+		t.Fatalf("unmarshal mixedOut: %v\n%s", err, mixedOut)
+	}
+	if len(mixedRes.IDs) != 2 || mixedRes.IDs[0] <= 0 || mixedRes.IDs[1] != 0 || !strings.Contains(mixedRes.Errors["1"], "已达上限") {
+		t.Fatalf("expected mixed batch to create goal_id intent and cap exploration item, got: %s", mixedOut)
+	}
+	if cnt, err := ts.CountClaimableUnlinkedExploration(); err != nil || cnt != 3 {
+		t.Fatalf("CountClaimableUnlinkedExploration=%d err=%v want 3", cnt, err)
+	}
+	view := tools.graphOverviewData()
+	goals, _ := view["goals"].([]map[string]any)
+	foundLinked := false
+	for _, g := range goals {
+		if g["id"] == planGoal && g["open_intents"] == 1 {
+			foundLinked = true
+		}
+	}
+	if !foundLinked {
+		t.Fatalf("expected planGoal open_intents=1 in overview goals: %+v", goals)
+	}
+}
+
+func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	d := testDB(t)
+	t.Cleanup(func() { d.Close() })
+	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12
+
+	goalID, err := ts.AddGoal(map[string]any{"text": "验证中危/高危突破"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// seedID from newToolWorker makes 1 claimable; add 11 goal-linked intents to reach hardCap=12.
+	for i := 0; i < 11; i++ {
+		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goalID}, 5, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makeConfirmedFinding := func(sev string) int64 {
+		nID, err := ts.AddNode(db.KindFinding, map[string]any{"summary": sev + " finding", "vulnclass": "test", "severity": sev}, 0, "confirmed", "work#1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fID, err := d.AddFinding(tools.taskID, nID, "test", sev+" finding", sev, sev+" summary", "evidence", "work#1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.SetFindingStatus(fID, db.FindingConfirmed); err != nil {
+			t.Fatal(err)
+		}
+		return nID
+	}
+
+	lowNode := makeConfirmedFinding("low")
+	medNode := makeConfirmedFinding("medium")
+	highNode := makeConfirmedFinding("high")
+
+	// Confirmed low finding never bypasses hardCap, even when linked to an open goal.
+	lowOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"低危旁证后续","goal_id":%d,"parent_ids":[%d],"priority":5}`, goalID, lowNode))
+	if !strings.Contains(lowOut, "硬上限") {
+		t.Fatalf("expected low finding child to be blocked at hardCap, got: %s", lowOut)
+	}
+
+	// Confirmed medium finding without goal_id does not bypass hardCap.
+	medUnlinkedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"无目标中危后续","goal_unlinked_reason":"human_direct","parent_ids":[%d],"priority":5}`, medNode))
+	if !strings.Contains(medUnlinkedOut, "硬上限") {
+		t.Fatalf("expected unlinked medium finding child to be blocked at hardCap, got: %s", medUnlinkedOut)
+	}
+
+	// Confirmed medium finding explicitly linked to an open goal bypasses hardCap.
+	medLinkedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"围绕目标的中危验证","goal_id":%d,"parent_ids":[%d],"priority":5}`, goalID, medNode))
+	if !strings.HasPrefix(medLinkedOut, "intent created:") {
+		t.Fatalf("expected goal-linked medium finding child to bypass hardCap, got: %s", medLinkedOut)
+	}
+
+	// Confirmed high finding bypasses hardCap unconditionally.
+	highOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"高危突破跟进","goal_unlinked_reason":"human_direct","parent_ids":[%d],"priority":5}`, highNode))
+	if !strings.HasPrefix(highOut, "intent created:") {
+		t.Fatalf("expected high finding child to bypass hardCap, got: %s", highOut)
+	}
+
+	// Dispatching a matching goal-linked intent past 5m refreshes the deepen focus lease.
+	focusOut := callTool(t, tools.PlannerTools(), "set_exploration_focus", `{"mode":"deepen","focus_routes":["admin-rce"],"reason":"deepen"}`)
+	if !strings.Contains(focusOut, `"mode":"deepen"`) {
+		t.Fatalf("set_exploration_focus: %s", focusOut)
+	}
+	staleAt := time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339)
+	if _, err := d.Exec(`UPDATE explorations SET exploration_focus = jsonb_set(exploration_focus, '{updated_at}', to_jsonb($2::text), true) WHERE id = (SELECT exploration_id FROM tasks WHERE id=$1)`, tools.taskID, staleAt); err != nil {
+		t.Fatal(err)
+	}
+	renewOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"继续打穿 /admin RCE","route":"admin-rce","goal_id":%d,"priority":9}`, goalID))
+	if !strings.HasPrefix(renewOut, "intent created:") {
+		t.Fatalf("expected matching high-priority intent to be created: %s", renewOut)
+	}
+	focus, err := ts.GetExplorationFocus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if age, ok := focus.Age(time.Now()); !ok || age > time.Minute {
+		t.Fatalf("expected deepen focus lease to auto-renew (<1m), got ok=%v age=%v", ok, age)
 	}
 }

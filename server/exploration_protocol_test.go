@@ -174,6 +174,30 @@ func TestHistoricalBuiltinPromptFingerprints(t *testing.T) {
 	if body := agent.PlannerPromptBody(); !strings.Contains(body, "no_output") {
 		t.Fatalf("builtin planner prompt missing no_output guidance")
 	}
+	for _, want := range []struct {
+		name string
+		hash string
+	}{
+		{"v0.9.38 b13803d", "c756b1b2ee29fbd5c2be2e1d875f5106df1b954fe54fa402c6e16c2d5960556f"},
+		{"v0.9.38 1397d09", "effb0f474cbef2c9028d81abfe8b54fa5930ffee7e1e2a002c270b51e22333c5"},
+	} {
+		if !plannerBuiltinPromptSHA256[want.hash] {
+			t.Fatalf("lost builtin fingerprint planner %s (%s)", want.name, want.hash)
+		}
+	}
+}
+
+func TestReprioritizeToolSchemaExposesRetire(t *testing.T) {
+	for _, tl := range agent.NewToolSet(nil, "").PlannerTools() {
+		if tl.Name() != "reprioritize_intents" {
+			continue
+		}
+		if !strings.Contains(tl.Description(), "retire") {
+			t.Fatalf("reprioritize_intents description missing retire guidance: %s", tl.Description())
+		}
+		return
+	}
+	t.Fatal("reprioritize_intents tool missing from PlannerTools")
 }
 
 func TestReporterAndDropIntentMigrationPreservesCustomizations(t *testing.T) {

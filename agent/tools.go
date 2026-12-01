@@ -2693,48 +2693,65 @@ type intentContract struct {
 }
 
 func (t *ToolSet) addOneIntent(it intentItem) (int64, []string, error) {
-	id, warnings, _, err := t.addOneIntentWithBudget(it, -1)
+	id, warnings, _, _, err := t.addOneIntentWithBudget(it, -1, -1)
 	return id, warnings, err
 }
 
-// addOneIntent 创建一条意图节点并连上游血缘，返回 id、告警与是否计入普通队列占用。
-func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (int64, []string, bool, error) {
+// addOneIntentWithBudget 创建一条意图节点并连上游血缘，返回 id、告警、是否计入总可领及是否计入无目标探索占用。
+func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, exploreClaimableOverride int) (int64, []string, bool, bool, error) {
 	warnings := make([]string, 0)
 	if strings.TrimSpace(it.Summary) == "" {
-		return 0, warnings, false, fmt.Errorf("summary 不能为空")
+		return 0, warnings, false, false, fmt.Errorf("summary 不能为空")
 	}
 	// 目标归属是结构化契约：有 open goals 时必须绑定目标或显式声明
 	// goal_unlinked_reason；没有 open goals 时自动标记 no_open_goal。绝不静默
 	// 猜测“唯一目标”，否则 drift 统计会被贴标签掩盖。
 	goalID, goalPresent, gerr := parseIntentGoalRef(it.GoalID)
 	if gerr != nil {
-		return 0, warnings, false, gerr
+		return 0, warnings, false, false, gerr
 	}
 	reason := strings.ToLower(strings.TrimSpace(it.GoalUnlinkedReason))
 	note := strings.TrimSpace(it.GoalUnlinkedNote)
 	if goalPresent && reason != "" {
-		return 0, warnings, false, fmt.Errorf("goal_id 与 goal_unlinked_reason 只能二选一：服务目标就不要声明无目标")
+		return 0, warnings, false, false, fmt.Errorf("goal_id 与 goal_unlinked_reason 只能二选一：服务目标就不要声明无目标")
 	}
 	if reason != "" && !validGoalUnlinkedReason(reason) {
-		return 0, warnings, false, fmt.Errorf("goal_unlinked_reason 必须是 exploration|no_open_goal|seed|human_direct|cleanup（收到 %q）", reason)
+		return 0, warnings, false, false, fmt.Errorf("goal_unlinked_reason 必须是 exploration|no_open_goal|seed|human_direct|cleanup（收到 %q）", reason)
 	}
-	if !goalPresent && reason == "" {
+	if !goalPresent && t.ts != nil {
 		openIDs, _ := t.ts.OpenGoalIDs()
-		if len(openIDs) > 0 {
-			return 0, warnings, false, fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
+		switch {
+		case reason == "" && len(openIDs) > 0:
+			return 0, warnings, false, false, fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
+		case reason == "":
+			reason = "no_open_goal"
+		case reason == "exploration" && len(openIDs) > 0:
+			exploreClaimable := exploreClaimableOverride
+			if exploreClaimable < 0 {
+				if cnt, cerr := t.ts.CountClaimableUnlinkedExploration(); cerr == nil {
+					exploreClaimable = cnt
+				}
+			}
+			exploreCap := max(3, t.effectiveWorkerConcurrency())
+			if exploreClaimable >= exploreCap {
+				return 0, warnings, false, false, fmt.Errorf(
+					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason='exploration')待领数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id（若目标本身要求生成方案/报告也请填其 goal_id），或待现有探测返回后再拓展；若技术路径确已穷尽可评估 abandon_goal",
+					openIDs, exploreClaimable, exploreCap)
+			}
 		}
+	} else if !goalPresent && reason == "" {
 		reason = "no_open_goal"
 	}
 	if goalPresent {
 		goal, err := t.ts.GetNode(goalID)
 		if err != nil {
-			return 0, warnings, false, fmt.Errorf("goal_id %d 读取失败: %w", goalID, err)
+			return 0, warnings, false, false, fmt.Errorf("goal_id %d 读取失败: %w", goalID, err)
 		}
 		if goal == nil || goal.Kind != db.KindGoal {
-			return 0, warnings, false, fmt.Errorf("goal_id %d 必须是本任务的目标节点（关联任务目标只读）", goalID)
+			return 0, warnings, false, false, fmt.Errorf("goal_id %d 必须是本任务的目标节点（关联任务目标只读）", goalID)
 		}
 		if goal.State != "open" {
-			return 0, warnings, false, fmt.Errorf("目标 %d 当前状态是 %q：新意图只能服务未达成(open)的目标", goalID, goal.State)
+			return 0, warnings, false, false, fmt.Errorf("目标 %d 当前状态是 %q：新意图只能服务未达成(open)的目标", goalID, goal.State)
 		}
 	}
 	// 意图可以派生自事实/发现，也可以直接派生自战果（据点/凭据）与已摄入的
@@ -2745,7 +2762,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 	for _, lead := range leadIDs {
 		fact, _, err := db.ParseExplorationLeadID(lead)
 		if err != nil {
-			return 0, warnings, false, err
+			return 0, warnings, false, false, err
 		}
 		found := false
 		for _, parent := range parents {
@@ -2761,20 +2778,28 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 	for _, parent := range parents {
 		n, err := t.ts.GetNodeWithSources(parent)
 		if err != nil || n == nil {
-			return 0, warnings, false, fmt.Errorf("parent_id %d 不存在于本任务或直接关联任务：parent_ids 必须是事实(fact)/发现(finding)/据点(foothold)/凭据(credential)/AD对象/云对象 id；顶层全新方向请留空 parent_ids", parent)
+			return 0, warnings, false, false, fmt.Errorf("parent_id %d 不存在于本任务或直接关联任务：parent_ids 必须是事实(fact)/发现(finding)/据点(foothold)/凭据(credential)/AD对象/云对象 id；顶层全新方向请留空 parent_ids", parent)
 		}
 		switch n.Kind {
 		case db.KindFinding:
-			status, serr := t.ts.FindingStatusByNodeID(n.ID)
+			status, severity, serr := t.ts.FindingTriageByNodeID(n.ID)
 			if serr != nil {
-				return 0, warnings, false, fmt.Errorf("parent_id %d 的漏洞状态读取失败: %w", parent, serr)
+				return 0, warnings, false, false, fmt.Errorf("parent_id %d 的漏洞状态读取失败: %w", parent, serr)
 			}
 			if status == db.FindingRuledOut || status == db.FindingRetracted || status == db.FindingFalsePositive || status == db.FindingDuplicate || status == db.FindingIgnored {
-				return 0, warnings, false, fmt.Errorf("parent_id %d 是状态 %q 的漏洞：已排除/撤回/重复/忽略的结论不能作为新意图父节点", parent, status)
+				return 0, warnings, false, false, fmt.Errorf("parent_id %d 是状态 %q 的漏洞：已排除/撤回/重复/忽略的结论不能作为新意图父节点", parent, status)
+			}
+			if strings.TrimSpace(severity) == "" {
+				var fp struct {
+					Severity string `json:"severity"`
+				}
+				_ = json.Unmarshal(n.Payload, &fp)
+				severity = fp.Severity
 			}
 			// Legacy standalone finding nodes have no findings row; their node
 			// state is the only signal left, so treat state=confirmed as confirmed.
-			if status == "" && n.State == "confirmed" || db.FindingConfirmedForDisplay(status) {
+			if (status == "" && n.State == "confirmed" || db.FindingConfirmedForDisplay(status)) &&
+				db.ConfirmedFindingIsBreakthroughParent(severity, goalID > 0) {
 				breakthroughParent = true
 			}
 		case db.KindFoothold, db.KindCredential:
@@ -2785,11 +2810,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 				_ = json.Unmarshal(n.Payload, &fp)
 				polarity, _ := fp["polarity"].(string)
 				if polarity == factPolarityNeg || n.State == "dismissed" {
-					return 0, warnings, false, fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：否定结论不能作为新方向的父节点；如需在旧结论上复核，请设 verification=true 并写清本次要验证的条件变化", parent, polarity, n.State)
+					return 0, warnings, false, false, fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：否定结论不能作为新方向的父节点；如需在旧结论上复核，请设 verification=true 并写清本次要验证的条件变化", parent, polarity, n.State)
 				}
 			}
 		default:
-			return 0, warnings, false, fmt.Errorf("parent_id %d 是 %q 节点，不能作为意图锚点：允许事实/发现/据点/凭据/AD对象/云对象", parent, n.Kind)
+			return 0, warnings, false, false, fmt.Errorf("parent_id %d 是 %q 节点，不能作为意图锚点：允许事实/发现/据点/凭据/AD对象/云对象", parent, n.Kind)
 		}
 	}
 	// Optional dependency edges: depends_on is advisory by default and only affects
@@ -2843,16 +2868,16 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 	if t.as != nil && t.taskID > 0 && len(anchors) > 0 {
 		visible, err := t.as.GetByIDsInScope(t.taskID, anchors)
 		if err != nil {
-			return 0, warnings, false, fmt.Errorf("资产可见范围校验失败：%w", err)
+			return 0, warnings, false, false, fmt.Errorf("资产可见范围校验失败：%w", err)
 		}
 		if len(visible) != len(anchors) {
-			return 0, warnings, false, fmt.Errorf("资产 %v 不在本任务可测范围内：先用 list_assets 确认。若确属目标：worker 侧先用 request_scope_expansion 记录归属证据；planner 复核后调用 add_task_scope（公司资产先 add_company_scope 再 add_task_scope company）扩面，再派发意图。不要直接测试范围外资产", anchors)
+			return 0, warnings, false, false, fmt.Errorf("资产 %v 不在本任务可测范围内：先用 list_assets 确认。若确属目标：worker 侧先用 request_scope_expansion 记录归属证据；planner 复核后调用 add_task_scope（公司资产先 add_company_scope 再 add_task_scope company）扩面，再派发意图。不要直接测试范围外资产", anchors)
 		}
 	}
 	if t.as != nil && len(anchors) > 0 {
 		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
 		if err != nil {
-			return 0, warnings, false, fmt.Errorf("资产拦截校验失败：%w", err)
+			return 0, warnings, false, false, fmt.Errorf("资产拦截校验失败：%w", err)
 		}
 		if len(hits) > 0 {
 			var b strings.Builder
@@ -2860,7 +2885,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 			for _, h := range hits {
 				fmt.Fprintf(&b, "\n - %s", h.Describe())
 			}
-			return 0, warnings, false, fmt.Errorf("%s", b.String())
+			return 0, warnings, false, false, fmt.Errorf("%s", b.String())
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
@@ -2968,18 +2993,44 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 			}
 		}
 		if claimable >= hardCap && !isHighPriorityBreakthrough {
-			return 0, warnings, false, fmt.Errorf(
-				"活跃队列已达硬上限 (%d >= %d)：禁止继续堆积常规广度意图（priority=%d）。请先调用 reprioritize_intents 降权/暂缓(park)外围支线或 drop_intent 清理低效分支；仅高价值突破方向(priority >= 8 或直接派生自发现/战果)允许入队",
+			return 0, warnings, false, false, fmt.Errorf(
+				"活跃队列已达硬上限 (%d >= %d)：禁止继续堆积常规广度意图（priority=%d）。请先调用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority >= 8 或直接派生自高危确认发现/战果)允许入队",
 				claimable, hardCap, priority)
 		}
 		if claimable >= softCap && !isHighPriorityBreakthrough {
 			warnings = append(warnings, fmt.Sprintf(
-				"活跃队列偏高 (%d >= soft_cap %d)：建议先用 set_exploration_focus(deepen) + reprioritize_intents 集中打穿高价值路线并暂缓边缘分支，避免无休止发散",
+				"活跃队列偏高 (%d >= soft_cap %d)：建议先用 set_exploration_focus(deepen) + reprioritize_intents 集中打穿高价值路线并暂缓/封存边缘分支，避免无休止发散",
 				claimable, softCap))
 		}
 	}
 	id, err := t.ts.AddIntentGraph(payload, priority, anchors, "planner", edges)
-	return id, warnings, err == nil, err
+	if err == nil {
+		t.maybeRenewDeepenFocusLease(id, goalID, priority, anchors)
+	}
+	counted := err == nil
+	countedExplore := err == nil && reason == "exploration"
+	return id, warnings, counted, countedExplore, err
+}
+
+// maybeRenewDeepenFocusLease extends an active deepen focus lease when the Planner
+// dispatches goal-linked or high-priority work matching the active focus targets.
+// Refreshes only after 5 minutes to preserve prompt cache stability inside the bucket.
+func (t *ToolSet) maybeRenewDeepenFocusLease(intentID, goalID int64, priority int, anchors []int64) {
+	if t == nil || t.ts == nil || intentID <= 0 || (goalID <= 0 && priority < 7) {
+		return
+	}
+	focus, err := t.ts.GetExplorationFocus()
+	if err != nil || focus.Mode != db.ExploreModeDeepen || !focus.HasTargets() {
+		return
+	}
+	if age, known := focus.Age(time.Now()); known && age < 5*time.Minute {
+		return
+	}
+	routes, err := t.ts.IntentRoutes([]int64{intentID})
+	if err != nil || !focus.Matches(routes[intentID], anchors) {
+		return
+	}
+	_ = t.ts.RenewExplorationFocusLease()
 }
 
 func parseIntentGoalRef(raw json.RawMessage) (int64, bool, error) {
@@ -3014,14 +3065,14 @@ func validGoalUnlinkedReason(reason string) bool {
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
-	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向：summary 一句话写清要在哪个入口做什么、验证什么。优先把一轮筛出的多个方向放进 intents 数组一次提交；返回 ids 与 intents 等长同序，失败项 id=0 并带 errors。规划者的轻量观察用 observation 交接（worker 会看到「待验证，不是证据」），不要写成事实。重试/复核已有方向时，summary 必须写清这次变化（身份/入口/手法/版本/新证据）并填 hypothesis/stop_condition；只换措辞不算新方向。",
+	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向：summary 一句话写清要在哪个入口做什么、验证什么。优先把一轮筛出的多个方向放进 intents 数组一次提交；返回 ids 与 intents 等长同序，失败项 id=0 并带 errors。若开放目标本身要求生成方案/报告，填其 goal_id 正常推进；若目标为漏洞/拿权/覆盖等技术目的，严禁以 exploration 派发汇总/校对报告类元文书任务。规划者的轻量观察用 observation 交接（worker 会看到「待验证，不是证据」），不要写成事实。重试/复核已有方向时，summary 必须写清这次变化（身份/入口/手法/版本/新证据）并填 hypothesis/stop_condition；只换措辞不算新方向。",
 		obj(map[string]any{
 			"intents":              map[string]any{"type": "array", "description": "要新增的探索方向数组。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。", "items": map[string]any{"type": "object"}},
 			"summary":              str("[单条] 一句话描述这个探索方向：在哪个具体入口（路径/主机/参数/版本）做什么 + 验证什么。重试/复核已有方向时写清这次变了什么（身份/入口/手法/版本/新证据）。"),
 			"asset_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
 			"lead_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
 			"goal_id":              idp("有未达成目标时必填：本方向服务的 open 目标 id，写入 goal --spawns--> intent；与 goal_unlinked_reason 二选一。"),
-			"goal_unlinked_reason": str("可选：当没有可服务目标或纯探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一。"),
+			"goal_unlinked_reason": str("可选：当没有可服务目标或确属纯外围探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一（有未达成目标时 exploration 受配额限制）。"),
 			"goal_unlinked_note":   str("可选：说明该方向为什么暂不服务目标（审计用）。"),
 			"parent_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
 			"verification":         boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
@@ -3054,18 +3105,27 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			if budget, err := t.frontierBudgetSnapshot(); err == nil {
 				claimable = budget.Claimable
 			}
+			exploreClaimable := -1
+			if t.ts != nil {
+				if cnt, err := t.ts.CountClaimableUnlinkedExploration(); err == nil {
+					exploreClaimable = cnt
+				}
+			}
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			warns := map[string][]string{}
 			created := false
 			for i, it := range items {
-				id, warnings, counted, err := t.addOneIntentWithBudget(it, claimable)
+				id, warnings, counted, countedExplore, err := t.addOneIntentWithBudget(it, claimable, exploreClaimable)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
 				if counted && claimable >= 0 {
 					claimable++
+				}
+				if countedExplore && exploreClaimable >= 0 {
+					exploreClaimable++
 				}
 				ids[i] = id
 				if len(warnings) > 0 {

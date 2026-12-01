@@ -311,3 +311,25 @@ func TestFrontierBudgetStandbyTargetIntegration(t *testing.T) {
 		t.Fatalf("expected empty banner when standby is healthy, got %q", got)
 	}
 }
+
+func TestReprioritizeIntentsRetireAction(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	id, err := ts.AddIntent(map[string]any{"summary": "过时低收益支线"}, 4, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := callTool(t, tools.PlannerTools(), "reprioritize_intents", fmt.Sprintf(`{
+		"items":[{"intent_id":%d,"action":"retire"}],
+		"reason":"永久封存已过时支线"
+	}`, id))
+	if !strings.Contains(out, `"updated":1`) || !strings.Contains(out, `"new_state":"paused"`) {
+		t.Fatalf("expected retire update, got: %s", out)
+	}
+	n, err := ts.GetNode(id)
+	if err != nil || n == nil || n.State != "paused" {
+		t.Fatalf("retired intent should be paused, got %+v err=%v", n, err)
+	}
+	if unparked, err := ts.AutoUnparkDeferred(10); err != nil || len(unparked) != 0 {
+		t.Fatalf("retired intent must not auto-unpark: unparked=%v err=%v", unparked, err)
+	}
+}

@@ -13,6 +13,7 @@ const (
 	ExploreModeExplore = "explore"
 	ExploreModeDeepen  = "deepen"
 	ParkReasonFocus    = "deferred_for_focus"
+	ParkReasonRetired  = "retired"
 )
 
 // ExplorationFocus 持久化当前探索任务的焦点策略（广度探索 vs 收敛深挖）。
@@ -162,11 +163,24 @@ func (s *ExplorationStore) SetExplorationFocus(f ExplorationFocus) error {
 	return tx.Commit()
 }
 
+// RenewExplorationFocusLease refreshes updated_at on an active deepen focus without
+// emitting a noisy focus-change operation row.
+func (s *ExplorationStore) RenewExplorationFocusLease() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(`UPDATE explorations
+SET exploration_focus = jsonb_set(COALESCE(exploration_focus,'{}'::jsonb), '{updated_at}', to_jsonb($2::text), true)
+WHERE id=$1 AND LOWER(COALESCE(exploration_focus->>'mode',''))=$3`, s.expID, nowStr, ExploreModeDeepen)
+	return err
+}
+
 // ReprioritizeIntentUpdate describes one priority / park state adjustment for reprioritize_intents.
 type ReprioritizeIntentUpdate struct {
 	IntentID int64  `json:"intent_id"`
 	Priority *int   `json:"priority,omitempty"` // 0..10
-	Action   string `json:"action,omitempty"`   // keep | park | resume
+	Action   string `json:"action,omitempty"`   // keep | park | retire | resume
 }
 
 // ReprioritizeIntentResult describes the transactional outcome of updating one intent.
@@ -243,7 +257,7 @@ func (s *ExplorationStore) BatchUpdateIntents(reason string, updates []Repriorit
 		if action == "" {
 			action = "keep"
 		}
-		if action != "keep" && action != "park" && action != "resume" {
+		if action != "keep" && action != "park" && action != "retire" && action != "resume" {
 			res.Skipped = fmt.Sprintf("invalid action %q", u.Action)
 			results[entry.idx] = res
 			continue
@@ -281,18 +295,21 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 			results[entry.idx] = res
 			continue
 		}
-		if flags.ResumeAfterRestart && action == "park" {
+		if flags.ResumeAfterRestart && (action == "park" || action == "retire") {
 			res.Skipped = "restart-resume intent cannot be parked"
 			results[entry.idx] = res
 			continue
 		}
 
 		newState := state
+		targetParkReason := ""
 		switch action {
 		case "park":
-			if state == "open" {
-				newState = "paused"
-			}
+			newState = "paused"
+			targetParkReason = ParkReasonFocus
+		case "retire":
+			newState = "paused"
+			targetParkReason = ParkReasonRetired
 		case "resume":
 			if state == "paused" {
 				newState = "open"
@@ -304,7 +321,7 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 		}
 		res.NewState, res.NewPriority = newState, newPriority
 
-		setPark := action == "park" && newState == "paused"
+		setPark := targetParkReason != "" && (newState != state || flags.ParkReason != targetParkReason)
 		clearPark := newState == "open" && flags.ParkReason != ""
 		if newState == state && newPriority == oldPriority && !setPark && !clearPark {
 			results[entry.idx] = res
@@ -315,7 +332,7 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 			if _, err := tx.Exec(`UPDATE exploration_nodes
 SET state=$3, priority=$4, content_version=content_version+1, updated_at=now(),
     payload = COALESCE(payload,'{}'::jsonb) || jsonb_build_object('park_reason', $5::text)
-WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, u.IntentID, s.expID, newState, newPriority, ParkReasonFocus); err != nil {
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, u.IntentID, s.expID, newState, newPriority, targetParkReason); err != nil {
 				return nil, err
 			}
 		} else if clearPark {
@@ -408,6 +425,7 @@ FROM matched`, s.expID, routeKeys, assetIDs).Scan(&out.Open, &out.Running)
 }
 
 // AutoUnparkDeferred restores up to limit highest-priority deferred_for_focus intents back to open.
+// Open-goal-linked branches recover ahead of unlinked background exploration; retired intents are ignored.
 func (s *ExplorationStore) AutoUnparkDeferred(limit int) ([]int64, error) {
 	if limit <= 0 {
 		limit = 4
@@ -421,12 +439,17 @@ func (s *ExplorationStore) AutoUnparkDeferred(limit int) ([]int64, error) {
 		return nil, err
 	}
 	rows, err := tx.Query(`WITH pick AS (
-  SELECT id FROM exploration_nodes
-  WHERE exploration_id=$1 AND kind='intent' AND state='paused'
-    AND COALESCE(payload->>'park_reason','')=$2
-  ORDER BY priority DESC, id ASC
+  SELECT n.id FROM exploration_nodes n
+  WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='paused'
+    AND COALESCE(n.payload->>'park_reason','')=$2
+  ORDER BY (EXISTS (
+    SELECT 1 FROM exploration_edges e
+    JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id
+    WHERE e.exploration_id=$1 AND e.dst_id=n.id AND e.rel='spawns'
+      AND g.kind='goal' AND g.state='open'
+  )) DESC, n.priority DESC, n.id ASC
   LIMIT $3
-  FOR UPDATE SKIP LOCKED
+  FOR UPDATE OF n SKIP LOCKED
 )
 UPDATE exploration_nodes n
 SET state='open', content_version=content_version+1, updated_at=now(),
@@ -472,6 +495,23 @@ type RouteScoreStat struct {
 	ROIHint        string `json:"roi_hint,omitempty"`
 }
 
+// confirmedFindingSeverityExpr extracts a finding's normalized lower-case severity
+// from the findings table row with fallback to the exploration node payload.
+func confirmedFindingSeverityExpr(findingAlias, nodeAlias string) string {
+	return fmt.Sprintf("LOWER(BTRIM(COALESCE(NULLIF(BTRIM(%s.severity),''), NULLIF(BTRIM(%s.payload->>'severity'),''), '')))", findingAlias, nodeAlias)
+}
+
+func confirmedFindingAncestryBonus(severity string) float64 {
+	switch NormalizeFindingSeverityTier(severity) {
+	case "low":
+		return 30
+	case "medium":
+		return 80
+	default:
+		return 140
+	}
+}
+
 // RouteScorecard computes per-route effectiveness (yields vs empty runs) over the full task graph.
 func (s *ExplorationStore) RouteScorecard(limit int) ([]RouteScoreStat, error) {
 	if limit <= 0 {
@@ -480,6 +520,7 @@ func (s *ExplorationStore) RouteScorecard(limit int) ([]RouteScoreStat, error) {
 	if limit > 50 {
 		limit = 50
 	}
+	sevExpr := confirmedFindingSeverityExpr("f", "dst")
 	rows, err := s.db.Query(`WITH parents AS (
   SELECT dst_id, MIN(src_id) AS parent_id FROM exploration_edges
   WHERE exploration_id=$1 AND rel='derived_from' GROUP BY dst_id
@@ -492,14 +533,20 @@ routed AS (
 ),
 yields AS (
   SELECT e.src_id AS intent_id,
-    COUNT(*) FILTER (WHERE dst.kind='finding'
-      AND COALESCE((SELECT f.status FROM findings f WHERE f.node_id=dst.id ORDER BY f.id DESC LIMIT 1),'') IN (`+FindingConfirmedForDisplaySQL+`)) AS findings,
+    COUNT(*) FILTER (WHERE dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`)) AS findings,
+    COUNT(*) FILTER (WHERE dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`)
+      AND `+sevExpr+` NOT IN ('medium','low','info','informational')) AS high_findings,
+    COUNT(*) FILTER (WHERE dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`)
+      AND `+sevExpr+` = 'medium') AS medium_findings,
     COUNT(*) FILTER (WHERE dst.kind='foothold' AND dst.state='active') AS footholds,
     COUNT(*) FILTER (WHERE dst.kind='credential' AND dst.state='active') AS credentials,
     COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
       AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0) AS capabilities
   FROM exploration_edges e
   JOIN exploration_nodes dst ON dst.id=e.dst_id AND dst.exploration_id=e.exploration_id
+  LEFT JOIN LATERAL (
+    SELECT status, severity FROM findings WHERE node_id=dst.id ORDER BY id DESC LIMIT 1
+  ) f ON dst.kind='finding'
   WHERE e.exploration_id=$1 AND e.rel='yields'
   GROUP BY e.src_id
 )
@@ -512,13 +559,15 @@ SELECT r.route,
   COUNT(*) FILTER (WHERE r.state='no_output') AS no_output,
   COUNT(*) FILTER (WHERE r.state='negative') AS negative,
   COALESCE(SUM(y.findings),0)::int AS findings,
+  COALESCE(SUM(y.high_findings),0)::int AS high_findings,
+  COALESCE(SUM(y.medium_findings),0)::int AS medium_findings,
   COALESCE(SUM(y.footholds),0)::int AS footholds,
   COALESCE(SUM(y.credentials),0)::int AS credentials,
   COALESCE(SUM(y.capabilities),0)::int AS capabilities
 FROM routed r
 LEFT JOIN yields y ON y.intent_id=r.id
 GROUP BY r.route
-ORDER BY (COALESCE(SUM(y.findings),0)*3 + COALESCE(SUM(y.footholds),0)*3 + COALESCE(SUM(y.credentials),0)*2 + COALESCE(SUM(y.capabilities),0)) DESC,
+ORDER BY (COALESCE(SUM(y.high_findings),0)*3 + COALESCE(SUM(y.footholds),0)*3 + COALESCE(SUM(y.credentials),0)*2 + COALESCE(SUM(y.medium_findings),0) + COALESCE(SUM(y.capabilities),0)) DESC,
          (COUNT(*) FILTER (WHERE r.state IN ('open','running'))) DESC,
          intents DESC, r.route
 LIMIT $2`, s.expID, limit, ParkReasonFocus)
@@ -529,14 +578,15 @@ LIMIT $2`, s.expID, limit, ParkReasonFocus)
 	out := make([]RouteScoreStat, 0, limit)
 	for rows.Next() {
 		var r RouteScoreStat
+		var highFindings, mediumFindings int
 		if err := rows.Scan(&r.Route, &r.Intents, &r.Open, &r.Running, &r.PausedDeferred,
-			&r.Done, &r.NoOutput, &r.Negative, &r.Findings, &r.Footholds, &r.Credentials, &r.Capabilities); err != nil {
+			&r.Done, &r.NoOutput, &r.Negative, &r.Findings, &highFindings, &mediumFindings, &r.Footholds, &r.Credentials, &r.Capabilities); err != nil {
 			return nil, err
 		}
 		switch {
-		case r.Findings+r.Footholds+r.Credentials > 0:
+		case highFindings+r.Footholds+r.Credentials > 0:
 			r.ROIHint = "high_yield"
-		case r.Capabilities > 0:
+		case mediumFindings+r.Capabilities > 0:
 			r.ROIHint = "promising"
 		case r.Done >= 3 && r.NoOutput+r.Negative == r.Done:
 			r.ROIHint = "stalled"
@@ -583,19 +633,23 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])`, s.
 		_ = grows.Close()
 	}
 	// 1) Derived parent signals for each candidate intent.
+	srcSevExpr := confirmedFindingSeverityExpr("f", "src")
 	rows, err := s.db.Query(`SELECT e.dst_id, src.kind, src.state, src.payload,
-  COALESCE((SELECT f.status FROM findings f WHERE f.node_id=src.id ORDER BY f.id DESC LIMIT 1),'')
+  COALESCE(f.status,''), `+srcSevExpr+`
 FROM exploration_edges e
 JOIN exploration_nodes src ON src.id=e.src_id AND src.exploration_id=e.exploration_id
+LEFT JOIN LATERAL (
+  SELECT status, severity FROM findings WHERE node_id=src.id ORDER BY id DESC LIMIT 1
+) f ON src.kind='finding'
 WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[])`, s.expID, ids)
 	if err != nil {
 		return sig, err
 	}
 	for rows.Next() {
 		var dstID int64
-		var kind, state, findingStatus string
+		var kind, state, findingStatus, findingSeverity string
 		var raw []byte
-		if err := rows.Scan(&dstID, &kind, &state, &raw, &findingStatus); err != nil {
+		if err := rows.Scan(&dstID, &kind, &state, &raw, &findingStatus, &findingSeverity); err != nil {
 			rows.Close()
 			return sig, err
 		}
@@ -604,7 +658,7 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 		case KindFinding:
 			switch {
 			case FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed"):
-				bonus = 140
+				bonus = confirmedFindingAncestryBonus(findingSeverity)
 			case findingStatus == FindingOpenProofGap:
 				// A candidate is worth verifying, not worth treating as a breakthrough.
 				bonus = 40
@@ -643,6 +697,7 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 	rows.Close()
 
 	// 2) Running intent count & yield momentum per route.
+	dstSevExpr := confirmedFindingSeverityExpr("f", "dst")
 	rrows, err := s.db.Query(`WITH parents AS (
   SELECT dst_id, MIN(src_id) AS parent_id FROM exploration_edges
   WHERE exploration_id=$1 AND rel='derived_from' GROUP BY dst_id
@@ -655,12 +710,18 @@ routed AS (
 yields AS (
   SELECT e.src_id AS intent_id,
     COUNT(*) FILTER (WHERE
-      (dst.kind='finding' AND COALESCE((SELECT f.status FROM findings f WHERE f.node_id=dst.id ORDER BY f.id DESC LIMIT 1),'') IN (`+FindingConfirmedForDisplaySQL+`))
+      (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`)
+        AND `+dstSevExpr+` NOT IN ('medium','low','info','informational'))
       OR (dst.kind IN ('foothold','credential') AND dst.state='active')) AS breakthroughs,
-    COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
-      AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0) AS capabilities
+    COUNT(*) FILTER (WHERE
+      (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`) AND `+dstSevExpr+` = 'medium')
+      OR (dst.kind='fact' AND dst.state='confirmed'
+        AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0)) AS capabilities
   FROM exploration_edges e
   JOIN exploration_nodes dst ON dst.id=e.dst_id AND dst.exploration_id=e.exploration_id
+  LEFT JOIN LATERAL (
+    SELECT status, severity FROM findings WHERE node_id=dst.id ORDER BY id DESC LIMIT 1
+  ) f ON dst.kind='finding'
   WHERE e.exploration_id=$1 AND e.rel='yields'
   GROUP BY e.src_id
 ),

@@ -158,7 +158,7 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 	}
 	switch {
 	case b.AtHardCap:
-		m["recommendation"] = "队列已达硬上限：必须先用 reprioritize_intents 降权/暂缓(park)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority>=8 或直接派生自发现/战果)允许入队。"
+		m["recommendation"] = "队列已达硬上限：必须先用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority>=8 或直接派生自高危/关键战果)允许入队。"
 	case b.Overloaded:
 		m["recommendation"] = "活跃队列已过载：停止扩撒泛侦察；优先切入 set_exploration_focus(deepen) 并用 reprioritize_intents 集中打穿最优路线，边缘线索留在 leads。"
 	case b.IdleWorkers > 0:
@@ -227,10 +227,11 @@ func (t *ToolSet) openIntentWindow(limit int) []*db.Node {
 
 func (t *ToolSet) reprioritizeIntents() actool.CoreTool {
 	return t.writeExpTool("reprioritize_intents",
-		"批量动态调整排队中(open)或已暂缓(paused)意图的优先级与执行状态，让 Worker 集中算力打穿当前最优突破链，或暂缓/恢复外围广度支线。\n"+
-			"★ action='park'：将暂时无关的泛探索置为 paused(deferred_for_focus)，聚焦链跑完后可恢复或自动唤醒；\n"+
-			"★ action='resume'：将暂缓意图恢复回 open；action='keep'(默认)：保留原状态并更新 priority(0-10)。\n"+
-			"★ reason 必填，说明重排依据（如命中漏洞/战果聚焦，或清理低收益支线）。",
+		"批量动态调整排队中(open)或已暂缓(paused)意图的优先级与执行状态，让 Worker 集中算力打穿当前最优突破链，或暂缓/封存/恢复外围广度支线。\n"+
+			"★ action='park'：将暂时让路的备选探索置为 paused(deferred_for_focus)，聚焦链结束或过期后可自动恢复；\n"+
+			"★ action='retire'：将已否证或确认不再推进的支线永久封存为 paused(retired)，绝不会随焦点过期自动复活，仅允许显式 resume；\n"+
+			"★ action='resume'：将 paused（含 deferred_for_focus 或 retired）意图恢复回 open；action='keep'(默认)：保留原状态并更新 priority(0-10)。\n"+
+			"★ reason 必填，说明重排依据（如命中漏洞/战果聚焦，或封存低收益/已否证支线）。",
 		obj(map[string]any{
 			"items": map[string]any{
 				"type":        "array",
@@ -238,7 +239,7 @@ func (t *ToolSet) reprioritizeIntents() actool.CoreTool {
 				"items": obj(map[string]any{
 					"intent_id": idp("目标意图 id（open 或 paused）"),
 					"priority":  intp("可选：新优先级 0-10（8-10=高危突破/深挖，5-7=常规，1-4=低优备用）"),
-					"action":    str("可选：keep（仅调优优先级，默认）| park（暂缓让路）| resume（恢复排队）"),
+					"action":    str("可选：keep（仅调优优先级，默认）| park（暂缓让路，可自动恢复）| retire（永久封存，不自动复活）| resume（恢复排队）"),
 				}, "intent_id"),
 			},
 			"reason": str("为什么调整这批队列权重/状态（必填，进时间线审计）"),

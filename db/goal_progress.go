@@ -121,3 +121,15 @@ WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
   )`, s.expID).Scan(&n)
 	return n, err
 }
+
+// CountClaimableUnlinkedExploration counts claimable open intents explicitly marked
+// as unlinked exploration so open-goal runs can cap unlinked exploration saturation
+// without restricting goal-linked intents.
+func (s *ExplorationStore) CountClaimableUnlinkedExploration() (int, error) {
+	var cnt int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
+  AND COALESCE(n.payload->>'goal_unlinked_reason','')='exploration'
+  AND `+intentClaimableSQL, s.expID).Scan(&cnt)
+	return cnt, err
+}

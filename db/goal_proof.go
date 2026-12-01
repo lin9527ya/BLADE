@@ -202,7 +202,7 @@ func goalHasLinkedIntentsTx(tx *sql.Tx, explorationID, goalID int64) (bool, erro
 
 // validateProofEvidenceTx enforces the structural proof predicate. When a goal
 // has linked intents, evidence must reach one of them through yields/derived_from
-// (up to 4 hops) unless the caller explicitly marks it external. A goal with no
+// (up to 16 hops) unless the caller explicitly marks it external. A goal with no
 // linked intents has no branch to compare, so its proof is recorded as external
 // for review rather than rejected (legacy tasks remain provable).
 func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus string, external, hasIntents bool) error {
@@ -235,14 +235,16 @@ WHERE exploration_id=$1 AND rel='supersedes' AND dst_id=$2)`, explorationID, evi
 	if !hasIntents || external {
 		return nil
 	}
+	// Both yields (intent -> evidence) and derived_from (parent -> child intent)
+	// point forward src_id -> dst_id, so backward branch reachability walks dst_id -> src_id.
 	var reachable bool
 	err := tx.QueryRow(`WITH RECURSIVE reach(node_id, depth) AS (
   SELECT $1::bigint, 0
   UNION
-  SELECT CASE WHEN e.rel='yields' THEN e.src_id ELSE e.dst_id END, reach.depth+1
+  SELECT e.src_id, reach.depth+1
   FROM exploration_edges e
-  JOIN reach ON reach.node_id = CASE WHEN e.rel='yields' THEN e.dst_id ELSE e.src_id END
-  WHERE e.exploration_id=$2 AND e.rel IN ('yields','derived_from') AND reach.depth < 4
+  JOIN reach ON reach.node_id = e.dst_id
+  WHERE e.exploration_id=$2 AND e.rel IN ('yields','derived_from') AND reach.depth < 16
 )
 SELECT EXISTS(
   SELECT 1 FROM reach

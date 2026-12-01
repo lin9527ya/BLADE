@@ -163,13 +163,15 @@ func GoalsImpactedByNodeRemovalTx(tx *sql.Tx, explorationID int64, roots []int64
 	if len(roots) == 0 {
 		return nil, nil
 	}
+	// Both yields (intent -> evidence) and derived_from (parent -> child intent)
+	// point forward src_id -> dst_id, so downstream impact always walks src_id -> dst_id.
 	rows, err := tx.Query(`WITH RECURSIVE impact(node_id, depth) AS (
   SELECT unnest($2::bigint[]), 0
   UNION
-  SELECT CASE WHEN e.rel='yields' THEN e.dst_id ELSE e.src_id END, impact.depth+1
+  SELECT e.dst_id, impact.depth+1
   FROM exploration_edges e
-  JOIN impact ON impact.node_id = CASE WHEN e.rel='yields' THEN e.src_id ELSE e.dst_id END
-  WHERE e.exploration_id=$1 AND e.rel IN ('yields','derived_from') AND impact.depth < 4
+  JOIN impact ON impact.node_id = e.src_id
+  WHERE e.exploration_id=$1 AND e.rel IN ('yields','derived_from') AND impact.depth < 16
 )
 SELECT DISTINCT p.dst_id FROM exploration_edges p
 WHERE p.exploration_id=$1 AND p.rel='proves' AND p.src_id IN (SELECT node_id FROM impact)
