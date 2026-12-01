@@ -89,6 +89,12 @@ export default function MCPPage() {
   }, []);
   React.useEffect(() => {
     load();
+    if (typeof window !== "undefined") {
+      const q = new URLSearchParams(window.location.search);
+      if (q.get("open") === "catalog") {
+        setCatalogOpen(true);
+      }
+    }
   }, [load]);
 
   const selected = servers.find((s) => s.id === selectedId) ?? null;

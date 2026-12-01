@@ -53,7 +53,8 @@ func (s *Server) registerExplorationRoutes(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/exploration/finding-case-blocks", s.blockFindingCasePair)
 	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
 	s.registerFindingTraffic(mux)
-	s.registerSrcExport(mux) // 交付面：单条发现的 SRC 版式导出（md / docx）
+	s.registerSrcExport(mux)           // 交付面：单条发现的 SRC 版式导出（md / docx）
+	s.registerSrcTaskReportRoutes(mux) // 任务-报告 -> SRC 报告生成、Burp/Yakit MCP 校验、截图与导出
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)

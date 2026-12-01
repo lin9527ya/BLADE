@@ -89,6 +89,7 @@ import type {
   FindingQuery,
   FindingRetest,
   FindingSrcCheck,
+  FindingSrcReport,
   FindingStats,
   FindingStatus,
   FindingsPage,
@@ -175,6 +176,7 @@ import type {
   Severity,
   SkillCall,
   SkillItem,
+  SrcMCPStatus,
   SSProject,
   SSTask,
   Stats,
@@ -202,6 +204,7 @@ import type {
   TaskSchedule,
   TaskScopeRow,
   TaskSrcBatchPlan,
+  TaskSrcReportsResponse,
   TaskTemplate,
   TimelineResponse,
   TokenStatsSnapshot,
@@ -2335,6 +2338,36 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(objUrl);
   },
+  taskSrcReports: (taskId: string, signal?: AbortSignal) =>
+    get<TaskSrcReportsResponse>(`/tasks/${encodeURIComponent(taskId)}/src-reports`, { signal }),
+  checkTaskSrcReportMCP: (taskId: string, mcpServer = "", signal?: AbortSignal) => {
+    const q = mcpServer.trim() ? `?mcp_server=${encodeURIComponent(mcpServer.trim())}` : "";
+    return get<SrcMCPStatus>(`/tasks/${encodeURIComponent(taskId)}/src-reports/mcp-check${q}`, { signal });
+  },
+  generateTaskFindingSrcReport: (
+    taskId: string,
+    findingId: number,
+    payload: { mcp_server?: string; notes?: string } = {},
+  ) =>
+    post<{ report: FindingSrcReport; created: boolean }>(
+      `/tasks/${encodeURIComponent(taskId)}/findings/${findingId}/src-report/generate`,
+      payload,
+    ),
+  downloadTaskFindingSrcReport: async (
+    taskId: string,
+    findingId: number,
+    title: string,
+    format: "md" | "docx" | "zip",
+  ) => {
+    const ext = format === "zip" ? "-SRC报告.zip" : `.${format}`;
+    const safeTitle = title.trim().replace(/[/\\:*?"<>|]/g, "_") || `finding-${findingId}`;
+    await downloadAuthedBlob(
+      `/api/tasks/${encodeURIComponent(taskId)}/findings/${findingId}/src-report/export?format=${format}`,
+      `${safeTitle}${ext}`,
+    );
+  },
+  taskSrcScreenshotUrl: (taskId: string, name: string) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/src-report/screenshots/${encodeURIComponent(name)}`,
   chatMentions: (kind: string, query: string, signal?: AbortSignal, cursor = "") =>
     http<{ items: ChatMention[]; next_cursor?: string }>(
       `/chat/mentions?${new URLSearchParams({ kind, q: query, cursor })}`,

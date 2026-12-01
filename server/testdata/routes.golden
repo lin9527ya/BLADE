@@ -245,6 +245,7 @@ GET /api/tasks/{id}/constraints	server.(*Server).listConstraints-fm
 GET /api/tasks/{id}/coverage	server.(*Server).taskCoverage-fm
 GET /api/tasks/{id}/coverage-graph	server.(*Server).taskCoverageGraph-fm
 GET /api/tasks/{id}/events	server.(*Server).taskLiveStream-fm
+GET /api/tasks/{id}/findings/{finding_id}/src-report/export	server.(*Server).exportTaskFindingSrcReport-fm
 GET /api/tasks/{id}/footprints	server.(*Server).listFootprints-fm
 GET /api/tasks/{id}/goals	server.(*Server).listGoals-fm
 GET /api/tasks/{id}/goals/{gid}/proofs	server.(*Server).listGoalProofs-fm
@@ -268,6 +269,9 @@ GET /api/tasks/{id}/scheduling	server.(*Server).taskScheduling-fm
 GET /api/tasks/{id}/scope	server.(*Server).taskScopeList-fm
 GET /api/tasks/{id}/src-batch	server.(*Server).getTaskSrcBatch-fm
 GET /api/tasks/{id}/src-report.zip	server.(*Server).getTaskSrcReportZip-fm
+GET /api/tasks/{id}/src-report/screenshots/{name}	server.(*Server).getTaskSrcReportScreenshot-fm
+GET /api/tasks/{id}/src-reports	server.(*Server).getTaskSrcReports-fm
+GET /api/tasks/{id}/src-reports/mcp-check	server.(*Server).getTaskSrcReportsMCPCheck-fm
 GET /api/tasks/{id}/timeline	server.(*Server).taskTimeline-fm
 GET /api/tasks/{id}/timeline.md	server.(*Server).taskTimelineExport-fm
 GET /api/tasks/{id}/worker-slots	server.(*Server).workerSlots-fm
@@ -470,6 +474,7 @@ POST /api/tasks/{id}/constraints/{cid}/compile	server.(*Server).compileConstrain
 POST /api/tasks/{id}/control	server.(*Server).control-fm
 POST /api/tasks/{id}/detections	server.(*Server).recordDetection-fm
 POST /api/tasks/{id}/distill-playbook	server.(*Server).distillTaskPlaybook-fm
+POST /api/tasks/{id}/findings/{finding_id}/src-report/generate	server.(*Server).generateTaskFindingSrcReport-fm
 POST /api/tasks/{id}/footprints/cleanup	server.(*Server).cleanupFootprints-fm
 POST /api/tasks/{id}/footprints/scan	server.(*Server).scanFootprints-fm
 POST /api/tasks/{id}/footprints/{fid}/accept-risk	server.(*Server).acceptFootprintRisk-fm

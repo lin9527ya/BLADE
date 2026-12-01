@@ -417,6 +417,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					continue
 				}
 				directVisible := want[m.ID]
+				if !directVisible && agentKey == db.SrcReportAgentKey && classifySrcTrafficMCP(m) != "" {
+					// src_reporter always requires access to enabled Burp/Yakit MCP servers
+					// without forcing operators to manually toggle per-agent visibility.
+					directVisible = true
+				}
 				skillGated := gated[m.Name]
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill

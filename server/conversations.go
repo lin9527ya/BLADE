@@ -700,6 +700,26 @@ func (s *Server) runConversationAs(parent context.Context, c *db.Conversation, m
 	goSafe("conversations/turn", nil, func() { s.runConversationTurn(ctx, cancel, c, msg, busyKey) })
 }
 
+func (s *Server) runConversationWithTask(parent context.Context, c *db.Conversation, msg, busyKey string, taskID int64) {
+	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	ctx = withPrincipal(ctx, principalFrom(parent))
+	ctx = s.attachTaskRunContext(ctx, c, taskID)
+	goSafe("conversations/turn", nil, func() { s.runConversationTurn(ctx, cancel, c, msg, busyKey) })
+}
+
+func (s *Server) attachTaskRunContext(ctx context.Context, c *db.Conversation, taskID int64) context.Context {
+	if taskID <= 0 || c == nil {
+		return ctx
+	}
+	ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(taskID, 10))
+	ctx = llmrec.WithWorker(ctx, c.AgentKey)
+	var expID int64
+	if err := s.m.pg.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err == nil && expID > 0 {
+		ctx = llmrec.WithExplorationID(ctx, expID)
+	}
+	return agent.WithRunInfo(ctx, agent.RunInfo{TaskID: taskID, ExplorationID: expID})
+}
+
 // runConversationSync runs ONE agent turn on a conversation and BLOCKS until the
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
@@ -713,18 +733,7 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, ta
 	ctx = withPrincipal(ctx, p)
 	// 触发式运行（reporter/retester/playbook…）的会话名是 conv-<id>，台账解析不出
 	// task/worker；把任务上下文显式带上，否则这部分花费在 Token 视图里是「无归属」。
-	if taskID > 0 {
-		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(taskID, 10))
-		ctx = llmrec.WithWorker(ctx, c.AgentKey)
-		var expID int64
-		if err := s.m.pg.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err == nil && expID > 0 {
-			ctx = llmrec.WithExplorationID(ctx, expID)
-		}
-		// Domain tools (record_fact / report_finding / …) resolve their exploration
-		// store from RunInfo. Without it a triggered reporter/retester run gets the
-		// server-level nil-store copy and answers "需要任务上下文".
-		ctx = agent.WithRunInfo(ctx, agent.RunInfo{TaskID: taskID, ExplorationID: expID})
-	}
+	ctx = s.attachTaskRunContext(ctx, c, taskID)
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -774,6 +783,36 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				return
 			}
 			started, err := s.m.pg.StartFindingRetest(ctx, r.ID)
+			if err != nil {
+				finishReason = err.Error()
+				return
+			}
+			if !started {
+				return
+			}
+		}
+	}
+	if c.AgentKey == db.SrcReportAgentKey {
+		finishStatus, finishReason = "failed", "SRC 报告生成未能启动"
+		sr, err := s.m.pg.FindingSrcReportForConversation(context.Background(), c.ID)
+		if err != nil {
+			log.Printf("[conv %d] load src report: %v", c.ID, err)
+			if ferr := s.m.pg.FailPendingSrcReportForConversation(c.ID, "SRC 报告状态读取失败，请重新发起"); ferr != nil {
+				log.Printf("[conv %d] seal src report: %v", c.ID, ferr)
+			}
+			return
+		}
+		if sr != nil && sr.Status == "pending" {
+			defer func() {
+				if ctx.Err() != nil {
+					finishStatus, finishReason = "stopped", "SRC 报告生成已停止或服务已关闭"
+				}
+				s.finishSrcReport(sr.ID, finishStatus, finishReason)
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			started, err := s.m.pg.StartFindingSrcReport(ctx, sr.ID)
 			if err != nil {
 				finishReason = err.Error()
 				return

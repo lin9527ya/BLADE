@@ -4479,3 +4479,74 @@ export interface MCPDiscoveryChange {
   at: string;
   items: { name: string; added: boolean; removed: boolean; description: boolean; schema: boolean }[];
 }
+
+export interface SrcMCPServerStatus {
+  id: number;
+  name: string;
+  provider: "burp" | "yakit" | string;
+  transport: string;
+  url?: string;
+  enabled: boolean;
+  reachable?: boolean;
+  error?: string;
+  hint?: string;
+  tools?: string[];
+}
+
+export interface SrcMCPStatus {
+  ready: boolean;
+  checked: boolean;
+  missing_mcp: boolean;
+  configured_count: number;
+  enabled_count: number;
+  active_server?: string;
+  active_provider?: string;
+  message: string;
+  hint?: string;
+  servers: SrcMCPServerStatus[];
+}
+
+export interface SrcScreenshotMeta {
+  filename: string;
+  caption?: string;
+  source_mcp?: string;
+  method?: string;
+  url?: string;
+  created_at?: string;
+}
+
+export interface FindingSrcReport {
+  id: number;
+  task_id: number;
+  finding_id: number;
+  conversation_id?: number | null;
+  status: "pending" | "running" | "completed" | "failed" | "stopped";
+  mcp_server: string;
+  notes: string;
+  report_md: string;
+  screenshots: SrcScreenshotMeta[];
+  error: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+export interface SrcEligibleFindingItem {
+  finding_id: number;
+  node_id?: number | null;
+  title: string;
+  severity: Severity;
+  severity_cn: string;
+  vulnclass: string;
+  status: FindingStatus;
+  confidence?: string;
+  target?: string;
+  traffic_count: number;
+  latest_report?: FindingSrcReport | null;
+}
+
+export interface TaskSrcReportsResponse {
+  task_id: number;
+  mcp_status: SrcMCPStatus;
+  findings: SrcEligibleFindingItem[];
+}

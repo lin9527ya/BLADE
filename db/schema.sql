@@ -2584,3 +2584,30 @@ CREATE TABLE IF NOT EXISTS company_knowledge_pack_entries (
     entry_key TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
     UNIQUE(pack_id,entry_key)
 );
+
+-- =====================================================================
+-- 渐进式单漏洞 SRC 报告（任务-报告 -> SRC 报告）
+-- =====================================================================
+-- 默认不生成：仅当用户在「任务-报告」点击 SRC 报告并确认生成后才写入并派发 src_reporter。
+CREATE TABLE IF NOT EXISTS finding_src_reports (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    finding_id      BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending','running','completed','failed','stopped')),
+    mcp_server      TEXT NOT NULL DEFAULT '',
+    notes           TEXT NOT NULL DEFAULT '',
+    report_md       TEXT NOT NULL DEFAULT '',
+    screenshots     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    snapshot        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error           TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at      TIMESTAMPTZ,
+    finished_at     TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finding_src_reports_active
+    ON finding_src_reports(task_id, finding_id) WHERE status IN ('pending','running');
+CREATE INDEX IF NOT EXISTS idx_finding_src_reports_task_finding
+    ON finding_src_reports(task_id, finding_id, id DESC);
+

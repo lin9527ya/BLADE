@@ -58,11 +58,20 @@ export const MCP_CATALOG: MCPCatalogItem[] = [
   {
     name: "burp",
     title: "Burp Suite MCP",
-    desc: "把 Burp 的 sitemap / 主动扫描 / Repeater 交给 agent。BLADE 自带 MITM 记录与拦截，Burp 的扫描器与生态是差异面。",
+    desc: "把 Burp 的 sitemap / 主动扫描 / Repeater / Proxy 历史流量交给 agent，并支持作为 SRC 报告流量源与数据包截图。",
     transport: "sse",
     url: "http://127.0.0.1:9876/sse",
     needs: "Burp 常驻，并安装官方 MCP 扩展（扩展里会给出实际的 host/port）",
-    note: "端口以 Burp 扩展里显示的为准；不同版本可能是 http 而非 sse，按实际改。",
+    note: "端口以 Burp 扩展里显示的为准；不同版本可能是 http 而非 sse。若与 BLADE 同机（127.0.0.1），启动 BLADE 需设置 BLADE_MCP_ALLOW_LOCAL=1。",
+  },
+  {
+    name: "yakit",
+    title: "Yakit MCP",
+    desc: "接入 Yakit 内置 Yak MCP：检索 HTTP 历史流量（POST/响应原包）、Web Fuzzer 与抓包详情，用于生成 SRC 报告与数据包截图。",
+    transport: "sse",
+    url: "http://127.0.0.1:11432/sse",
+    needs: "Yakit 客户端开启「设置 → 实验性功能 → Yak MCP」（默认监听 127.0.0.1:11432/sse）",
+    note: "不同版本端口可能为 sse 或 http（/mcp）；若与 BLADE 部署在同一主机（127.0.0.1），启动 BLADE 时需设置 BLADE_MCP_ALLOW_LOCAL=1。",
   },
   {
     name: "shodan",

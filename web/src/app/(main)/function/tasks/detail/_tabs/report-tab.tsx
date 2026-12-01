@@ -8,10 +8,15 @@ import { toast } from "sonner";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/utils";
 
+import { SrcReportPanel } from "./_components/src-report-panel";
+
 export function ReportTab({ taskId }: { taskId: string }) {
+  const [reportType, setReportType] = React.useState<"pentest" | "src">("pentest");
+  const [srcOpenPulse, setSrcOpenPulse] = React.useState(0);
   const [report, setReport] = React.useState<string>("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
@@ -108,29 +113,53 @@ export function ReportTab({ taskId }: { taskId: string }) {
     );
   }
 
+  function switchReportType(next: string) {
+    if (next === "src") {
+      setReportType("src");
+      setSrcOpenPulse((v) => v + 1);
+      return;
+    }
+    setReportType("pentest");
+  }
+
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between">
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <FileTextIcon className="size-4" /> 渗透测试报告（Markdown）
-        </CardTitle>
-        <div className="flex gap-2">
-          {report && (
-            <>
-              <Button size="sm" variant="outline" onClick={() => download("md")} disabled={downloading !== null}>
-                <FileDownIcon /> {downloading === "md" ? "下载中…" : "Markdown"}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => download("docx")} disabled={downloading !== null}>
-                <FileDownIcon /> {downloading === "docx" ? "下载中…" : "DOCX"}
-              </Button>
-              <Button size="sm" variant="outline" onClick={copy}>
-                {copied ? <CheckIcon /> : <CopyIcon />} 复制
-              </Button>
-            </>
-          )}
-        </div>
-      </CardHeader>
-      <CardContent>{content}</CardContent>
-    </Card>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs value={reportType} onValueChange={switchReportType}>
+          <TabsList>
+            <TabsTrigger value="pentest">渗透测试报告</TabsTrigger>
+            <TabsTrigger value="src">SRC 报告</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+
+      {reportType === "pentest" ? (
+        <Card>
+          <CardHeader className="flex-row items-center justify-between">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <FileTextIcon className="size-4" /> 渗透测试报告（Markdown）
+            </CardTitle>
+            <div className="flex gap-2">
+              {report && (
+                <>
+                  <Button size="sm" variant="outline" onClick={() => download("md")} disabled={downloading !== null}>
+                    <FileDownIcon /> {downloading === "md" ? "下载中…" : "Markdown"}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => download("docx")} disabled={downloading !== null}>
+                    <FileDownIcon /> {downloading === "docx" ? "下载中…" : "DOCX"}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={copy}>
+                    {copied ? <CheckIcon /> : <CopyIcon />} 复制
+                  </Button>
+                </>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent>{content}</CardContent>
+        </Card>
+      ) : (
+        <SrcReportPanel taskId={taskId} openPulse={srcOpenPulse} />
+      )}
+    </div>
   );
 }

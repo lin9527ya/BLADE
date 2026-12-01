@@ -3,6 +3,10 @@ package report
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"strconv"
 	"strings"
 )
@@ -13,32 +17,58 @@ import (
 // always produce a submittable document; the version styled by the user's
 // render_docx.py remains available from the exported .md.
 func SrcDOCX(in SrcInput) ([]byte, error) {
-	return docxPackage(docxDocument(in))
+	return docxPackage(docxDocument(in), nil)
 }
 
 // FullDOCX renders the full task report Markdown as a .docx. It reuses the same
 // standard-library-only OOXML package as SrcDOCX; the Markdown subset emitted by
 // report.Markdown (headings, lists, code fences, rules, paragraphs) is enough.
 func FullDOCX(markdown string) ([]byte, error) {
-	return docxPackage(docxFullDocument(markdown))
+	return FullDOCXWithImages(markdown, nil)
 }
 
-func docxPackage(document string) ([]byte, error) {
+// FullDOCXWithImages renders Markdown (including standalone `![alt](url)` image lines)
+// into a .docx package using embedded OOXML media parts when loadImage returns valid
+// PNG/JPEG bytes.
+func FullDOCXWithImages(markdown string, loadImage func(imgURL string) ([]byte, error)) ([]byte, error) {
+	document, media := docxFullDocument(markdown, loadImage)
+	return docxPackage(document, media)
+}
+
+type docxMediaPart struct {
+	relID       string
+	archivePath string // relative to zip root, e.g. word/media/image1.png
+	target      string // relative to word/, e.g. media/image1.png
+	ext         string
+	mimeType    string
+	data        []byte
+}
+
+func docxPackage(document string, media []docxMediaPart) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	files := []struct{ name, body string }{
-		{"[Content_Types].xml", docxContentTypes},
-		{"_rels/.rels", docxRootRels},
-		{"word/_rels/document.xml.rels", docxDocRels},
-		{"word/styles.xml", docxStyles},
-		{"word/document.xml", document},
+	files := []struct {
+		name string
+		body []byte
+	}{
+		{"[Content_Types].xml", []byte(buildDocxContentTypes(media))},
+		{"_rels/.rels", []byte(docxRootRels)},
+		{"word/_rels/document.xml.rels", []byte(buildDocxDocRels(media))},
+		{"word/styles.xml", []byte(docxStyles)},
+		{"word/document.xml", []byte(document)},
+	}
+	for _, m := range media {
+		files = append(files, struct {
+			name string
+			body []byte
+		}{m.archivePath, m.data})
 	}
 	for _, f := range files {
 		w, err := zw.Create(f.name)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := w.Write([]byte(f.body)); err != nil {
+		if _, err := w.Write(f.body); err != nil {
 			return nil, err
 		}
 	}
@@ -50,13 +80,15 @@ func docxPackage(document string) ([]byte, error) {
 
 // docxFullDocument converts the report Markdown subset into a WordprocessingML
 // body. Fenced code keeps the shaded SrcCode style; headings reuse SrcTitle /
-// SrcHeading; `---` becomes the existing rule paragraph. Unknown lines (tables,
-// callouts) fall back to normal paragraphs so no content is dropped.
-func docxFullDocument(markdown string) string {
+// SrcHeading; `---` becomes the existing rule paragraph; standalone image lines
+// `![alt](url)` embed inline drawings when loadImage provides bytes.
+func docxFullDocument(markdown string, loadImage func(imgURL string) ([]byte, error)) (string, []docxMediaPart) {
 	var b strings.Builder
+	var media []docxMediaPart
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
-	b.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)
+	b.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>`)
 	inCode := false
+	nextImgIdx := 0
 	for _, raw := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
 		line := strings.TrimRight(raw, "\r")
 		trimmed := strings.TrimSpace(line)
@@ -71,6 +103,24 @@ func docxFullDocument(markdown string) string {
 			continue
 		}
 		if trimmed == "" {
+			continue
+		}
+		if m := markdownImageRe.FindStringSubmatch(trimmed); len(m) >= 3 && m[0] == trimmed {
+			alt := strings.TrimSpace(m[1])
+			imgURL := strings.TrimSpace(m[2])
+			if loadImage != nil {
+				if rawImg, err := loadImage(imgURL); err == nil && len(rawImg) > 0 {
+					if part, cx, cy, ok := prepareDocxMediaPart(nextImgIdx+1, rawImg); ok {
+						nextImgIdx++
+						media = append(media, part)
+						b.WriteString(docxDrawingPara(part.relID, nextImgIdx, alt, cx, cy))
+						continue
+					}
+				}
+			}
+			if alt != "" {
+				b.WriteString(docxPara("SrcMeta", "[截图："+alt+"]"))
+			}
 			continue
 		}
 		if isDocxRule(trimmed) {
@@ -96,7 +146,51 @@ func docxFullDocument(markdown string) string {
 	}
 	b.WriteString(`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`)
 	b.WriteString(`</w:body></w:document>`)
-	return b.String()
+	return b.String(), media
+}
+
+func prepareDocxMediaPart(idx int, raw []byte) (docxMediaPart, int64, int64, bool) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return docxMediaPart{}, 0, 0, false
+	}
+	ext, mimeType := "", ""
+	switch format {
+	case "png":
+		ext, mimeType = "png", "image/png"
+	case "jpeg":
+		ext, mimeType = "jpg", "image/jpeg"
+	default:
+		return docxMediaPart{}, 0, 0, false
+	}
+	// A4 printable width with 1in margins ≈ 6.27 inches = 5,733,000 EMU.
+	const maxWidthEMU int64 = 5600000
+	const emuPerPx int64 = 9525
+	cx := int64(cfg.Width) * emuPerPx
+	cy := int64(cfg.Height) * emuPerPx
+	if cx > maxWidthEMU {
+		cy = cy * maxWidthEMU / cx
+		cx = maxWidthEMU
+	}
+	if cy <= 0 {
+		cy = 100000
+	}
+	relID := fmt.Sprintf("rIdImg%d", idx)
+	filename := fmt.Sprintf("image%d.%s", idx, ext)
+	return docxMediaPart{
+		relID:       relID,
+		archivePath: "word/media/" + filename,
+		target:      "media/" + filename,
+		ext:         ext,
+		mimeType:    mimeType,
+		data:        raw,
+	}, cx, cy, true
+}
+
+func docxDrawingPara(relID string, docPrID int, alt string, cx, cy int64) string {
+	escAlt := docxEscape(alt)
+	return fmt.Sprintf(`<w:p><w:pPr><w:spacing w:before="80" w:after="120"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="%d" cy="%d"/><wp:docPr id="%d" name="Image %d" descr="%s"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="%d" name="Image %d"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="%s"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`,
+		cx, cy, docPrID, docPrID, escAlt, docPrID, docPrID, relID, cx, cy)
 }
 
 func isDocxRule(s string) bool {
@@ -140,23 +234,42 @@ func docxStripInline(s string) string {
 	return strings.TrimSpace(s)
 }
 
-const docxContentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-<Default Extension="xml" ContentType="application/xml"/>
-<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-</Types>`
+func buildDocxContentTypes(media []docxMediaPart) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
+	b.WriteString(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`)
+	b.WriteString(`<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>`)
+	b.WriteString(`<Default Extension="xml" ContentType="application/xml"/>`)
+	seenExt := map[string]bool{}
+	for _, m := range media {
+		if seenExt[m.ext] {
+			continue
+		}
+		seenExt[m.ext] = true
+		fmt.Fprintf(&b, `<Default Extension="%s" ContentType="%s"/>`, m.ext, m.mimeType)
+	}
+	b.WriteString(`<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>`)
+	b.WriteString(`<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>`)
+	b.WriteString(`</Types>`)
+	return b.String()
+}
 
 const docxRootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>`
 
-const docxDocRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>`
+func buildDocxDocRels(media []docxMediaPart) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
+	b.WriteString(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`)
+	b.WriteString(`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`)
+	for _, m := range media {
+		fmt.Fprintf(&b, `<Relationship Id="%s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="%s"/>`, m.relID, m.target)
+	}
+	b.WriteString(`</Relationships>`)
+	return b.String()
+}
 
 // docxStyles: minimal style set — Normal (CJK font), 标题, 小节标题, 元信息, 代码块
 // （等宽 + 浅灰底）；分隔线用段落下边框实现。字体名按 Word 惯例（微软雅黑/Consolas）。

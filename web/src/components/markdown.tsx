@@ -21,6 +21,14 @@ const components: Components = {
   a: ({ node, ...p }) => (
     <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" {...p} />
   ),
+  img: ({ node, alt, ...p }) => (
+    <img
+      alt={alt ?? ""}
+      loading="lazy"
+      className="my-2 max-h-[560px] w-auto max-w-full rounded-md border bg-background object-contain shadow-xs"
+      {...p}
+    />
+  ),
   hr: () => <hr className="my-2 border-border" />,
   blockquote: ({ node, ...p }) => (
     <blockquote className="my-1 border-border border-l-2 pl-2.5 text-muted-foreground" {...p} />

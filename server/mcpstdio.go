@@ -410,26 +410,33 @@ func (c *stdioMCPClient) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 				if err != nil {
 					return actool.Errorf("Error: " + err.Error()), nil
 				}
-				var callRes struct {
-					Content []struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-					} `json:"content"`
-					IsError bool `json:"isError"`
-				}
-				if err := json.Unmarshal(raw, &callRes); err != nil {
-					return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
-				}
-				var text strings.Builder
-				for _, blk := range callRes.Content {
-					text.WriteString(blk.Text)
+				text, _, isErr, perr := mcphttp.ParseToolCallResult(raw)
+				if perr != nil {
+					return actool.Errorf("Error: " + perr.Error()), nil
 				}
 				return actool.Result{
-					Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text.String()))},
-					IsError: callRes.IsError,
+					Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))},
+					IsError: isErr,
 				}, nil
 			},
 		}))
 	}
 	return out, nil
+}
+
+// CallDetailed invokes one stdio MCP tool directly (used by backend services such as
+// hybrid SRC packet screenshot capture) and returns parsed text + image blocks.
+func (c *stdioMCPClient) CallDetailed(ctx context.Context, tool string, args any) (string, []mcphttp.ImageBlock, error) {
+	raw, err := c.callGuarded(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
+	if err != nil {
+		return "", nil, err
+	}
+	text, images, isErr, err := mcphttp.ParseToolCallResult(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	if isErr {
+		return text, images, fmt.Errorf("mcp tool %q error: %s", tool, text)
+	}
+	return text, images, nil
 }

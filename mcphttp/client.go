@@ -347,6 +347,48 @@ type remoteTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+type ImageBlock struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// ParseToolCallResult decodes a standard MCP tools/call result JSON payload into
+// combined text blocks, image blocks, and the isError flag.
+func ParseToolCallResult(raw json.RawMessage) (text string, images []ImageBlock, isError bool, err error) {
+	var res struct {
+		Content []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return "", nil, false, fmt.Errorf("bad MCP response: %w", err)
+	}
+	var b strings.Builder
+	for _, blk := range res.Content {
+		switch blk.Type {
+		case "image":
+			if strings.TrimSpace(blk.Data) != "" {
+				mime := strings.TrimSpace(blk.MimeType)
+				if mime == "" {
+					mime = "image/png"
+				}
+				images = append(images, ImageBlock{MimeType: mime, Data: strings.TrimSpace(blk.Data)})
+				if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+					b.WriteByte('\n')
+				}
+				fmt.Fprintf(&b, "[MCP image returned: %s, %d base64 chars]", mime, len(strings.TrimSpace(blk.Data)))
+			}
+		default:
+			b.WriteString(blk.Text)
+		}
+	}
+	return b.String(), images, res.IsError, nil
+}
+
 func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 	schema := rt.InputSchema
 	if schema == nil {
@@ -369,26 +411,33 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			var res struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
-			}
-			if err := json.Unmarshal(raw, &res); err != nil {
-				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
-			}
-			var text string
-			for _, blk := range res.Content {
-				text += blk.Text
+			text, _, isErr, perr := ParseToolCallResult(raw)
+			if perr != nil {
+				return actool.Errorf("Error: " + perr.Error()), nil
 			}
 			// 与内置/自定义工具一致：超长输出走 Capture——按会话 MaxOutputChars（默认
 			// 30000）截断，配了 ToolOutputDir 时全量溢写到磁盘只留 head + 指针，避免大
 			// MCP 结果整段灌爆上下文。
-			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
+			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: isErr}, nil
 		},
 	})
+}
+
+// CallDetailed invokes one tool directly (bypassing AskUser) and returns both its
+// concatenated text output and any image content blocks produced by the MCP server.
+func (c *Client) CallDetailed(ctx context.Context, tool string, args any) (string, []ImageBlock, error) {
+	raw, err := c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
+	if err != nil {
+		return "", nil, err
+	}
+	text, images, isErr, err := ParseToolCallResult(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	if isErr {
+		return text, images, fmt.Errorf("mcp tool %q error: %s", tool, text)
+	}
+	return text, images, nil
 }
 
 // Call invokes one tool and returns the concatenated text of its content blocks
@@ -396,28 +445,8 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 // from Tools(), this bypasses the agent permission (AskUser) layer — it is meant
 // for backend batch jobs (e.g. asset sync) that call MCP tools programmatically.
 func (c *Client) Call(ctx context.Context, tool string, args any) (string, error) {
-	raw, err := c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
-	if err != nil {
-		return "", err
-	}
-	var res struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", fmt.Errorf("bad MCP response: %w", err)
-	}
-	var text strings.Builder
-	for _, blk := range res.Content {
-		text.WriteString(blk.Text)
-	}
-	if res.IsError {
-		return text.String(), fmt.Errorf("mcp tool %q error: %s", tool, text.String())
-	}
-	return text.String(), nil
+	text, _, err := c.CallDetailed(ctx, tool, args)
+	return text, err
 }
 
 // Alive reports whether the underlying transport session is still live.
