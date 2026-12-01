@@ -264,6 +264,59 @@ var (
 	scopeDomainRe = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com\.cn|net\.cn|org\.cn|gov\.cn|edu\.cn|com|net|org|cn|io|gov|edu|mil|info|biz|me|co|top|xyz|shop|app|dev|tech|site|online|store|club|vip|pro|cc|tv|us|uk|jp|kr|de|fr|ru|hk|tw|sg|in|au|br|nl|eu|asia)\b`)
 )
 
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+func isASCIIAlpha(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+func isProductIdentChar(b byte) bool {
+	return isASCIIAlpha(b) || isASCIIDigit(b) || b == '-' || b == '_'
+}
+
+// isNonTargetIPContext filters false-positive dotted-quads such as RFC 9110
+// User-Agent product versions (Chrome/120.0.0.0, Edg/121.0.2277.83) and 5+ segment
+// numeric versions/OIDs (1.3.6.1.4.1), while keeping real IPs in URLs (//1.2.3.4),
+// /dev/tcp/1.2.3.4, path-embedded IPs (/api/1.2.3.4), host:port (1.2.3.4:8080),
+// and CIDRs (1.2.3.4/24).
+func isNonTargetIPContext(text string, start, end int, m string) bool {
+	// Reject partial matches inside 5+ segment dotted numbers/OIDs (1.2.3.4.5).
+	if end+1 < len(text) && text[end] == '.' && isASCIIDigit(text[end+1]) {
+		return true
+	}
+	if start >= 2 && text[start-1] == '.' && isASCIIDigit(text[start-2]) {
+		return true
+	}
+	if strings.Contains(m, "/") {
+		return false
+	}
+	if end < len(text) && text[end] == ':' && end+1 < len(text) && isASCIIDigit(text[end+1]) {
+		return false
+	}
+	// Product/Major.Minor.Build.Patch (e.g. Chrome/120.0.0.0): single slash
+	// preceded by a single-label [A-Za-z0-9_-]+ product identifier containing at
+	// least one letter, and not nested after '/', '.', ':', or '@'.
+	if start < 2 || text[start-1] != '/' || text[start-2] == '/' {
+		return false
+	}
+	k := start - 1
+	hasLetter := false
+	for k > 0 && isProductIdentChar(text[k-1]) {
+		k--
+		if isASCIIAlpha(text[k]) {
+			hasLetter = true
+		}
+	}
+	if !hasLetter || k == start-1 {
+		return false
+	}
+	if k > 0 {
+		switch text[k-1] {
+		case '/', '.', ':', '@':
+			return false
+		}
+	}
+	return true
+}
+
 // localTargets are never treated as out-of-scope targets: loopback and the
 // machine's own proxy surface are part of the platform, not the engagement.
 func localTarget(host string) bool {
@@ -334,7 +387,11 @@ func ExtractTargetsDetailed(cmd string) []TargetHit {
 		for _, m := range scopeURLRe.FindAllStringSubmatch(text, -1) {
 			add(m[1], source)
 		}
-		for _, m := range scopeIPRe.FindAllString(text, -1) {
+		for _, idx := range scopeIPRe.FindAllStringIndex(text, -1) {
+			m := text[idx[0]:idx[1]]
+			if isNonTargetIPContext(text, idx[0], idx[1], m) {
+				continue
+			}
 			if strings.Contains(m, "/") {
 				if _, _, err := net.ParseCIDR(m); err == nil {
 					add(m, source)
