@@ -57,6 +57,11 @@ type SchedulingReport struct {
 }
 
 func (s *ExplorationStore) rankedFrontier(limit int, now time.Time) ([]*Node, error) {
+	candidates, _, _, err := s.rankedFrontierWithSignals(limit, now)
+	return candidates, err
+}
+
+func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) ([]*Node, map[int64]string, IntentDispatchSignals, error) {
 	candidateLimit := limit * 6
 	if candidateLimit < 120 {
 		candidateLimit = 120
@@ -66,12 +71,12 @@ func (s *ExplorationStore) rankedFrontier(limit int, now time.Time) ([]*Node, er
 	}
 	candidates, err := s.Frontier(candidateLimit)
 	if err != nil {
-		return nil, err
+		return nil, nil, IntentDispatchSignals{}, err
 	}
 	if len(candidates) == candidateLimit {
 		extra, err := s.frontierDivergentTail(candidates, limit)
 		if err != nil {
-			return nil, err
+			return nil, nil, IntentDispatchSignals{}, err
 		}
 		candidates = append(candidates, extra...)
 	}
@@ -81,11 +86,11 @@ func (s *ExplorationStore) rankedFrontier(limit int, now time.Time) ([]*Node, er
 	}
 	routes, err := s.IntentRoutes(ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, IntentDispatchSignals{}, err
 	}
 	active, err := s.DependencyActiveSources(ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, IntentDispatchSignals{}, err
 	}
 	focus, _ := s.GetExplorationFocus()
 	signals, _ := s.IntentDispatchSignals(ids, routes)
@@ -130,7 +135,87 @@ func (s *ExplorationStore) rankedFrontier(limit int, now time.Time) ([]*Node, er
 			n.Schedule.WaitReasons = append(n.Schedule.WaitReasons, "advisory_dependency")
 		}
 	}
-	return candidates, nil
+	return candidates, routes, signals, nil
+}
+
+// BreadthReserveSlots returns the number of concurrent worker slots forcibly
+// reserved for independent non-dominant routes when multi-worker capacity exists.
+func BreadthReserveSlots(workers int) int {
+	if workers < 3 {
+		return 0
+	}
+	reserve := workers / 4
+	if reserve < 1 {
+		reserve = 1
+	}
+	if reserve > 2 {
+		reserve = 2
+	}
+	return reserve
+}
+
+// applyBreadthSlotReservation prevents one dominant route from occupying every
+// concurrent worker when qualifying alternative routes (Priority >= 4, not
+// cooled by 5 consecutive empty runs, no active dependency wait) are queued.
+// Falls back cleanly to the unmodified ranked slice if no alternative qualifies.
+func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signals IntentDispatchSignals, workers int) []*Node {
+	reserve := BreadthReserveSlots(workers)
+	if reserve <= 0 || len(ranked) <= 1 || ranked[0] == nil {
+		return ranked
+	}
+	maxPerRoute := workers - reserve
+	if maxPerRoute < 1 {
+		maxPerRoute = 1
+	}
+	headRoute := routes[ranked[0].ID]
+	if signals.RunningByRoute[headRoute] < maxPerRoute {
+		return ranked
+	}
+	bestIdleIdx := -1
+	bestActiveIdx := -1
+	for i := 1; i < len(ranked); i++ {
+		cand := ranked[i]
+		if cand == nil || cand.Priority < 4 {
+			continue
+		}
+		if cand.Schedule != nil && cand.Schedule.Components.Dependency < 0 {
+			continue
+		}
+		r := routes[cand.ID]
+		if r == headRoute || signals.RouteMomentum[r] <= -40 {
+			continue
+		}
+		rc := signals.RunningByRoute[r]
+		if rc >= maxPerRoute {
+			continue
+		}
+		if rc == 0 {
+			bestIdleIdx = i
+			break
+		}
+		if bestActiveIdx < 0 || rc < signals.RunningByRoute[routes[ranked[bestActiveIdx].ID]] {
+			bestActiveIdx = i
+		}
+	}
+	pick := bestIdleIdx
+	if pick < 0 {
+		pick = bestActiveIdx
+	}
+	if pick < 0 {
+		return ranked
+	}
+	out := make([]*Node, 0, len(ranked))
+	picked := ranked[pick]
+	if picked.Schedule != nil {
+		picked.Schedule.SelectionReason = "breadth_slot_reserve"
+	}
+	out = append(out, picked)
+	for i, n := range ranked {
+		if i != pick {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func payloadAssetIDs(p map[string]any) []int64 {
@@ -189,7 +274,8 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		}
 	}
 	c.YieldMomentum = signals.AncestryBonus[n.ID] + signals.RouteMomentum[route]
-	if running := signals.RunningByRoute[route]; running > 0 {
+	running := signals.RunningByRoute[route]
+	if running > 0 {
 		c.Congestion = -float64(running) * 25
 	}
 	// Only spread unexplored equal routes in pure explore mode; never penalize
@@ -209,8 +295,18 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	totalScore := c.Priority + c.Focus + c.Goal + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
 	// Quantize structural value into 100-pt tiers so same-tier FairWait imposes a
 	// strict weak order without ever allowing stale low-priority items to preempt
-	// focused or high-priority deep-exploitation steps.
-	tier := int(math.Floor((c.Priority + c.Focus + c.YieldMomentum + c.Dependency + c.Restart) / 100.0))
+	// focused or high-priority deep-exploitation steps. Excess per-route running
+	// (>=2) applies tier damping, and long-waited healthy explore branches (>=30m,
+	// P>=4) earn +1 tier promotion so they do not starve indefinitely across tiers.
+	excessCongestion := 0.0
+	if running >= 2 {
+		excessCongestion = -float64(running-1) * 100
+	}
+	fairPromotion := 0.0
+	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 {
+		fairPromotion = 100
+	}
+	tier := int(math.Floor((c.Priority + c.Focus + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion) / 100.0))
 
 	fair := frontierOverdue(n, now)
 	reason := "score_then_id"

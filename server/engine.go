@@ -2879,18 +2879,24 @@ const (
 	// branches out of the queue without a fresh planner decision. A planner
 	// that still wants the deep-dive re-asserts the focus and renews this lease.
 	focusDeepenTTL = 20 * time.Minute
+	// focusDeepenMaxAge caps total continuous deepen duration even when periodic
+	// intent additions renew updated_at, forcing a periodic explore rebalance.
+	focusDeepenMaxAge = 40 * time.Minute
 	// focusStallGrace gives a freshly set deepen focus time to enqueue work
 	// before a route with zero open/running intents is treated as stalled.
 	focusStallGrace = 8 * time.Minute
+	// deepenIdleUnparkGrace waits briefly when a serial deepen chain leaves
+	// remaining worker slots idle before auto-unparking paused deferred branches.
+	deepenIdleUnparkGrace = 90 * time.Second
 	// focusCheckEvery throttles the focus lifecycle DB read behind the
 	// dispatcher's 800ms ticker.
 	focusCheckEvery = 30 * time.Second
 )
 
 // maybeExpireFocus releases a deepen focus that has outlived its lease: either
-// it is older than focusDeepenTTL, or its focus route has had no open/running
-// work for focusStallGrace. Parked breadth branches then resume even while
-// every worker is busy, instead of waiting for the whole task to go idle.
+// it is older than focusDeepenTTL / focusDeepenMaxAge, or its focus route has
+// had no open/running work for focusStallGrace. Also resets to explore even when
+// parked == 0 so non-parked routes no longer suffer -80 suppression indefinitely.
 func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 	if e == nil || t == nil || t.Store == nil {
 		return false
@@ -2909,15 +2915,15 @@ func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 	if err != nil || focus.Mode != db.ExploreModeDeepen || !focus.HasTargets() {
 		return false
 	}
-	parked, err := t.Store.CountDeferredParkedIntents()
-	if err != nil || parked <= 0 {
-		return false
-	}
 	reason := ""
-	age, known := focus.Age(time.Now())
+	nowTime := time.Now()
+	age, known := focus.Age(nowTime)
+	deepenAge, deepenKnown := focus.DeepenAge(nowTime)
 	switch {
 	case !known:
 		reason = "deepen 焦点缺少有效更新时间，按过期处理"
+	case deepenKnown && deepenAge >= focusDeepenMaxAge:
+		reason = fmt.Sprintf("deepen 连续聚焦已达 %s 上限", deepenAge.Round(time.Minute))
 	case age >= focusDeepenTTL:
 		reason = fmt.Sprintf("deepen 焦点已持续 %s，超过 TTL", age.Round(time.Minute))
 	default:
@@ -2941,7 +2947,19 @@ func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 	}); err != nil {
 		return false
 	}
-	return e.unparkFocusBranches(t, limit, reason)
+	t.deepenIdleSince.Store(0)
+	if parked, perr := t.Store.CountDeferredParkedIntents(); perr == nil && parked > 0 {
+		return e.unparkFocusBranches(t, limit, reason)
+	}
+	log.Printf("[worker] task %s %s，切回探索模式", t.ID, reason)
+	e.emitActivity(t, db.Activity{
+		Worker:  "system",
+		Kind:    "text",
+		Summary: reason + "，已切回广度探索模式",
+	})
+	t.Notify()
+	t.NotifyWorkers()
+	return true
 }
 
 // unparkFocusBranches restores deferred_for_focus intents and wakes the planner
@@ -2965,10 +2983,15 @@ func (e *Engine) unparkFocusBranches(t *Task, slots int, reason string) bool {
 }
 
 func (e *Engine) tryUnparkDeferredForFocus(t *Task, limit int) bool {
+	return e.tryUnparkDeferredForFocusAt(t, limit, time.Now())
+}
+
+func (e *Engine) tryUnparkDeferredForFocusAt(t *Task, limit int, now time.Time) bool {
 	if e == nil || t == nil || t.Store == nil {
 		return false
 	}
 	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID)) || e.isSettling(t.ID) {
+		t.deepenIdleSince.Store(0)
 		return false
 	}
 	if limit <= 0 {
@@ -2976,26 +2999,35 @@ func (e *Engine) tryUnparkDeferredForFocus(t *Task, limit int) bool {
 	}
 	snap, err := t.Store.IntentDispatchSnapshot()
 	if err != nil || snap.Claimable > 0 || snap.Running >= limit {
+		t.deepenIdleSince.Store(0)
 		return false
 	}
 	parked, err := t.Store.CountDeferredParkedIntents()
 	if err != nil || parked <= 0 {
+		t.deepenIdleSince.Store(0)
 		return false
 	}
 	focus, ferr := t.Store.GetExplorationFocus()
-	if snap.Running > 0 {
-		// In deepen mode with active workers running, leave parked backup branches to
-		// Planner (guided by the idle-slot banner) so outer breadth doesn't steal slots
-		// out from under an expanding breakthrough; in explore mode fill idle slots.
-		if ferr == nil && focus.Mode == db.ExploreModeDeepen {
-			return false
+	if ferr == nil && focus.Mode == db.ExploreModeDeepen {
+		if snap.Running > 0 {
+			// In deepen mode with active serial work leaving other workers idle, give
+			// Planner a brief grace window first, then unpark deferred breadth branches.
+			nowUnix := now.Unix()
+			if since := t.deepenIdleSince.Load(); since == 0 {
+				t.deepenIdleSince.CompareAndSwap(0, nowUnix)
+				return false
+			} else if now.Sub(time.Unix(since, 0)) < deepenIdleUnparkGrace {
+				return false
+			}
+			t.deepenIdleSince.Store(0)
+			return e.unparkFocusBranches(t, limit-snap.Running, fmt.Sprintf("deepen 串行聚焦存在空闲槽位超 %s", deepenIdleUnparkGrace))
 		}
-	} else if ferr == nil && focus.Mode == db.ExploreModeDeepen {
 		_ = t.Store.SetExplorationFocus(db.ExplorationFocus{
 			Mode:   db.ExploreModeExplore,
 			Reason: "焦点路径暂无可执行工作，切回探索模式",
 		})
 	}
+	t.deepenIdleSince.Store(0)
 	return e.unparkFocusBranches(t, limit-snap.Running, "当前聚焦队列已排干")
 }
 
@@ -3015,8 +3047,9 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		// long-task output; fresh branches never enter this subset.
 		fr, _ = t.Store.FrontierForIDs(ids)
 	} else {
-		fr, _ = t.Store.FrontierForSlot("", nil, db.DispatchBatchSize)
-		t.UpdateQueueWatermark(len(fr), e.taskConcurrencyLimit(t))
+		limit := e.taskConcurrencyLimit(t)
+		fr, _ = t.Store.FrontierForConcurrency(db.DispatchBatchSize, limit)
+		t.UpdateQueueWatermark(len(fr), limit)
 	}
 	for _, in := range fr {
 		workerName := fmt.Sprintf("worker#%d", in.ID)

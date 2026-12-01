@@ -274,3 +274,31 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 		t.Fatalf("expected deepen focus lease to auto-renew (<1m), got ok=%v age=%v", ok, age)
 	}
 }
+
+func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12, routeBacklogCap=6, freshRouteSlack=2
+	goalID, err := ts.AddGoal(map[string]any{"text": "覆盖与突破兼顾"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Saturate 6 live intents on "hot-route" and 6 live intents on "warm-route" (claimable=13 incl seed >= hardCap 12).
+	for i := 0; i < 6; i++ {
+		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("hot %d", i), "risk_area": "rce", "contract": map[string]any{"route": "hot-route"}, "goal_id": goalID}, 8, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("warm %d", i), "contract": map[string]any{"route": "warm-route"}, "goal_id": goalID}, 5, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Breakthrough priority=9 on already-saturated "hot-route" (>= 6 live) must be blocked past hardCap.
+	hotOverOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"第7条同路线堆叠","route":"hot-route","goal_id":%d,"priority":9}`, goalID))
+	if !strings.Contains(hotOverOut, "活跃积压已达上限") {
+		t.Fatalf("expected per-route cap rejection for saturated hot-route, got: %s", hotOverOut)
+	}
+	// A brand-new independent route ("brand-new-auth", 0 live, priority=5) gets the fresh breadth bypass even at hardCap.
+	freshOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"全新独立认证绕过入口","route":"brand-new-auth","goal_id":%d,"priority":5}`, goalID))
+	if !strings.HasPrefix(freshOut, "intent created:") || !strings.Contains(freshOut, "广度保留名额") {
+		t.Fatalf("expected fresh-route breadth bypass with warning, got: %s", freshOut)
+	}
+}

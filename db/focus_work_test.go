@@ -152,6 +152,9 @@ func TestRenewExplorationFocusLease(t *testing.T) {
 	if age, ok := renewed.Age(time.Now()); !ok || age > time.Minute {
 		t.Fatalf("expected renewed age <1m, got ok=%v age=%v", ok, age)
 	}
+	if renewed.DeepenStartedAt == "" || renewed.DeepenStartedAt != staleFocus.DeepenStartedAt {
+		t.Fatalf("RenewExplorationFocusLease must preserve DeepenStartedAt: got %q want %q", renewed.DeepenStartedAt, staleFocus.DeepenStartedAt)
+	}
 }
 
 func TestConfirmedFindingSeverityRewardsAndExplorationCount(t *testing.T) {
@@ -249,5 +252,81 @@ func TestConfirmedFindingSeverityRewardsAndExplorationCount(t *testing.T) {
 	}
 	if cnt != 1 {
 		t.Fatalf("CountClaimableUnlinkedExploration() = %d, want 1", cnt)
+	}
+}
+
+func TestRouteMomentumFiveConsecutiveEmptyOverridesBreakthrough(t *testing.T) {
+	d, s := intentLeaseFixture(t)
+	var taskID int64
+	if err := d.QueryRow(`SELECT id FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	goalID, err := s.AddGoal(map[string]any{"text": "验证连败冷却"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Route earns one early confirmed high finding (+80 route momentum).
+	winIntent, err := s.AddIntentGraph(map[string]any{"summary": "initial hit", "risk_area": "hot-chain", "goal_id": goalID}, 7, nil, "planner", []IntentEdge{{From: goalID, Rel: RelSpawns}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetNodeState(winIntent, "done"); err != nil {
+		t.Fatal(err)
+	}
+	fNode, err := s.AddNode(KindFinding, map[string]any{"summary": "early rce", "severity": "high"}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(winIntent, RelYields, fNode); err != nil {
+		t.Fatal(err)
+	}
+	fID, err := d.AddFinding(taskID, fNode, "rce", "early rce", "high", "summary", "evidence", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetFindingStatus(fID, FindingConfirmed); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := s.AddIntentGraph(map[string]any{"summary": "next hot step", "risk_area": "hot-chain", "goal_id": goalID}, 7, nil, "planner", []IntentEdge{{From: goalID, Rel: RelSpawns}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addEmptyRun := func(state string, i int) {
+		t.Helper()
+		id, err := s.AddIntentGraph(map[string]any{"summary": "empty", "risk_area": "hot-chain", "goal_id": goalID}, 7, nil, "planner", []IntentEdge{{From: goalID, Rel: RelSpawns}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetNodeState(id, state); err != nil {
+			t.Fatal(err)
+		}
+		// Keep ordering strictly after pending and earlier runs via id order (auto-increment).
+		_ = i
+	}
+
+	// 4 consecutive empty runs must NOT trigger cooling yet (threshold is 5).
+	addEmptyRun("no_output", 1)
+	addEmptyRun("negative", 2)
+	addEmptyRun("exhausted", 3)
+	addEmptyRun("no_output", 4)
+	sig4, err := s.IntentDispatchSignals([]int64{pending}, map[int64]string{pending: "hot-chain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig4.RouteMomentum["hot-chain"] != 80 {
+		t.Fatalf("after 4 empties expected +80 momentum, got %v", sig4.RouteMomentum["hot-chain"])
+	}
+
+	// 5th consecutive empty run overrides lifetime breakthrough momentum -> -40 cooling.
+	addEmptyRun("no_output", 5)
+	sig5, err := s.IntentDispatchSignals([]int64{pending}, map[int64]string{pending: "hot-chain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig5.RouteMomentum["hot-chain"] != -40 {
+		t.Fatalf("after 5 consecutive empties expected -40 cooling momentum, got %v", sig5.RouteMomentum["hot-chain"])
 	}
 }

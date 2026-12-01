@@ -2693,36 +2693,60 @@ type intentContract struct {
 }
 
 func (t *ToolSet) addOneIntent(it intentItem) (int64, []string, error) {
-	id, warnings, _, _, err := t.addOneIntentWithBudget(it, -1, -1)
+	id, warnings, _, _, _, err := t.addOneIntentWithBudget(it, -1, -1, nil)
 	return id, warnings, err
 }
 
-// addOneIntentWithBudget 创建一条意图节点并连上游血缘，返回 id、告警、是否计入总可领及是否计入无目标探索占用。
-func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, exploreClaimableOverride int) (int64, []string, bool, bool, error) {
+func resolveIntentRouteKey(it intentItem, anchors, parents []int64) string {
+	if r := strings.ToLower(strings.TrimSpace(it.Route)); r != "" {
+		return r
+	}
+	if ra := strings.TrimSpace(it.RiskArea); ra != "" {
+		return db.NormalizeRiskArea(ra)
+	}
+	if len(anchors) > 0 && anchors[0] > 0 {
+		return fmt.Sprintf("asset:%d", anchors[0])
+	}
+	if len(parents) > 0 {
+		minP := parents[0]
+		for _, p := range parents[1:] {
+			if p > 0 && (minP <= 0 || p < minP) {
+				minP = p
+			}
+		}
+		if minP > 0 {
+			return fmt.Sprintf("parent:%d", minP)
+		}
+	}
+	return "unrouted"
+}
+
+// addOneIntentWithBudget 创建一条意图节点并连上游血缘，返回 id、告警、是否计入总可领、是否计入无目标探索占用及解析出的路由键。
+func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, exploreClaimableOverride int, routeCountsOverride map[string]int) (int64, []string, bool, bool, string, error) {
 	warnings := make([]string, 0)
 	if strings.TrimSpace(it.Summary) == "" {
-		return 0, warnings, false, false, fmt.Errorf("summary 不能为空")
+		return 0, warnings, false, false, "", fmt.Errorf("summary 不能为空")
 	}
 	// 目标归属是结构化契约：有 open goals 时必须绑定目标或显式声明
 	// goal_unlinked_reason；没有 open goals 时自动标记 no_open_goal。绝不静默
 	// 猜测“唯一目标”，否则 drift 统计会被贴标签掩盖。
 	goalID, goalPresent, gerr := parseIntentGoalRef(it.GoalID)
 	if gerr != nil {
-		return 0, warnings, false, false, gerr
+		return 0, warnings, false, false, "", gerr
 	}
 	reason := strings.ToLower(strings.TrimSpace(it.GoalUnlinkedReason))
 	note := strings.TrimSpace(it.GoalUnlinkedNote)
 	if goalPresent && reason != "" {
-		return 0, warnings, false, false, fmt.Errorf("goal_id 与 goal_unlinked_reason 只能二选一：服务目标就不要声明无目标")
+		return 0, warnings, false, false, "", fmt.Errorf("goal_id 与 goal_unlinked_reason 只能二选一：服务目标就不要声明无目标")
 	}
 	if reason != "" && !validGoalUnlinkedReason(reason) {
-		return 0, warnings, false, false, fmt.Errorf("goal_unlinked_reason 必须是 exploration|no_open_goal|seed|human_direct|cleanup（收到 %q）", reason)
+		return 0, warnings, false, false, "", fmt.Errorf("goal_unlinked_reason 必须是 exploration|no_open_goal|seed|human_direct|cleanup（收到 %q）", reason)
 	}
 	if !goalPresent && t.ts != nil {
 		openIDs, _ := t.ts.OpenGoalIDs()
 		switch {
 		case reason == "" && len(openIDs) > 0:
-			return 0, warnings, false, false, fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
+			return 0, warnings, false, false, "", fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
 		case reason == "":
 			reason = "no_open_goal"
 		case reason == "exploration" && len(openIDs) > 0:
@@ -2734,7 +2758,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			}
 			exploreCap := max(3, t.effectiveWorkerConcurrency())
 			if exploreClaimable >= exploreCap {
-				return 0, warnings, false, false, fmt.Errorf(
+				return 0, warnings, false, false, "", fmt.Errorf(
 					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason='exploration')待领数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id（若目标本身要求生成方案/报告也请填其 goal_id），或待现有探测返回后再拓展；若技术路径确已穷尽可评估 abandon_goal",
 					openIDs, exploreClaimable, exploreCap)
 			}
@@ -2745,13 +2769,13 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	if goalPresent {
 		goal, err := t.ts.GetNode(goalID)
 		if err != nil {
-			return 0, warnings, false, false, fmt.Errorf("goal_id %d 读取失败: %w", goalID, err)
+			return 0, warnings, false, false, "", fmt.Errorf("goal_id %d 读取失败: %w", goalID, err)
 		}
 		if goal == nil || goal.Kind != db.KindGoal {
-			return 0, warnings, false, false, fmt.Errorf("goal_id %d 必须是本任务的目标节点（关联任务目标只读）", goalID)
+			return 0, warnings, false, false, "", fmt.Errorf("goal_id %d 必须是本任务的目标节点（关联任务目标只读）", goalID)
 		}
 		if goal.State != "open" {
-			return 0, warnings, false, false, fmt.Errorf("目标 %d 当前状态是 %q：新意图只能服务未达成(open)的目标", goalID, goal.State)
+			return 0, warnings, false, false, "", fmt.Errorf("目标 %d 当前状态是 %q：新意图只能服务未达成(open)的目标", goalID, goal.State)
 		}
 	}
 	// 意图可以派生自事实/发现，也可以直接派生自战果（据点/凭据）与已摄入的
@@ -2762,7 +2786,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	for _, lead := range leadIDs {
 		fact, _, err := db.ParseExplorationLeadID(lead)
 		if err != nil {
-			return 0, warnings, false, false, err
+			return 0, warnings, false, false, "", err
 		}
 		found := false
 		for _, parent := range parents {
@@ -2775,19 +2799,20 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		}
 	}
 	breakthroughParent := false
+	hasNonBreakthroughFindingParent := false
 	for _, parent := range parents {
 		n, err := t.ts.GetNodeWithSources(parent)
 		if err != nil || n == nil {
-			return 0, warnings, false, false, fmt.Errorf("parent_id %d 不存在于本任务或直接关联任务：parent_ids 必须是事实(fact)/发现(finding)/据点(foothold)/凭据(credential)/AD对象/云对象 id；顶层全新方向请留空 parent_ids", parent)
+			return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 不存在于本任务或直接关联任务：parent_ids 必须是事实(fact)/发现(finding)/据点(foothold)/凭据(credential)/AD对象/云对象 id；顶层全新方向请留空 parent_ids", parent)
 		}
 		switch n.Kind {
 		case db.KindFinding:
 			status, severity, serr := t.ts.FindingTriageByNodeID(n.ID)
 			if serr != nil {
-				return 0, warnings, false, false, fmt.Errorf("parent_id %d 的漏洞状态读取失败: %w", parent, serr)
+				return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 的漏洞状态读取失败: %w", parent, serr)
 			}
 			if status == db.FindingRuledOut || status == db.FindingRetracted || status == db.FindingFalsePositive || status == db.FindingDuplicate || status == db.FindingIgnored {
-				return 0, warnings, false, false, fmt.Errorf("parent_id %d 是状态 %q 的漏洞：已排除/撤回/重复/忽略的结论不能作为新意图父节点", parent, status)
+				return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是状态 %q 的漏洞：已排除/撤回/重复/忽略的结论不能作为新意图父节点", parent, status)
 			}
 			if strings.TrimSpace(severity) == "" {
 				var fp struct {
@@ -2801,6 +2826,8 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			if (status == "" && n.State == "confirmed" || db.FindingConfirmedForDisplay(status)) &&
 				db.ConfirmedFindingIsBreakthroughParent(severity, goalID > 0) {
 				breakthroughParent = true
+			} else {
+				hasNonBreakthroughFindingParent = true
 			}
 		case db.KindFoothold, db.KindCredential:
 			breakthroughParent = true
@@ -2810,11 +2837,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				_ = json.Unmarshal(n.Payload, &fp)
 				polarity, _ := fp["polarity"].(string)
 				if polarity == factPolarityNeg || n.State == "dismissed" {
-					return 0, warnings, false, false, fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：否定结论不能作为新方向的父节点；如需在旧结论上复核，请设 verification=true 并写清本次要验证的条件变化", parent, polarity, n.State)
+					return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：否定结论不能作为新方向的父节点；如需在旧结论上复核，请设 verification=true 并写清本次要验证的条件变化", parent, polarity, n.State)
 				}
 			}
 		default:
-			return 0, warnings, false, false, fmt.Errorf("parent_id %d 是 %q 节点，不能作为意图锚点：允许事实/发现/据点/凭据/AD对象/云对象", parent, n.Kind)
+			return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是 %q 节点，不能作为意图锚点：允许事实/发现/据点/凭据/AD对象/云对象", parent, n.Kind)
 		}
 	}
 	// Optional dependency edges: depends_on is advisory by default and only affects
@@ -2868,16 +2895,16 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	if t.as != nil && t.taskID > 0 && len(anchors) > 0 {
 		visible, err := t.as.GetByIDsInScope(t.taskID, anchors)
 		if err != nil {
-			return 0, warnings, false, false, fmt.Errorf("资产可见范围校验失败：%w", err)
+			return 0, warnings, false, false, "", fmt.Errorf("资产可见范围校验失败：%w", err)
 		}
 		if len(visible) != len(anchors) {
-			return 0, warnings, false, false, fmt.Errorf("资产 %v 不在本任务可测范围内：先用 list_assets 确认。若确属目标：worker 侧先用 request_scope_expansion 记录归属证据；planner 复核后调用 add_task_scope（公司资产先 add_company_scope 再 add_task_scope company）扩面，再派发意图。不要直接测试范围外资产", anchors)
+			return 0, warnings, false, false, "", fmt.Errorf("资产 %v 不在本任务可测范围内：先用 list_assets 确认。若确属目标：worker 侧先用 request_scope_expansion 记录归属证据；planner 复核后调用 add_task_scope（公司资产先 add_company_scope 再 add_task_scope company）扩面，再派发意图。不要直接测试范围外资产", anchors)
 		}
 	}
 	if t.as != nil && len(anchors) > 0 {
 		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
 		if err != nil {
-			return 0, warnings, false, false, fmt.Errorf("资产拦截校验失败：%w", err)
+			return 0, warnings, false, false, "", fmt.Errorf("资产拦截校验失败：%w", err)
 		}
 		if len(hits) > 0 {
 			var b strings.Builder
@@ -2885,7 +2912,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			for _, h := range hits {
 				fmt.Fprintf(&b, "\n - %s", h.Describe())
 			}
-			return 0, warnings, false, false, fmt.Errorf("%s", b.String())
+			return 0, warnings, false, false, "", fmt.Errorf("%s", b.String())
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
@@ -2980,9 +3007,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		// From=0 is filled with the new intent id by AddIntentGraph.
 		edges = append(edges, db.IntentEdge{From: 0, To: depID, Rel: db.RelDependsOn})
 	}
-	// 方案 A（队列分级软/硬背压）：
-	//   - 高优突破方向（priority >= 8、直接派生自 finding/foothold/credential/hint、或响应用户 hint）始终豁免硬上限，可直接插队；
-	//   - 普通泛广度探索（priority <= 6 且无突破血缘）在超 softCap 时附带收敛提醒，在达 hardCap 时拒绝继续堆积。
+	routeKey := resolveIntentRouteKey(it, anchors, parents)
+	// 方案 A（队列分级软/硬背压 + 按路线均衡防淹没）：
+	//   - 高优突破方向（priority >= 8、直接派生自 finding/foothold/credential/hint、或响应用户 hint）允许豁免常规 hardCap，但受单路线积压上限限制，防止单一热链无限膨胀；
+	//   - 全新独立路线（explicit route/risk_area/asset_ids 且当前尚无存活意图、priority >= 5、非非突破类低/中危 finding）在 hardCap 之上享有小额广度喘息窗口，避免被存量热链彻底堵死；
+	//   - 其余常规排队方向超 softCap 提醒收敛，达 hardCap 拒收。
 	isHighPriorityBreakthrough := priority >= 8 || breakthroughParent || strings.Contains(it.Summary, "按提示")
 	if t.ts != nil {
 		softCap, hardCap := t.frontierBudgetCaps()
@@ -2992,12 +3021,37 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				claimable = snap.Claimable
 			}
 		}
-		if claimable >= hardCap && !isHighPriorityBreakthrough {
-			return 0, warnings, false, false, fmt.Errorf(
-				"活跃队列已达硬上限 (%d >= %d)：禁止继续堆积常规广度意图（priority=%d）。请先调用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority >= 8 或直接派生自高危确认发现/战果)允许入队",
-				claimable, hardCap, priority)
+		routeLive := 0
+		if claimable >= hardCap {
+			if routeCountsOverride != nil {
+				routeLive = routeCountsOverride[routeKey]
+			} else if counts, cerr := t.ts.LiveRouteIntentCounts(); cerr == nil {
+				if c, ok := counts[routeKey]; ok {
+					routeLive = c.Open + c.Running
+				}
+			}
 		}
-		if claimable >= softCap && !isHighPriorityBreakthrough {
+		workers := t.effectiveWorkerConcurrency()
+		routeBacklogCap := max(6, workers*2)
+		freshRouteSlack := max(2, workers/2)
+		hasExplicitSurface := strings.TrimSpace(it.Route) != "" || strings.TrimSpace(it.RiskArea) != "" || len(anchors) > 0
+		freshBreadthBypass := !isHighPriorityBreakthrough && !hasNonBreakthroughFindingParent &&
+			priority >= 5 && hasExplicitSurface && routeLive == 0 && claimable < hardCap+freshRouteSlack
+
+		switch {
+		case claimable >= hardCap && isHighPriorityBreakthrough && routeKey != "unrouted" && routeLive >= routeBacklogCap:
+			return 0, warnings, false, false, routeKey, fmt.Errorf(
+				"单路线 %q 活跃积压已达上限 (%d >= %d 且全队列 %d >= hard_cap %d)：即使为高优突破链也不得在同路线继续无限堆积，请先消化/重排现有腿或开辟独立新路线",
+				routeKey, routeLive, routeBacklogCap, claimable, hardCap)
+		case claimable >= hardCap && !isHighPriorityBreakthrough && !freshBreadthBypass:
+			return 0, warnings, false, false, routeKey, fmt.Errorf(
+				"活跃队列已达硬上限 (%d >= %d)：禁止继续堆积常规广度意图（priority=%d）。请先调用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority >= 8 或直接派生自高危确认发现/战果)或全新独立路线保留名额允许入队",
+				claimable, hardCap, priority)
+		case claimable >= hardCap && freshBreadthBypass:
+			warnings = append(warnings, fmt.Sprintf(
+				"已启用全新独立路线广度保留名额（route=%s 在队列积压 %d >= hard_cap %d 时仍准予入队）",
+				routeKey, claimable, hardCap))
+		case claimable >= softCap && !isHighPriorityBreakthrough:
 			warnings = append(warnings, fmt.Sprintf(
 				"活跃队列偏高 (%d >= soft_cap %d)：建议先用 set_exploration_focus(deepen) + reprioritize_intents 集中打穿高价值路线并暂缓/封存边缘分支，避免无休止发散",
 				claimable, softCap))
@@ -3009,7 +3063,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	}
 	counted := err == nil
 	countedExplore := err == nil && reason == "exploration"
-	return id, warnings, counted, countedExplore, err
+	return id, warnings, counted, countedExplore, routeKey, err
 }
 
 // maybeRenewDeepenFocusLease extends an active deepen focus lease when the Planner
@@ -3106,9 +3160,16 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				claimable = budget.Claimable
 			}
 			exploreClaimable := -1
+			var routeCounts map[string]int
 			if t.ts != nil {
 				if cnt, err := t.ts.CountClaimableUnlinkedExploration(); err == nil {
 					exploreClaimable = cnt
+				}
+				if counts, err := t.ts.LiveRouteIntentCounts(); err == nil {
+					routeCounts = make(map[string]int, len(counts))
+					for rk, c := range counts {
+						routeCounts[rk] = c.Open + c.Running
+					}
 				}
 			}
 			ids := make([]int64, len(items))
@@ -3116,13 +3177,16 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			warns := map[string][]string{}
 			created := false
 			for i, it := range items {
-				id, warnings, counted, countedExplore, err := t.addOneIntentWithBudget(it, claimable, exploreClaimable)
+				id, warnings, counted, countedExplore, rk, err := t.addOneIntentWithBudget(it, claimable, exploreClaimable, routeCounts)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
 				if counted && claimable >= 0 {
 					claimable++
+				}
+				if counted && routeCounts != nil && rk != "" {
+					routeCounts[rk]++
 				}
 				if countedExplore && exploreClaimable >= 0 {
 					exploreClaimable++

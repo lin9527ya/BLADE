@@ -19,12 +19,13 @@ const (
 // ExplorationFocus 持久化当前探索任务的焦点策略（广度探索 vs 收敛深挖）。
 // 存放在 explorations.exploration_focus 列，跨 Planner 热会话与进程重启保留。
 type ExplorationFocus struct {
-	Mode          string   `json:"mode"`                      // explore | deepen
-	FocusRoutes   []string `json:"focus_routes,omitempty"`    // contract.route / risk_area / asset:<id>
-	FocusAssetIDs []int64  `json:"focus_asset_ids,omitempty"` // 焦点资产 id
-	FocusNote     string   `json:"focus_note,omitempty"`
-	Reason        string   `json:"reason,omitempty"`
-	UpdatedAt     string   `json:"updated_at,omitempty"`
+	Mode            string   `json:"mode"`                      // explore | deepen
+	FocusRoutes     []string `json:"focus_routes,omitempty"`    // contract.route / risk_area / asset:<id>
+	FocusAssetIDs   []int64  `json:"focus_asset_ids,omitempty"` // 焦点资产 id
+	FocusNote       string   `json:"focus_note,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
+	UpdatedAt       string   `json:"updated_at,omitempty"`
+	DeepenStartedAt string   `json:"deepen_started_at,omitempty"`
 }
 
 // NormalizeExplorationFocus 规整 mode、去重路由和资产 ID。
@@ -63,16 +64,15 @@ func NormalizeExplorationFocus(f ExplorationFocus) ExplorationFocus {
 	f.FocusNote = strings.TrimSpace(f.FocusNote)
 	f.Reason = strings.TrimSpace(f.Reason)
 	f.UpdatedAt = strings.TrimSpace(f.UpdatedAt)
+	f.DeepenStartedAt = strings.TrimSpace(f.DeepenStartedAt)
 	return f
 }
 
-// Age reports how long ago the focus was last set. ok=false means the focus has
-// no valid timestamp (legacy persisted focus written before UpdatedAt existed).
-func (f ExplorationFocus) Age(now time.Time) (time.Duration, bool) {
-	if strings.TrimSpace(f.UpdatedAt) == "" {
+func elapsedSinceRFC3339(ts string, now time.Time) (time.Duration, bool) {
+	if strings.TrimSpace(ts) == "" {
 		return 0, false
 	}
-	at, err := time.Parse(time.RFC3339, f.UpdatedAt)
+	at, err := time.Parse(time.RFC3339, ts)
 	if err != nil {
 		return 0, false
 	}
@@ -81,6 +81,46 @@ func (f ExplorationFocus) Age(now time.Time) (time.Duration, bool) {
 		age = 0
 	}
 	return age, true
+}
+
+// Age reports how long ago the focus was last set. ok=false means the focus has
+// no valid timestamp (legacy persisted focus written before UpdatedAt existed).
+func (f ExplorationFocus) Age(now time.Time) (time.Duration, bool) {
+	return elapsedSinceRFC3339(f.UpdatedAt, now)
+}
+
+// DeepenAge reports how long ago the current continuous deepen phase began.
+func (f ExplorationFocus) DeepenAge(now time.Time) (time.Duration, bool) {
+	return elapsedSinceRFC3339(f.DeepenStartedAt, now)
+}
+
+func sameFocusTargets(a, b ExplorationFocus) bool {
+	if len(a.FocusRoutes) != len(b.FocusRoutes) || len(a.FocusAssetIDs) != len(b.FocusAssetIDs) {
+		return false
+	}
+	ar := make([]string, len(a.FocusRoutes))
+	br := make([]string, len(b.FocusRoutes))
+	for i := range a.FocusRoutes {
+		ar[i] = strings.ToLower(a.FocusRoutes[i])
+		br[i] = strings.ToLower(b.FocusRoutes[i])
+	}
+	sort.Strings(ar)
+	sort.Strings(br)
+	for i := range ar {
+		if ar[i] != br[i] {
+			return false
+		}
+	}
+	aa := append([]int64(nil), a.FocusAssetIDs...)
+	ba := append([]int64(nil), b.FocusAssetIDs...)
+	sort.Slice(aa, func(i, j int) bool { return aa[i] < aa[j] })
+	sort.Slice(ba, func(i, j int) bool { return ba[i] < ba[j] })
+	for i := range aa {
+		if aa[i] != ba[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // HasTargets reports whether at least one focus route or asset anchor is configured.
@@ -137,19 +177,38 @@ func (s *ExplorationStore) GetExplorationFocus() (ExplorationFocus, error) {
 
 // SetExplorationFocus atomically updates explorations.exploration_focus inside a blackboard operation.
 func (s *ExplorationStore) SetExplorationFocus(f ExplorationFocus) error {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	f = NormalizeExplorationFocus(f)
 	if f.UpdatedAt == "" {
-		f.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-	raw, err := json.Marshal(f)
-	if err != nil {
-		return err
+		f.UpdatedAt = nowStr
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if f.Mode == ExploreModeDeepen {
+		if f.DeepenStartedAt == "" {
+			var prevRaw []byte
+			if qerr := tx.QueryRow(`SELECT COALESCE(exploration_focus, '{}'::jsonb) FROM explorations WHERE id=$1 FOR UPDATE`, s.expID).Scan(&prevRaw); qerr == nil && len(prevRaw) > 0 {
+				var prev ExplorationFocus
+				_ = json.Unmarshal(prevRaw, &prev)
+				prev = NormalizeExplorationFocus(prev)
+				if prev.Mode == ExploreModeDeepen && sameFocusTargets(prev, f) && prev.DeepenStartedAt != "" {
+					f.DeepenStartedAt = prev.DeepenStartedAt
+				}
+			}
+			if f.DeepenStartedAt == "" {
+				f.DeepenStartedAt = f.UpdatedAt
+			}
+		}
+	} else {
+		f.DeepenStartedAt = ""
+	}
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
 	if _, err := GraphOperationTx(tx, s.expID, "set_exploration_focus", f.Reason); err != nil {
 		return err
 	}
@@ -164,7 +223,7 @@ func (s *ExplorationStore) SetExplorationFocus(f ExplorationFocus) error {
 }
 
 // RenewExplorationFocusLease refreshes updated_at on an active deepen focus without
-// emitting a noisy focus-change operation row.
+// emitting a noisy focus-change operation row or resetting deepen_started_at.
 func (s *ExplorationStore) RenewExplorationFocusLease() error {
 	if s == nil || s.db == nil {
 		return nil
@@ -596,6 +655,47 @@ LIMIT $2`, s.expID, limit, ParkReasonFocus)
 	return out, rows.Err()
 }
 
+// RouteLiveCount holds live open and running intent counts for one normalized route key.
+type RouteLiveCount struct {
+	Open    int
+	Running int
+}
+
+// LiveRouteIntentCounts returns live (open/running) intent counts keyed by lower-case route name.
+func (s *ExplorationStore) LiveRouteIntentCounts() (map[string]RouteLiveCount, error) {
+	out := map[string]RouteLiveCount{}
+	if s == nil || s.db == nil {
+		return out, nil
+	}
+	rows, err := s.db.Query(`WITH candidates AS (
+  SELECT id, state, payload FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')
+), parents AS (
+  SELECT e.dst_id, MIN(e.src_id) AS parent_id
+  FROM exploration_edges e JOIN candidates c ON c.id=e.dst_id
+  WHERE e.exploration_id=$1 AND e.rel='derived_from'
+  GROUP BY e.dst_id
+)
+SELECT LOWER(`+intentRouteSQL+`) AS route,
+       COUNT(*) FILTER (WHERE n.state='open')::int AS open_cnt,
+       COUNT(*) FILTER (WHERE n.state='running')::int AS running_cnt
+FROM candidates n LEFT JOIN parents p ON p.dst_id=n.id
+GROUP BY LOWER(`+intentRouteSQL+`)`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var route string
+		var cnt RouteLiveCount
+		if err := rows.Scan(&route, &cnt.Open, &cnt.Running); err != nil {
+			return nil, err
+		}
+		out[route] = cnt
+	}
+	return out, rows.Err()
+}
+
 // IntentDispatchSignals holds bounded runtime scoring signals for candidate ranking.
 type IntentDispatchSignals struct {
 	AncestryBonus  map[int64]float64
@@ -716,7 +816,11 @@ yields AS (
     COUNT(*) FILTER (WHERE
       (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`) AND `+dstSevExpr+` = 'medium')
       OR (dst.kind='fact' AND dst.state='confirmed'
-        AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0)) AS capabilities
+        AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0)) AS capabilities,
+    COUNT(*) FILTER (WHERE
+      (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`))
+      OR (dst.kind IN ('foothold','credential') AND dst.state='active')
+      OR (dst.kind='fact' AND dst.state='confirmed' AND COALESCE(dst.payload->>'polarity','') <> 'negative')) AS positive_yields
   FROM exploration_edges e
   JOIN exploration_nodes dst ON dst.id=e.dst_id AND dst.exploration_id=e.exploration_id
   LEFT JOIN LATERAL (
@@ -726,15 +830,16 @@ yields AS (
   GROUP BY e.src_id
 ),
 recent_settled AS (
-  SELECT route, state,
-    ROW_NUMBER() OVER (PARTITION BY route ORDER BY id DESC) AS rn
-  FROM routed
-  WHERE state NOT IN ('open','running','paused','deleted')
+  SELECT r.route, r.state, COALESCE(y.positive_yields, 0) AS positive_yields,
+    ROW_NUMBER() OVER (PARTITION BY r.route ORDER BY r.id DESC) AS rn
+  FROM routed r
+  LEFT JOIN yields y ON y.intent_id=r.id
+  WHERE r.state NOT IN ('open','running','paused','deleted')
 ),
 streaks AS (
   SELECT route,
-    COUNT(*) FILTER (WHERE rn <= 3) AS recent_total,
-    COUNT(*) FILTER (WHERE rn <= 3 AND state IN ('no_output','negative')) AS recent_empty
+    COUNT(*) FILTER (WHERE rn <= 5) AS recent_total,
+    COUNT(*) FILTER (WHERE rn <= 5 AND (state IN ('no_output','negative') OR (state='exhausted' AND positive_yields=0))) AS recent_empty
   FROM recent_settled
   GROUP BY route
 )
@@ -762,14 +867,15 @@ GROUP BY r.route`, s.expID)
 			sig.RunningByRoute[route] = running
 		}
 		switch {
+		case recentTotal >= 5 && recentEmpty == recentTotal:
+			// Consecutive 5 empty outcomes cool down even routes that yielded early wins.
+			sig.RouteMomentum[route] = -40
 		case breakthroughs >= 2:
 			sig.RouteMomentum[route] = 100
 		case breakthroughs == 1:
 			sig.RouteMomentum[route] = 80
 		case caps > 0:
 			sig.RouteMomentum[route] = 40
-		case recentTotal >= 3 && recentEmpty == recentTotal:
-			sig.RouteMomentum[route] = -40
 		}
 	}
 	return sig, rrows.Err()

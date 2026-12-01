@@ -62,8 +62,8 @@ func TestTryUnparkDeferredExploreVsDeepen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// While deepen focus is active and 1 worker is running, engine must leave slot
-	// allocation to Planner instead of auto-unparking parked outer branches.
+	// While deepen focus is active and 1 worker is running, initial idle check defers to Planner
+	// during the 90s grace window, then auto-unparks once the grace expires.
 	if err := task.Store.SetExplorationFocus(db.ExplorationFocus{
 		Mode:        db.ExploreModeDeepen,
 		FocusRoutes: []string{"hot-chain"},
@@ -71,17 +71,34 @@ func TestTryUnparkDeferredExploreVsDeepen(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if e.tryUnparkDeferredForFocus(task, 3) {
-		t.Fatal("deepen mode with running worker must defer unpark choice to Planner")
+	baseNow := time.Now()
+	if e.tryUnparkDeferredForFocusAt(task, 3, baseNow) {
+		t.Fatal("deepen mode within grace window must defer initial unpark choice to Planner")
 	}
-
-	// In explore mode with 1/3 running and 0 claimable, engine unparks up to limit-running = 2.
+	if e.tryUnparkDeferredForFocusAt(task, 3, baseNow.Add(45*time.Second)) {
+		t.Fatal("deepen mode within 90s grace window must still defer unpark to Planner")
+	}
+	if !e.tryUnparkDeferredForFocusAt(task, 3, baseNow.Add(95*time.Second)) {
+		t.Fatal("deepen mode past 90s idle grace must auto-unpark deferred breadth into idle slots")
+	}
+	// Reset claimed/open back to paused so explore-mode branch test starts from the same parked set.
 	if err := task.Store.SetExplorationFocus(db.ExplorationFocus{
 		Mode:   db.ExploreModeExplore,
-		Reason: "resume breadth across idle slots",
+		Reason: "resume breadth test",
 	}); err != nil {
 		t.Fatal(err)
 	}
+	snapDeepen, err := task.Store.IntentDispatchSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapDeepen.Running != 1 || snapDeepen.Claimable != 2 {
+		t.Fatalf("expected Running=1 Claimable=2 after deepen grace unpark, got %+v", snapDeepen)
+	}
+	// Re-park the 2 highest-priority unparked branches (parkedIDs[1] and parkedIDs[2]).
+	parkFocusBranches(t, task.Store, parkedIDs[1:])
+
+	// In explore mode with 1/3 running and 0 claimable, engine unparks immediately.
 	if !e.tryUnparkDeferredForFocus(task, 3) {
 		t.Fatal("expected explore mode to unpark deferred intents into idle worker slots")
 	}
@@ -199,5 +216,26 @@ func TestFocusLifecycleExpiresStalledAndStaleDeepen(t *testing.T) {
 	setFocus(db.ExploreModeExplore, []string{"hot-chain"}, 30*time.Minute)
 	if e.maybeExpireFocus(task, 3) {
 		t.Fatal("explore mode must not be expired by the focus lease")
+	}
+
+	// Zero parked branches still expire deepen focus once TTL or DeepenStartedAt max-age is exceeded.
+	if _, err := store.AutoUnparkDeferred(10); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetExplorationFocus(db.ExplorationFocus{
+		Mode:            db.ExploreModeDeepen,
+		FocusRoutes:     []string{"hot-chain"},
+		Reason:          "renewed loop",
+		UpdatedAt:       time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339),
+		DeepenStartedAt: time.Now().Add(-45 * time.Minute).UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task.focusCheckedAt.Store(0)
+	if !e.maybeExpireFocus(task, 3) {
+		t.Fatal("deepen focus past max age must expire even with parked=0")
+	}
+	if focusMode() != db.ExploreModeExplore {
+		t.Fatalf("max-age expiry with parked=0 did not switch to explore: %s", focusMode())
 	}
 }

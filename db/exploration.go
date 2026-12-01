@@ -2852,22 +2852,30 @@ ORDER BY (COALESCE(n.payload->>'resume_after_restart','false')='true') DESC, n.p
 // FrontierForSlot and ScheduleReport share the same candidate window, scores
 // and comparator. The explanation is not a second approximation of dispatch.
 func (s *ExplorationStore) FrontierForSlot(slot string, pool []string, limit int) ([]*Node, error) {
+	return s.FrontierForConcurrency(limit, 0)
+}
+
+// FrontierForConcurrency ranks open claimable intents and, when workers >= 3 and
+// a dominant route already occupies maxPerRoute slots while other qualifying routes
+// are ready, reserves breadth capacity by promoting the best divergent candidate first.
+func (s *ExplorationStore) FrontierForConcurrency(limit, workers int) ([]*Node, error) {
 	if limit <= 0 {
 		limit = DispatchBatchSize
 	}
-	candidates, err := s.rankedFrontier(limit, time.Now())
+	ranked, routes, signals, err := s.rankedFrontierWithSignals(limit, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
+	ranked = applyBreadthSlotReservation(ranked, routes, signals, workers)
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
 	}
-	return candidates, nil
+	return ranked, nil
 }
 
-// frontierDivergentTail fetches up to limit oldest claimable intents not already
-// present in existing, preventing high-priority flooding on one route from hiding
-// older divergent branches beyond the initial priority slice.
+// frontierDivergentTail fetches up to limit claimable intents not already present
+// in existing, prioritizing at least one earliest high-priority item per uncovered
+// route so high-volume queues on one chain cannot hide unrelated exploration routes.
 func (s *ExplorationStore) frontierDivergentTail(existing []*Node, limit int) ([]*Node, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -2878,11 +2886,30 @@ func (s *ExplorationStore) frontierDivergentTail(existing []*Node, limit int) ([
 			exclude = append(exclude, n.ID)
 		}
 	}
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes n
-WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
-  AND `+intentClaimableSQL+`
-  AND NOT (n.id = ANY($2::bigint[]))
-ORDER BY n.id ASC LIMIT $3`, s.expID, exclude, limit)
+	rows, err := s.db.Query(`WITH parents AS (
+  SELECT dst_id, MIN(src_id) AS parent_id FROM exploration_edges
+  WHERE exploration_id=$1 AND rel='derived_from'
+  GROUP BY dst_id
+),
+tail AS (
+  SELECT n.id, n.kind, n.payload, n.priority, n.state,
+         COALESCE(n.origin,'') AS origin,
+         COALESCE(n.owner,'') AS owner,
+         COALESCE(n.blocked_reason,'') AS blocked_reason,
+         COALESCE(n.delete_reason,'') AS delete_reason,
+         COALESCE(n.semantic_outcome,'') AS semantic_outcome,
+         COALESCE(n.semantic_note,'') AS semantic_note,
+         n.created_at, n.logical_session_id, n.execution_generation, n.content_version,
+         ROW_NUMBER() OVER (PARTITION BY LOWER(`+intentRouteSQL+`) ORDER BY n.priority DESC, n.id ASC) AS route_rn
+  FROM exploration_nodes n
+  LEFT JOIN parents p ON p.dst_id=n.id
+  WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
+    AND `+intentClaimableSQL+`
+    AND NOT (n.id = ANY($2::bigint[]))
+)
+SELECT id, kind, payload, priority, state, origin, owner, blocked_reason, delete_reason, semantic_outcome, semantic_note, created_at, logical_session_id, execution_generation, content_version
+FROM tail
+ORDER BY (route_rn = 1) DESC, priority DESC, id ASC LIMIT $3`, s.expID, exclude, limit)
 	if err != nil {
 		return nil, err
 	}

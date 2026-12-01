@@ -133,6 +133,9 @@ type Task struct {
 	// focusCheckedAt (unix 秒) 限制 focus 生命周期检查的频率：dispatcher 的 800ms
 	// ticker 每次都调，但真正读 focus 的 DB 查询每 focusCheckEvery 才做一次。
 	focusCheckedAt atomic.Int64
+	// deepenIdleSince (unix 秒) 记录 deepen 模式下主链有在跑任务但尚有空闲 worker 槽位且存在
+	// deferred_for_focus 支线的起始时间，超过 deepenIdleUnparkGrace 后自动唤醒备选支线。
+	deepenIdleSince atomic.Int64
 
 	prefixMu       sync.Mutex    `json:"-"`
 	prefixState    uint8         `json:"-"` // 0=idle, 1=first-wave leader warming KV cache, 2=warmed
