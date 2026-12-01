@@ -11,7 +11,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { api } from "@/lib/api";
 import { workerOriginHref } from "@/lib/broadcast-format";
 import { LOOT_KIND_LABELS } from "@/lib/exploration-layout";
@@ -178,14 +177,14 @@ export function PayloadValue({ k, v }: { k: string; v: unknown }) {
           const verified = t.verified === true;
           return (
             <span key={`${host}${port}${i}`} className="flex flex-wrap items-center gap-2 text-xs">
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">{`${host}${port}${svc}`}</code>
+              <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">{`${host}${port}${svc}`}</code>
               <span className={verified ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}>
                 {verified ? "历史实测成功" : "待验证"}
                 {verified && typeof t.observed_at !== "string" && " · 验证时间未知"}
                 {typeof t.valid_until === "string" && ` · 有效截止 ${t.valid_until}`}
               </span>
               {typeof t.evidence === "string" && t.evidence !== "" && (
-                <span className="truncate text-muted-foreground">{t.evidence}</span>
+                <span className="min-w-0 whitespace-pre-wrap break-all text-muted-foreground">{t.evidence}</span>
               )}
             </span>
           );
@@ -207,14 +206,14 @@ export function PayloadValue({ k, v }: { k: string; v: unknown }) {
       );
     }
     return (
-      <span className="whitespace-pre-wrap break-words text-xs">
+      <span className="min-w-0 whitespace-pre-wrap break-words text-xs">
         {v.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("、")}
       </span>
     );
   }
   if (typeof v === "object") {
     return (
-      <div className="flex flex-col gap-1.5 border-l pl-2.5">
+      <div className="flex min-w-0 max-w-full flex-col gap-1.5 border-l pl-2.5">
         {Object.entries(v as Record<string, unknown>).map(([kk, vv]) => (
           <div key={kk} className="flex items-start gap-2">
             <span className="w-16 shrink-0 pt-0.5 text-[11px] text-muted-foreground">
@@ -231,7 +230,7 @@ export function PayloadValue({ k, v }: { k: string; v: unknown }) {
   const text = String(v);
   if (k === "poc" || k === "evidence" || text.includes("\n") || text.length > 120) {
     return (
-      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed">
+      <pre className="max-w-full whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed">
         {text}
       </pre>
     );
@@ -300,9 +299,9 @@ export function PayloadBeautified({ node }: { node: TaskNode }) {
     ...keys.filter((k) => !payloadFieldOrder.includes(k)),
   ];
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex w-full min-w-0 max-w-full flex-col gap-2.5">
       {ordered.map((k) => (
-        <div key={k} className="flex flex-col gap-1">
+        <div key={k} className="flex min-w-0 max-w-full flex-col gap-1">
           <span className="font-medium text-[11px] text-muted-foreground">{payloadFieldLabels[k] ?? k}</span>
           <PayloadValue k={k} v={data[k]} />
         </div>
@@ -397,7 +396,7 @@ export function NodeDetailDialog({
       <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl lg:max-w-5xl">
         {node && meta && Icon && (
           <>
-            <DialogHeader className="border-b p-4">
+            <DialogHeader className="shrink-0 border-b p-4">
               <div className="flex items-center gap-2.5 pr-8">
                 <span
                   className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg shadow-sm", meta.iconBg)}
@@ -416,8 +415,8 @@ export function NodeDetailDialog({
               </div>
             </DialogHeader>
 
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="flex w-full min-w-0 flex-col gap-4 p-4">
+            <div className="min-h-0 w-full min-w-0 flex-1 overflow-x-auto overflow-y-auto overscroll-contain">
+              <div className="flex w-full min-w-0 max-w-full flex-col gap-4 p-4">
                 <section>
                   <h4 className="mb-1 font-medium text-muted-foreground text-xs">属性</h4>
                   <DetailRow label="类型">{meta.label}</DetailRow>
@@ -680,17 +679,17 @@ export function NodeDetailDialog({
                     )}
                   </div>
                   {showRaw ? (
-                    <pre className="max-h-[60vh] max-w-full overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/50 p-3 font-mono text-foreground text-xs leading-relaxed">
+                    <pre className="max-w-full whitespace-pre-wrap break-all rounded-md border bg-muted/50 p-3 font-mono text-foreground text-xs leading-relaxed">
                       {raw}
                     </pre>
                   ) : (
-                    <div className="max-h-[60vh] overflow-auto pr-1">
+                    <div className="min-w-0 max-w-full pr-1">
                       <PayloadBeautified node={displayNode ?? node} />
                     </div>
                   )}
                 </section>
               </div>
-            </ScrollArea>
+            </div>
           </>
         )}
       </DialogContent>
