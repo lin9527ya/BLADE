@@ -35,7 +35,7 @@ import (
 const (
 	srcMCPProbeTimeout      = 10 * time.Second
 	srcScreenshotMaxBytes   = 15 << 20
-	srcRenderBrowserTimeout = 15 * time.Second
+	srcRenderBrowserTimeout = 45 * time.Second
 )
 
 // SrcMCPServerStatus summarizes one configured Burp/Yakit MCP server for preflight & UI display.
@@ -1116,6 +1116,7 @@ func renderHTTPPacketScreenshotPNG(ctx context.Context, in packetScreenshotInput
 		return nil, err
 	}
 
+	profileDir := filepath.Join(tmpDir, "chrome-profile")
 	rctx, cancel := context.WithTimeout(ctx, srcRenderBrowserTimeout)
 	defer cancel()
 	args := []string{
@@ -1125,6 +1126,9 @@ func renderHTTPPacketScreenshotPNG(ctx context.Context, in packetScreenshotInput
 		"--disable-dev-shm-usage",
 		"--disable-extensions",
 		"--disable-background-networking",
+		"--disable-sync",
+		"--disable-default-apps",
+		"--user-data-dir=" + profileDir,
 		"--hide-scrollbars",
 		"--mute-audio",
 		"--no-first-run",

@@ -364,8 +364,8 @@ func TestSrcReportEndToEndHybridScreenshotAndExports(t *testing.T) {
 		t.Fatalf("POST generate = %d %s", gw.Code, gw.Body.String())
 	}
 
-	// Poll until completed.
-	deadline := time.Now().Add(20 * time.Second)
+	// Poll until completed (give headless Chrome ample headroom on busy CI runners).
+	deadline := time.Now().Add(50 * time.Second)
 	var completed *db.FindingSrcReport
 	for time.Now().Before(deadline) {
 		lw := request(http.MethodGet, "/api/tasks/"+task.ID+"/src-reports", "")

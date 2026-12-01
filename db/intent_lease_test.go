@@ -18,8 +18,10 @@ func intentLeaseFixture(t *testing.T) (*DB, *ExplorationStore) {
 		t.Fatalf("exploration for task: %v", err)
 	}
 	t.Cleanup(func() {
+		// 先删任务与关联 findings 再删 exploration（tasks.exploration_id 是 ON DELETE RESTRICT），
+		// 避免 exploration 删失败后残留 no_output 等状态节点污染迁移约束测试。
+		_, _ = d.DeleteTaskCascade(task.ID, true, true)
 		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
-		_, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
 		d.Close()
 	})
 	return d, d.Exploration(expID)
