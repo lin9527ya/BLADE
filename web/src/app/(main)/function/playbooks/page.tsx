@@ -25,7 +25,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import type { Playbook } from "@/lib/types";
+import type { Playbook, PlaybookRevision } from "@/lib/types";
 
 const PAGE_SIZE = 20;
 
@@ -128,6 +128,9 @@ export default function PlaybooksPage() {
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
   const [selected, setSelected] = React.useState<Playbook | null>(null);
+  const [revisions, setRevisions] = React.useState<PlaybookRevision[]>([]);
+  const [revisionsLoading, setRevisionsLoading] = React.useState(false);
+  const [restoringRevision, setRestoringRevision] = React.useState<number | null>(null);
   const [deprecating, setDeprecating] = React.useState<Playbook | null>(null);
   const [reason, setReason] = React.useState("");
   const [editing, setEditing] = React.useState<Playbook | null>(null);
@@ -138,6 +141,33 @@ export default function PlaybooksPage() {
     const t = setTimeout(() => setQueryQ(query.trim()), 300);
     return () => clearTimeout(t);
   }, [query]);
+
+  // 卡片内容历史：每次覆盖前都会冻结旧版本；打开详情时按需加载。
+  React.useEffect(() => {
+    const id = selected?.id;
+    if (!id) {
+      setRevisions([]);
+      setRevisionsLoading(false);
+      return;
+    }
+    let alive = true;
+    setRevisions([]);
+    setRevisionsLoading(true);
+    api
+      .playbookRevisions(id)
+      .then((r) => {
+        if (alive) setRevisions(r.revisions);
+      })
+      .catch(() => {
+        if (alive) setRevisions([]);
+      })
+      .finally(() => {
+        if (alive) setRevisionsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selected?.id]);
 
   // 命令面板/分享链接用 ?q= 直达筛选结果。
   React.useEffect(() => {
@@ -183,6 +213,23 @@ export default function PlaybooksPage() {
       load();
     } catch (e) {
       toast.error(`恢复失败：${(e as Error).message}`);
+    }
+  }
+
+  async function restoreRevision(r: PlaybookRevision) {
+    if (!selected || restoringRevision !== null) return;
+    setRestoringRevision(r.id);
+    try {
+      const updated = await api.restorePlaybookRevision(selected.id, r.id);
+      toast.success(`已恢复 v${r.revision}；当前版本已归档，可再次恢复`);
+      setSelected(updated);
+      const next = await api.playbookRevisions(updated.id);
+      setRevisions(next.revisions);
+      load();
+    } catch (e) {
+      toast.error(`恢复历史版本失败：${(e as Error).message}`);
+    } finally {
+      setRestoringRevision(null);
     }
   }
 
@@ -481,6 +528,52 @@ export default function PlaybooksPage() {
                   {selected.last_note}
                 </div>
               )}
+              <details className="rounded-md border bg-muted/10">
+                <summary className="cursor-pointer px-3 py-2 font-medium text-sm">
+                  历史版本（{revisions.length}）
+                </summary>
+                <div className="space-y-2 border-t p-3">
+                  {revisionsLoading ? (
+                    <p className="text-muted-foreground text-xs">加载中…</p>
+                  ) : revisions.length === 0 ? (
+                    <p className="text-muted-foreground text-xs">
+                      尚无历史版本。自动沉淀或人工编辑覆盖当前内容前，旧内容会先冻结在这里。
+                    </p>
+                  ) : (
+                    revisions.map((r) => (
+                      <details key={r.id} className="rounded-md border bg-background p-2">
+                        <summary className="cursor-pointer text-xs">
+                          v{r.revision} · {fmtTime(r.archived_at)} · {r.title}
+                        </summary>
+                        <div className="mt-2 space-y-2">
+                          {r.summary && <p className="text-muted-foreground text-xs">{r.summary}</p>}
+                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded border bg-muted/20 p-2 text-xs">
+                            {r.steps}
+                          </pre>
+                          {r.evidence && (
+                            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border bg-muted/20 p-2 text-xs">
+                              {r.evidence}
+                            </pre>
+                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-muted-foreground">
+                              {r.archived_by ? `归档：${r.archived_by}` : ""}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={restoringRevision !== null}
+                              onClick={() => void restoreRevision(r)}
+                            >
+                              {restoringRevision === r.id ? "恢复中…" : "恢复此版本"}
+                            </Button>
+                          </div>
+                        </div>
+                      </details>
+                    ))
+                  )}
+                </div>
+              </details>
             </div>
           )}
           <DialogFooter className="shrink-0">

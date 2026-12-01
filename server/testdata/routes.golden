@@ -201,6 +201,7 @@ GET /api/opsec/knowledge	server.(*Server).opsecKnowledge-fm
 GET /api/playbooks	server.(*Server).listPlaybooks-fm
 GET /api/playbooks/export	server.(*Server).exportPlaybooks-fm
 GET /api/playbooks/{id}	server.(*Server).getPlaybook-fm
+GET /api/playbooks/{id}/revisions	server.(*Server).listPlaybookRevisions-fm
 GET /api/readyz	server.(*Server).readyz-fm
 GET /api/report	server.(*Server).getReport-fm
 GET /api/scope/enforcement	server.(*Server).scopeEnforcementStatus-fm
@@ -419,6 +420,7 @@ POST /api/notify/deliveries/{id}/retry	server.(*Server).notifyRetryDelivery-fm
 POST /api/playbooks/import	server.(*Server).importPlaybooks-fm
 POST /api/playbooks/import-md/commit	server.(*Server).commitPlaybookMDImport-fm
 POST /api/playbooks/import-md/preview	server.(*Server).previewPlaybookMDImport-fm
+POST /api/playbooks/{id}/revisions/{revision}/restore	server.(*Server).restorePlaybookRevision-fm
 POST /api/scope/kill-switch	server.(*Server).setKillSwitch-fm
 POST /api/scope/resume-all	server.(*Server).resumeAllTasks-fm
 POST /api/settings/intel/test	server.(*Server).testIntelSource-fm

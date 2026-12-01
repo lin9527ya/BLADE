@@ -146,3 +146,44 @@ func TestRecordPlaybookUsesAssetFingerprint(t *testing.T) {
 		t.Fatalf("反馈没生效：%+v", after)
 	}
 }
+
+// TestRecordPlaybookRedactsSourceHostsAndSecrets：提示词之外还有落库层兜底。
+// 来源任务的域名/根域/邮箱/凭据值不能在全局卡片里出现，旧版本必须可追溯。
+func TestRecordPlaybookRedactsSourceHostsAndSecrets(t *testing.T) {
+	ts, as, _, assetID := playbookToolSet(t)
+	out, isErr := callPlaybookTool(t, ts.recordPlaybook(), map[string]any{
+		"title":         "test-playbook-redact www.pb-test.example 后台",
+		"summary":       "登录 pb-test.example 后利用",
+		"technique_key": "pb-redact-test",
+		"steps":         "curl https://www.pb-test.example/admin --password hunter2",
+		"evidence":      "admin@pb-test.example -> Set-Cookie: session=deadbeef",
+		"confidence":    "high",
+		"asset_ids":     []int64{assetID},
+	})
+	if isErr {
+		t.Fatalf("沉淀失败：%s", out)
+	}
+	var rec struct {
+		PlaybookID int64 `json:"playbook_id"`
+		Redacted   bool  `json:"redacted"`
+	}
+	if err := json.Unmarshal([]byte(out), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if !rec.Redacted {
+		t.Fatalf("expected redacted=true: %s", out)
+	}
+	saved, err := as.GetPlaybook(rec.PlaybookID)
+	if err != nil || saved == nil {
+		t.Fatal(saved, err)
+	}
+	joined := strings.Join([]string{saved.Title, saved.Summary, saved.Steps, saved.Evidence}, "\n")
+	for _, leak := range []string{"pb-test.example", "hunter2", "admin@", "deadbeef"} {
+		if strings.Contains(joined, leak) {
+			t.Fatalf("卡片泄漏 %q：\n%s", leak, joined)
+		}
+	}
+	if !strings.Contains(joined, "<REDACTED>") {
+		t.Fatalf("缺少脱敏占位：\n%s", joined)
+	}
+}

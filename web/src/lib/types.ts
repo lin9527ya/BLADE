@@ -1219,6 +1219,27 @@ export interface Playbook {
   updated_at: string;
 }
 
+/** 被覆盖前的打法卡快照；恢复时会先把当前内容也归档，因此恢复本身可撤销。 */
+export interface PlaybookRevision {
+  id: number;
+  playbook_id: number;
+  revision: number;
+  fingerprint: PlaybookFingerprint;
+  fingerprint_key: string;
+  technique_key: string;
+  title: string;
+  summary: string;
+  steps: string;
+  evidence: string;
+  confidence: Playbook["confidence"];
+  source_task_id?: string;
+  source_node_id?: number;
+  source_company?: string;
+  status: string;
+  archived_at: string;
+  archived_by?: string;
+}
+
 /** 全局 CVE 库条目：人工录入的漏洞详情 + 指纹/产品/版本 + 可选利用脚本。 */
 export interface CVE {
   id: number;

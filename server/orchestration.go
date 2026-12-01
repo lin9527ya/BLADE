@@ -731,6 +731,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedReporterAgent()             // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
 	s.reseedReporterPrompt()          // 报告模板:补详细利用过程/绝对路径/命令回显(一次性)
 	s.seedPlaybookAgent()             // 预置「打法沉淀」agent + report_foothold 触发器(一次性)
+	s.sanitizeStoredPlaybooks()       // 存量打法卡的一次性脱敏清理
 	s.seedPlaybookGoalTrigger()       // 存量库补「目标达成」触发器(一次性)
 	s.reseedPlaybookPrompt()          // 打法沉淀提示词兼容目标达成触发(一次性)
 	s.reseedPentestPrompt()           // pentest 提示词:加 lookup_playbooks 打法复用(一次性)
@@ -1151,6 +1152,32 @@ func (s *Server) seedPlaybookAgent() {
 		return
 	}
 	log.Printf("[playbook] 已预置「打法沉淀」agent + 据点/目标达成触发器")
+}
+
+// sanitizeStoredPlaybooks rewrites cards written before the deterministic
+// scrub existed. It runs once per version flag; source stats and verification
+// timestamps are preserved, revision is bumped so the rewrite is visible.
+func (s *Server) sanitizeStoredPlaybooks() {
+	const flag = "playbook_sanitize_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		return
+	}
+	n, err := as.SanitizeAllPlaybooks()
+	if err != nil {
+		log.Printf("[playbook] 存量卡片脱敏失败: %v", err)
+		return
+	}
+	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
+		log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v", flag, err)
+		return
+	}
+	if n > 0 {
+		log.Printf("[playbook] 已对 %d 张存量卡片执行自动脱敏", n)
+	}
 }
 
 // seedPlaybookGoalTrigger 给存量库补上「目标达成」触发器（一次性）。

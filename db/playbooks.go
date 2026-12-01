@@ -180,6 +180,14 @@ func scanPlaybook(sc interface{ Scan(...any) error }) (*Playbook, error) {
 // 命中时更新内容并 revision+1，**保留** uses/successes/failures（统计不能因更新丢失）。
 // 返回 inserted=true 表示新建。
 func (s *AssetStore) UpsertPlaybook(p Playbook) (*Playbook, bool, error) {
+	return s.UpsertPlaybookWithTerms(p, nil)
+}
+
+// UpsertPlaybookWithTerms is UpsertPlaybook plus source-task sensitive terms
+// (hosts/root domains) for deterministic redaction. The generic scrub always
+// runs; terms only add source-specific values to remove.
+func (s *AssetStore) UpsertPlaybookWithTerms(p Playbook, terms []string) (*Playbook, bool, error) {
+	SanitizePlaybookFields(&p, terms)
 	fp := p.Fingerprint.Normalize()
 	key := fp.Key()
 	tech := NormalizeTechniqueKey(p.TechniqueKey)
@@ -200,7 +208,20 @@ func (s *AssetStore) UpsertPlaybook(p Playbook) (*Playbook, bool, error) {
 		confidence = "high"
 	}
 	raw, _ := json.Marshal(fp)
-	row := s.db.QueryRow(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	// 同一 (指纹, 手法) 的并发写入必须串行：否则两个新插入会有一个走
+	// ON CONFLICT 更新，却来不及在更新前冻结旧版本。
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, key+"|"+tech); err != nil {
+		return nil, false, err
+	}
+	if _, err := archivePlaybookByKeyTx(tx, key, tech, "upsert"); err != nil {
+		return nil, false, err
+	}
+	row := tx.QueryRow(`
 INSERT INTO attack_playbooks
   (fingerprint, fingerprint_key, technique_key, title, summary, steps, evidence, confidence,
    source_task_id, source_node_id, source_company)
@@ -239,6 +260,9 @@ RETURNING `+playbookCols+`, (xmax = 0) AS inserted`,
 	if lastVerified.Valid {
 		p2.LastVerifiedAt = &lastVerified.Time
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
 	return &p2, inserted, nil
 }
 
@@ -248,6 +272,7 @@ RETURNING `+playbookCols+`, (xmax = 0) AS inserted`,
 // Imported cards are always low-confidence and start with last_verified_at NULL.
 // Returns inserted=false when the same fingerprint+technique already exists.
 func (s *AssetStore) CreateImportedPlaybook(p Playbook) (*Playbook, bool, error) {
+	SanitizePlaybookFields(&p, nil)
 	fp := p.Fingerprint.Normalize()
 	key := fp.Key()
 	tech := NormalizeTechniqueKey(p.TechniqueKey)
@@ -290,6 +315,12 @@ var ErrPlaybookConflict = errors.New("同指纹+手法的打法卡已存在")
 // last_verified_at——人工改文字不等于重新验证过；统计也不能因编辑丢失。revision+1
 // 留下"被改过"的痕迹。改指纹或手法键撞上另一张卡时返回 ErrPlaybookConflict。
 func (s *AssetStore) UpdatePlaybook(id int64, p Playbook) (*Playbook, error) {
+	return s.UpdatePlaybookWithTerms(id, p, nil)
+}
+
+// UpdatePlaybookWithTerms is UpdatePlaybook plus source-task sensitive terms.
+func (s *AssetStore) UpdatePlaybookWithTerms(id int64, p Playbook, terms []string) (*Playbook, error) {
+	SanitizePlaybookFields(&p, terms)
 	fp := p.Fingerprint.Normalize()
 	key := fp.Key()
 	tech := NormalizeTechniqueKey(p.TechniqueKey)
@@ -310,15 +341,29 @@ func (s *AssetStore) UpdatePlaybook(id int64, p Playbook) (*Playbook, error) {
 		confidence = "high"
 	}
 	raw, _ := json.Marshal(fp)
-	row := s.db.QueryRow(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var currentID int64
+	if err := tx.QueryRow(`SELECT id FROM attack_playbooks WHERE id=$1 FOR UPDATE`, id).Scan(&currentID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if err := archivePlaybookTx(tx, id, "manual"); err != nil {
+		return nil, err
+	}
+	out, err := scanPlaybook(tx.QueryRow(`
 UPDATE attack_playbooks SET
   fingerprint=$2, fingerprint_key=$3, technique_key=$4, title=$5, summary=$6,
   steps=$7, evidence=$8, confidence=$9, revision=revision+1, updated_at=now()
 WHERE id=$1
 RETURNING `+playbookCols,
-		id, string(raw), key, tech, title, summary, steps, strings.TrimSpace(p.Evidence), confidence)
-	out, err := scanPlaybook(row)
-	if err == sql.ErrNoRows {
+		id, string(raw), key, tech, title, summary, steps, strings.TrimSpace(p.Evidence), confidence))
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -326,6 +371,9 @@ RETURNING `+playbookCols,
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return nil, ErrPlaybookConflict
 		}
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil

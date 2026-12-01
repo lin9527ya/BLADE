@@ -23,6 +23,8 @@ func (s *Server) registerPlaybookRoutes(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/playbooks/import", s.importPlaybooks)
 	mux.HandleFunc("POST /api/playbooks/import-md/preview", s.previewPlaybookMDImport)
 	mux.HandleFunc("POST /api/playbooks/import-md/commit", s.commitPlaybookMDImport)
+	mux.HandleFunc("GET /api/playbooks/{id}/revisions", s.listPlaybookRevisions)
+	mux.HandleFunc("POST /api/playbooks/{id}/revisions/{revision}/restore", s.restorePlaybookRevision)
 	mux.HandleFunc("GET /api/playbooks/{id}", s.getPlaybook)
 	mux.HandleFunc("PATCH /api/playbooks/{id}", s.patchPlaybook)
 	mux.HandleFunc("PUT /api/playbooks/{id}", s.updatePlaybook)
@@ -52,6 +54,53 @@ func (s *Server) getPlaybook(w http.ResponseWriter, r *http.Request) {
 	p, err := s.m.Assets().GetPlaybook(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	if p == nil {
+		writeErr(w, 404, "打法不存在")
+		return
+	}
+	writeJSON(w, 200, p)
+}
+
+func (s *Server) listPlaybookRevisions(w http.ResponseWriter, r *http.Request) {
+	id := parseIntDefault(r.PathValue("id"))
+	if id <= 0 {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	as := s.m.Assets()
+	p, err := as.GetPlaybook(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if p == nil {
+		writeErr(w, 404, "打法不存在")
+		return
+	}
+	items, err := as.ListPlaybookRevisions(id, 100)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"revisions": items})
+}
+
+func (s *Server) restorePlaybookRevision(w http.ResponseWriter, r *http.Request) {
+	id := parseIntDefault(r.PathValue("id"))
+	revisionID := parseIntDefault(r.PathValue("revision"))
+	if id <= 0 || revisionID <= 0 {
+		writeErr(w, 400, "bad id")
+		return
+	}
+	p, err := s.m.Assets().RestorePlaybookRevision(id, revisionID)
+	if errors.Is(err, db.ErrPlaybookConflict) {
+		writeErr(w, 409, "恢复后的指纹+手法与另一张卡冲突：请先处理冲突卡片")
+		return
+	}
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	if p == nil {
@@ -123,11 +172,19 @@ func (s *Server) updatePlaybook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	p, err := s.m.Assets().UpdatePlaybook(id, db.Playbook{
+	as := s.m.Assets()
+	existing, _ := as.GetPlaybook(id)
+	var terms []string
+	if existing != nil {
+		if taskID, _ := strconv.ParseInt(strings.TrimSpace(existing.SourceTaskID), 10, 64); taskID > 0 {
+			terms = as.SensitiveTermsForTask(taskID)
+		}
+	}
+	p, err := as.UpdatePlaybookWithTerms(id, db.Playbook{
 		Fingerprint: req.Fingerprint, TechniqueKey: req.TechniqueKey,
 		Title: req.Title, Summary: req.Summary, Steps: req.Steps,
 		Evidence: req.Evidence, Confidence: req.Confidence,
-	})
+	}, terms)
 	if errors.Is(err, db.ErrPlaybookConflict) {
 		writeErr(w, 409, "同指纹+手法的打法卡已存在：请调整指纹或 technique_key")
 		return

@@ -162,6 +162,7 @@ import type {
   PlaybookDraft,
   PlaybookFingerprint,
   PlaybookMDPreview,
+  PlaybookRevision,
   ProxyPoolStatusPayload,
   SaveMCPResult,
   ScheduleFrequency,
@@ -876,6 +877,12 @@ export const api = {
     }));
   },
   playbook: (id: number) => get<Playbook>(`/playbooks/${id}`),
+  playbookRevisions: (id: number) =>
+    get<{ revisions: PlaybookRevision[] | null }>(`/playbooks/${id}/revisions`).then((r) => ({
+      revisions: arr(r.revisions),
+    })),
+  restorePlaybookRevision: (id: number, revisionId: number) =>
+    post<Playbook>(`/playbooks/${id}/revisions/${revisionId}/restore`, {}),
   exportPlaybooks: async () => {
     const token = getToken();
     const r = await fetch("/api/playbooks/export", { headers: token ? { Authorization: `Bearer ${token}` } : {} });

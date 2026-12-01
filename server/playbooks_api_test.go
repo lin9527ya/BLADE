@@ -287,3 +287,48 @@ func TestUpdatePlaybookAPI(t *testing.T) {
 		t.Fatalf("missing = %d, want 404", w.Code)
 	}
 }
+
+// TestPlaybookRevisionAPI：覆盖前的旧内容可通过 API 查看并恢复；恢复会把
+// 当前内容也归档，因此“恢复”本身可撤销。
+func TestPlaybookRevisionAPI(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	as := s.m.Assets()
+	fp := db.PlaybookFingerprint{Technologies: []string{"wordpress", "php"}, FaviconMMH3: "-rev-api"}
+	first, _, err := as.UpsertPlaybook(db.Playbook{
+		Fingerprint: fp, TechniqueKey: "test-playbook-rev-api",
+		Title: "test-playbook-rev-api-v1", Steps: "v1 steps", Evidence: "v1 evidence", Confidence: db.ConfidenceHigh,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM attack_playbooks WHERE id=$1`, first.ID) })
+	if _, _, err := as.UpsertPlaybook(db.Playbook{
+		Fingerprint: fp, TechniqueKey: "test-playbook-rev-api",
+		Title: "test-playbook-rev-api-v2", Steps: "v2 steps", Evidence: "v2 evidence", Confidence: db.ConfidenceHigh,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := request("GET", fmt.Sprintf("/api/playbooks/%d/revisions", first.ID), "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "test-playbook-rev-api-v1") {
+		t.Fatalf("revisions list: %d %s", w.Code, w.Body)
+	}
+	var list struct {
+		Revisions []db.PlaybookRevision `json:"revisions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Revisions) != 1 {
+		t.Fatalf("revisions body: %v %s", err, w.Body)
+	}
+	w = request("POST", fmt.Sprintf("/api/playbooks/%d/revisions/%d/restore", first.ID, list.Revisions[0].ID), "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "test-playbook-rev-api-v1") {
+		t.Fatalf("restore: %d %s", w.Code, w.Body)
+	}
+	saved, err := as.GetPlaybook(first.ID)
+	if err != nil || saved == nil || saved.Title != "test-playbook-rev-api-v1" || saved.Steps != "v1 steps" {
+		t.Fatalf("restored card: %+v err=%v", saved, err)
+	}
+	revs, err := as.ListPlaybookRevisions(first.ID, 10)
+	if err != nil || len(revs) != 2 || revs[0].Title != "test-playbook-rev-api-v2" {
+		t.Fatalf("restore must archive current content: %+v err=%v", revs, err)
+	}
+}

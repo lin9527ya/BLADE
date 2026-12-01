@@ -2138,6 +2138,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_attack_playbooks_key
 CREATE INDEX IF NOT EXISTS idx_attack_playbooks_status
     ON attack_playbooks(status, successes DESC, updated_at DESC);
 
+-- 打法卡内容历史：自动沉淀/人工编辑覆盖前先冻结旧内容。
+-- revision 只记次数，这里保存可读快照，避免一次错误复盘永久覆盖一张好卡。
+CREATE TABLE IF NOT EXISTS attack_playbook_revisions (
+    id               BIGSERIAL PRIMARY KEY,
+    playbook_id      BIGINT NOT NULL REFERENCES attack_playbooks(id) ON DELETE CASCADE,
+    revision         INT NOT NULL,
+    fingerprint      JSONB NOT NULL,
+    fingerprint_key  TEXT NOT NULL,
+    technique_key    TEXT NOT NULL,
+    title            TEXT NOT NULL,
+    summary          TEXT NOT NULL DEFAULT '',
+    steps            TEXT NOT NULL DEFAULT '',
+    evidence         TEXT NOT NULL DEFAULT '',
+    confidence       TEXT NOT NULL DEFAULT '',
+    source_task_id   TEXT NOT NULL DEFAULT '',
+    source_node_id   BIGINT NOT NULL DEFAULT 0,
+    source_company   TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT '',
+    archived_by      TEXT NOT NULL DEFAULT 'auto',
+    archived_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_attack_playbook_revisions_card
+    ON attack_playbook_revisions(playbook_id, revision DESC, id DESC);
+
 -- CVE 库（全局）：人工维护的 CVE 详情、受影响产品/版本、指纹与利用脚本。
 --
 -- 与 attack_playbooks 的分工：打法库是"打穿后沉淀"的实战卡片；CVE 库是人工录入的

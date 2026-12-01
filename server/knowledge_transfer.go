@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,7 +130,8 @@ func (s *Server) importPlaybooks(w http.ResponseWriter, r *http.Request) {
 	var failures []string
 	for _, item := range req.Items {
 		item.Status = ""
-		out, inserted, err := as.UpsertPlaybook(item)
+		taskID, _ := strconv.ParseInt(strings.TrimSpace(item.SourceTaskID), 10, 64)
+		out, inserted, err := as.UpsertPlaybookWithTerms(item, as.SensitiveTermsForTask(taskID))
 		if err != nil {
 			failures = append(failures, strings.TrimSpace(item.Title)+": "+err.Error())
 			continue

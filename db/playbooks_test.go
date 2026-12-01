@@ -10,7 +10,7 @@ func playbookFixture(t *testing.T) (*DB, *AssetStore, int64) {
 	d, taskID, _ := coverageMatrixFixture(t)
 	as := d.Assets()
 	t.Cleanup(func() {
-		_, _ = d.Exec(`DELETE FROM attack_playbooks WHERE title LIKE 'test-playbook-%'`)
+		_, _ = d.Exec(`DELETE FROM attack_playbooks WHERE title LIKE 'test-playbook%'`)
 	})
 	return d, as, taskID
 }

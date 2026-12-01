@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -277,8 +278,8 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 			}
 			ids := pidList(a.AssetIDs)
 			fp := a.Fingerprint.Normalize()
+			var assets []*db.Asset
 			if len(ids) > 0 {
-				var assets []*db.Asset
 				var err error
 				if t.taskID > 0 {
 					assets, err = t.as.GetByIDsInScope(t.taskID, ids)
@@ -298,6 +299,20 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 			if sourceTask == "" && taskID > 0 {
 				sourceTask = strconv.FormatInt(taskID, 10)
 			}
+			// 卡片跨客户复用：把来源任务的 host/根域和本次涉及资产的标识作为
+			// 敏感词交给落库层做确定性替换，避免客户域名/IP 被模型漏删。
+			terms := t.as.SensitiveTermsForTask(taskID)
+			if sourceID, _ := strconv.ParseInt(sourceTask, 10, 64); sourceID > 0 && sourceID != taskID {
+				terms = append(terms, t.as.SensitiveTermsForTask(sourceID)...)
+			}
+			for _, asset := range assets {
+				terms = append(terms, asset.Domain, asset.RootDomain, asset.IP)
+				if asset.URL != "" {
+					if u, err := url.Parse(asset.URL); err == nil {
+						terms = append(terms, u.Hostname())
+					}
+				}
+			}
 			company := strings.TrimSpace(a.SourceCompany)
 			if company == "" {
 				forCompany := taskID
@@ -306,18 +321,22 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 				}
 				company = t.as.TaskCompanyName(forCompany)
 			}
-			saved, inserted, err := t.as.UpsertPlaybook(db.Playbook{
+			card := db.Playbook{
 				Fingerprint: fp, TechniqueKey: a.TechniqueKey, Title: a.Title, Summary: a.Summary,
 				Steps: a.Steps, Evidence: a.Evidence, Confidence: db.ConfidenceHigh,
 				SourceTaskID: sourceTask, SourceNodeID: pid(a.SourceNodeID), SourceCompany: company,
-			})
+			}
+			redacted := db.SanitizePlaybookFields(&card, terms)
+			saved, inserted, err := t.as.UpsertPlaybookWithTerms(card, terms)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			return jsonResult(map[string]any{
 				"playbook_id": saved.ID, "inserted": inserted, "revision": saved.Revision,
 				"fingerprint": saved.Fingerprint, "technique_key": saved.TechniqueKey,
-				"note": "已入打法库（全局）。同一指纹/手法再次沉淀会更新这张卡而不是重复创建。",
+				"redacted": redacted,
+				"note": "已入打法库（全局）。同一指纹/手法再次沉淀会更新这张卡而不是重复创建；" +
+					"敏感信息已由落库层自动脱敏，旧版本可从卡片历史恢复。",
 			})
 		})
 }
