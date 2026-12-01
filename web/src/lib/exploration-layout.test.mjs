@@ -108,6 +108,51 @@ test("filterExplorationGraph 支持折叠 AD/云对象、裁剪无产出叶分�
   );
 });
 
+test("filterExplorationGraph 默认可折叠痕迹与遗留物节点并保留其展开视图", () => {
+  const nodes = [
+    node(1, "fact", { state: "origin" }),
+    node(2, "intent"),
+    node(3, "footprint"),
+    node(4, "footprint"),
+    node(5, "artifact"),
+    node(6, "artifact"),
+  ];
+  const edges = [
+    { src: "1", dst: "2", rel: "derived_from" },
+    { src: "2", dst: "3", rel: "leaves" },
+    { src: "2", dst: "4", rel: "leaves" },
+    { src: "2", dst: "5", rel: "yields" },
+    { src: "2", dst: "6", rel: "yields" },
+  ];
+  const folded = filterExplorationGraph(nodes, edges, { hideFootprints: true });
+  assert.deepEqual(
+    folded.nodes.map((n) => n.id),
+    ["1", "2", "5", "6"],
+  );
+  assert.deepEqual(
+    folded.edges.map((e) => `${e.src}-${e.dst}`),
+    ["1-2", "2-5", "2-6"],
+  );
+
+  const noArtifacts = filterExplorationGraph(nodes, edges, { hideArtifacts: true });
+  assert.deepEqual(
+    noArtifacts.nodes.map((n) => n.id),
+    ["1", "2", "3", "4"],
+  );
+  assert.deepEqual(
+    noArtifacts.edges.map((e) => `${e.src}-${e.dst}`),
+    ["1-2", "2-3", "2-4"],
+  );
+
+  const expanded = filterExplorationGraph(nodes, edges, { hideFootprints: false, hideArtifacts: false });
+  assert.deepEqual(
+    expanded.nodes.map((n) => n.id),
+    ["1", "2", "3", "4", "5", "6"],
+  );
+  assert.equal(expanded.edges.filter((e) => e.rel === "leaves").length, 2);
+  assert.equal(expanded.edges.filter((e) => e.rel === "yields").length, 2);
+});
+
 test("collectLineageSubgraph 追踪因果上下游及直连 proves 目标", () => {
   const nodes = [
     node(1, "fact", { state: "origin" }),

@@ -384,6 +384,12 @@ export interface ExplorationFilterOptions {
   hideInfra?: boolean;
   focusOutcomesOnly?: boolean;
   hideDeadLeaves?: boolean;
+  // 目标侧痕迹（footprint）默认折叠：痕迹通常数量多、且不推动攻击链，
+  // 全量铺在画布上会让节点数暴涨并拖慢交互。展开后仍参与因果链与搜索。
+  hideFootprints?: boolean;
+  // 遗留物（artifact）同理：它们是台账型产出，数量会随作业累积；
+  // 默认折叠，需要时一键展开。
+  hideArtifacts?: boolean;
 }
 
 /**
@@ -394,7 +400,11 @@ export function filterExplorationGraph(
   edges: Edge[],
   opts: ExplorationFilterOptions,
 ): { nodes: TaskNode[]; edges: Edge[] } {
-  let workingNodes = opts.hideInfra ? nodes.filter((n) => !isInfraNode(n)) : [...nodes];
+  let workingNodes = nodes;
+  if (opts.hideInfra) workingNodes = workingNodes.filter((n) => !isInfraNode(n));
+  if (opts.hideFootprints) workingNodes = workingNodes.filter((n) => n.type !== "footprint");
+  if (opts.hideArtifacts) workingNodes = workingNodes.filter((n) => n.type !== "artifact");
+  workingNodes = [...workingNodes];
   let keepIds = new Set(workingNodes.map((n) => n.id));
   let workingEdges = edges.filter((e) => keepIds.has(e.src) && keepIds.has(e.dst));
 

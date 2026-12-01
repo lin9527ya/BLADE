@@ -30,6 +30,8 @@ import {
   ChevronUp,
   Eye,
   Focus,
+  Footprints,
+  PackageOpen,
   GitBranch,
   Layers,
   Maximize2,
@@ -392,6 +394,11 @@ function ExplorationGraphInner({
   const [infraFoldOverride, setInfraFoldOverride] = React.useState<boolean | null>(null);
   const [focusOutcomesOnly, setFocusOutcomesOnly] = React.useState(false);
   const [hideDeadLeaves, setHideDeadLeaves] = React.useState(false);
+  // 痕迹默认折叠；点击工具条按钮展开。痕迹多时逐一铺卡会显著拖慢画布，
+  // 但它们仍留在完整图中，展开/搜索/详情都可再看到。
+  const [footprintFoldOverride, setFootprintFoldOverride] = React.useState<boolean | null>(null);
+  // 遗留物与痕迹一样是台账型产出，默认折叠，点击工具条按钮展开。
+  const [artifactFoldOverride, setArtifactFoldOverride] = React.useState<boolean | null>(null);
   const [layoutVersion, setLayoutVersion] = React.useState(0);
 
   // 缩略图与图例默认收起，确保初始 fitView 后不遮挡上方/右下节点。
@@ -417,10 +424,14 @@ function ExplorationGraphInner({
 
   const infraCount = React.useMemo(() => viewNodes.filter(isInfraNode).length, [viewNodes]);
   const hideInfra = infraFoldOverride ?? infraCount > INFRA_AUTO_HIDE_THRESHOLD;
+  const footprintCount = React.useMemo(() => viewNodes.filter((n) => n.type === "footprint").length, [viewNodes]);
+  const hideFootprints = footprintFoldOverride ?? footprintCount > 0;
+  const artifactCount = React.useMemo(() => viewNodes.filter((n) => n.type === "artifact").length, [viewNodes]);
+  const hideArtifacts = artifactFoldOverride ?? artifactCount > 0;
 
   const { nodes: filteredNodes, edges: filteredEdges } = React.useMemo(
-    () => filterExplorationGraph(viewNodes, viewEdges, { hideInfra, focusOutcomesOnly, hideDeadLeaves }),
-    [viewNodes, viewEdges, hideInfra, focusOutcomesOnly, hideDeadLeaves],
+    () => filterExplorationGraph(viewNodes, viewEdges, { hideInfra, focusOutcomesOnly, hideDeadLeaves, hideFootprints, hideArtifacts }),
+    [viewNodes, viewEdges, hideInfra, focusOutcomesOnly, hideDeadLeaves, hideFootprints, hideArtifacts],
   );
 
   const filteredNodesById = React.useMemo(() => new Map(filteredNodes.map((n) => [n.id, n])), [filteredNodes]);
@@ -574,7 +585,7 @@ function ExplorationGraphInner({
     }
   }, [searchMatches, searchQuery, focusViewportOn]);
 
-  const layoutKey = `${hideInfra ? 1 : 0}|${focusOutcomesOnly ? 1 : 0}|${hideDeadLeaves ? 1 : 0}|${layoutVersion}`;
+  const layoutKey = `${hideInfra ? 1 : 0}|${hideFootprints ? 1 : 0}|${hideArtifacts ? 1 : 0}|${focusOutcomesOnly ? 1 : 0}|${hideDeadLeaves ? 1 : 0}|${layoutVersion}`;
 
   React.useEffect(() => {
     setSelected((cur) => (cur ? (nodesById.get(cur.id) ?? cur) : cur));
@@ -688,7 +699,7 @@ function ExplorationGraphInner({
     fitView,
   ]);
 
-  const hasFiltersActive = focusOutcomesOnly || hideDeadLeaves || Boolean(searchQuery.trim());
+  const hasFiltersActive = focusOutcomesOnly || hideDeadLeaves || hideFootprints || hideArtifacts || Boolean(searchQuery.trim());
 
   return (
     <>
@@ -773,6 +784,30 @@ function ExplorationGraphInner({
             <GitBranch className="size-3" />
             隐藏无产出
           </Button>
+          {footprintCount > 0 && (
+            <Button
+              type="button"
+              variant={hideFootprints ? "outline" : "secondary"}
+              size="xs"
+              onClick={() => setFootprintFoldOverride(!hideFootprints)}
+              title={hideFootprints ? "点击展开目标侧痕迹（日志/EDR/访问记录等）" : "点击折叠目标侧痕迹，减少节点提升画布性能"}
+            >
+              <Footprints className="size-3" />
+              {hideFootprints ? `已折叠痕迹 (${footprintCount})` : `显示痕迹 (${footprintCount})`}
+            </Button>
+          )}
+          {artifactCount > 0 && (
+            <Button
+              type="button"
+              variant={hideArtifacts ? "outline" : "secondary"}
+              size="xs"
+              onClick={() => setArtifactFoldOverride(!hideArtifacts)}
+              title={hideArtifacts ? "点击展开遗留物（上传文件/计划任务/配置变更等）" : "点击折叠遗留物，减少节点提升画布性能"}
+            >
+              <PackageOpen className="size-3" />
+              {hideArtifacts ? `已折叠遗留物 (${artifactCount})` : `显示遗留物 (${artifactCount})`}
+            </Button>
+          )}
           {infraCount > 0 && (
             <Button
               type="button"
@@ -1137,6 +1172,8 @@ function ExplorationGraphInner({
                     setFocusOutcomesOnly(false);
                     setHideDeadLeaves(false);
                     setInfraFoldOverride(false);
+                    setFootprintFoldOverride(false);
+                    setArtifactFoldOverride(false);
                     setSearchQuery("");
                   }}
                 >
