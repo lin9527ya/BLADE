@@ -698,8 +698,8 @@ export default function CVEPage() {
 
       {/* 详情 */}
       <Dialog open={selected !== null} onOpenChange={(open) => !open && setSelected(null)}>
-        <DialogContent className="max-h-[88vh] max-w-4xl overflow-hidden sm:max-w-6xl">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[88vh] max-w-4xl flex-col overflow-hidden sm:max-w-6xl">
+          <DialogHeader className="shrink-0">
             <DialogTitle className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-sm">{selected?.cve_id}</span>
               <span>{selected?.title}</span>
@@ -711,7 +711,7 @@ export default function CVEPage() {
             </DialogDescription>
           </DialogHeader>
           {selected && (
-            <div className="max-h-[64vh] space-y-4 overflow-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-4 overflow-x-auto overflow-y-auto pr-1">
               {selected.status === "deprecated" && (
                 <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
                   已废弃：{selected.deprecated_reason || "（未填理由）"}
@@ -818,7 +818,7 @@ export default function CVEPage() {
               </section>
             </div>
           )}
-          <DialogFooter className="flex-wrap gap-2">
+          <DialogFooter className="shrink-0 flex-wrap gap-2">
             {selected && (
               <>
                 <input
@@ -872,15 +872,15 @@ export default function CVEPage() {
 
       {/* 新建 / 编辑 */}
       <Dialog open={editorOpen} onOpenChange={(open) => !open && closeEditor()}>
-        <DialogContent className="max-h-[92vh] max-w-5xl overflow-hidden sm:max-w-[min(1440px,96vw)]">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[92vh] max-w-5xl flex-col overflow-hidden sm:max-w-[min(1440px,96vw)]">
+          <DialogHeader className="shrink-0">
             <DialogTitle>{editing ? `编辑 ${editing.cve_id}` : "新建漏洞"}</DialogTitle>
             <DialogDescription>
               有 CVE 编号填 CVE-YYYY-NNNN；自研 0day 可自行使用 blade-YYYY-NNNN 形式。 至少提供一组产品，或
               favicon/技术栈/服务之一作为匹配信号。脚本只从本机上传/粘贴，平台不会自动下载。
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[72vh] space-y-5 overflow-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-5 overflow-x-auto overflow-y-auto pr-1">
             <section className="grid grid-cols-1 gap-3 md:grid-cols-4">
               <label className="flex flex-col gap-1 text-xs">
                 <span className="text-muted-foreground">编号 *</span>
@@ -1096,7 +1096,7 @@ export default function CVEPage() {
               />
             </section>
           </div>
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button variant="outline" onClick={closeEditor} disabled={saving}>
               取消
             </Button>

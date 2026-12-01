@@ -421,13 +421,13 @@ export default function PlaybooksPage() {
       </Card>
 
       <Dialog open={selected !== null} onOpenChange={(open) => !open && setSelected(null)}>
-        <DialogContent className="max-h-[85vh] overflow-hidden sm:max-w-5xl">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-5xl">
+          <DialogHeader className="shrink-0">
             <DialogTitle>{selected?.title}</DialogTitle>
             <DialogDescription>{selected?.summary || "无摘要"}</DialogDescription>
           </DialogHeader>
           {selected && (
-            <div className="max-h-[60vh] space-y-4 overflow-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-4 overflow-x-auto overflow-y-auto pr-1">
               <div className="flex flex-wrap gap-1">
                 {fingerprintParts(selected.fingerprint).map((part) => (
                   <Badge key={part} variant="outline">
@@ -470,7 +470,7 @@ export default function PlaybooksPage() {
               {selected.evidence && (
                 <div>
                   <div className="mb-1 font-medium text-sm">原始证据（脱敏后）</div>
-                  <pre className="max-h-60 overflow-auto rounded-md border bg-muted/20 p-3 text-xs">
+                  <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border bg-muted/20 p-3 text-xs">
                     {selected.evidence}
                   </pre>
                 </div>
@@ -483,7 +483,7 @@ export default function PlaybooksPage() {
               )}
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             {selected && (
               <Button variant="outline" onClick={() => openEditor(selected)}>
                 编辑
@@ -515,15 +515,15 @@ export default function PlaybooksPage() {
           if (!open && !savingEdit) setEditing(null);
         }}
       >
-        <DialogContent className="max-h-[85vh] overflow-hidden sm:max-w-3xl">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-3xl">
+          <DialogHeader className="shrink-0">
             <DialogTitle>编辑打法卡片</DialogTitle>
             <DialogDescription>
               修改标题、步骤、证据与匹配指纹。统计（检索/成功/失败）和「最近验证」时间不会变； 改指纹或 technique_key
               会改变这张卡的匹配范围与去重键。
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[62vh] space-y-3 overflow-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-3 overflow-x-auto overflow-y-auto pr-1">
             <div className="grid gap-1.5">
               <label className="font-medium text-sm" htmlFor="pb-title">
                 标题
@@ -655,7 +655,7 @@ export default function PlaybooksPage() {
               />
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button variant="outline" disabled={savingEdit} onClick={() => setEditing(null)}>
               取消
             </Button>

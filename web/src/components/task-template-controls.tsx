@@ -224,7 +224,7 @@ function TaskTemplateManager({
                 <PlusIcon data-icon="inline-start" />
                 新建模板
               </Button>
-              <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
+              <ScrollArea className="[&>[data-slot=scroll-area-viewport]>div]:!block mt-2 max-h-44 lg:max-h-none lg:flex-1">
                 <div className="flex flex-col gap-1 pr-2">
                   {templates.length === 0 && (
                     <p className="px-2 py-6 text-center text-muted-foreground text-sm">暂无模板</p>
@@ -246,7 +246,7 @@ function TaskTemplateManager({
                 </div>
               </ScrollArea>
             </div>
-            <ScrollArea className="min-h-0">
+            <ScrollArea className="[&>[data-slot=scroll-area-viewport]>div]:!block min-h-0">
               <FieldGroup className="p-6">
                 <Field>
                   <FieldLabel htmlFor="task-template-name">模板名称</FieldLabel>

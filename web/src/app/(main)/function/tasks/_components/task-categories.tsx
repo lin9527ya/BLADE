@@ -571,7 +571,7 @@ export function CategoryManagementDialog({
                   <PlusIcon data-icon="inline-start" />
                   新建分类
                 </Button>
-                <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
+                <ScrollArea className="[&>[data-slot=scroll-area-viewport]>div]:!block mt-2 max-h-44 lg:max-h-none lg:flex-1">
                   <div className="flex flex-col gap-1 pr-2">
                     <CategoryDropTarget
                       value="uncategorized"
@@ -595,7 +595,7 @@ export function CategoryManagementDialog({
                   </div>
                 </ScrollArea>
               </div>
-              <ScrollArea className="min-h-0">
+              <ScrollArea className="[&>[data-slot=scroll-area-viewport]>div]:!block min-h-0">
                 <FieldGroup className="p-6">
                   {selectedView !== "uncategorized" && (
                     <Field>
