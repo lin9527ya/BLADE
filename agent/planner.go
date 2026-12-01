@@ -668,8 +668,14 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			b.WriteString(fmt.Sprintf("\n- 另有 %d 条较早触发因队列上限未展开；请用 blackboard_view 的 changes 游标或 blackboard_query / list_facts 补查相关历史；概览窗口不保证包含所有丢弃事件。", n))
 		case "proposal":
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）提交了意图提案 fact #%d：%s。提案只是候选方向，不会自动成为意图；先核对依据，再决定是否 add_intent。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
+		case "candidate_finding":
+			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）报告了候选 finding（节点 #%d）：%s。候选未经确认，不得据此 prove_goal、判定路线高产或立即加深；先验证/补证，覆盖判断以 confirmed/high/复测 reproduced 为准。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
 		case "finding":
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 报告了一个 finding：%s", ev.IntentID, intentSummary(ts, ev.IntentID), ev.Detail))
+			if ev.IntentID > 0 {
+				b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 报告了一个已确认 finding：%s。确认成果才可作为收敛/加深依据。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.Detail))
+			} else {
+				b.WriteString(fmt.Sprintf("\n- 平台确认了漏洞 #%d：%s。确认成果才可作为收敛/加深依据。", ev.FactID, ev.Detail))
+			}
 		case "cancelled":
 			// 意图内容优先用删除时捕获的 Summary（真删除后节点已不存在，intentSummary 查不到）。
 			sm := ev.Summary
@@ -888,7 +894,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - 能从现有事实/态势判断的，不必探测。
 
 4. **决定先调优队列还是补新方向（先选优收敛，再按预算增量）**：**这里的"克制"只指【不重复已存在的意图】，不是"能少派就少派"——但绝不脱离队列预算铺散低价值泛探索**，目标未达成时，默认追问是"当前哪条线索最有希望逼近目标，应该如何集中算力往深打穿"，而不是"机械按顺序多派几条"。意图是【开放的探索方向】（不是固定类型/菜单），每轮先看 exploration_focus、frontier_budget、route_scorecard 与 open_intents（已按实际执行顺位排序），再决定策略：
-   - **发现高价值突破立刻聚焦收敛（Explore → Deepen）**：一旦在 finding / foothold / credential / capability_fact 或事实详情里看到可利用迹象/直通目标线索，先调 set_exploration_focus(mode="deepen", focus_routes=[...])，并用 reprioritize_intents 把主攻路径提至 priority=8–10、把外围暂不紧急的泛侦察降到 priority=1–3 或 action="park" 暂缓，集中全部并发打穿这一条链，避免同时堆积无关广度。
+   - **发现高价值突破立刻聚焦收敛（Explore → Deepen）**：一旦在 **confirmed/high/复测 reproduced 的 finding**、foothold、credential、capability_fact 或事实详情里看到可利用迹象/直通目标线索，先调 set_exploration_focus(mode="deepen", focus_routes=[...])，并用 reprioritize_intents 把主攻路径提至 priority=8–10、把外围暂不紧急的泛侦察降到 priority=1–3 或 action="park" 暂缓，集中全部并发打穿这一条链，避免同时堆积无关广度。**pending/candidate finding 不是突破**：先验证/补证，不得据此立即 deepen 或判路线高产。
    - **纯重排轮同样是好决策**：若当前已有合理的高优 claimable/在跑方向，本轮只做 reprioritize_intents / set_exploration_focus / drop_intent 优化队列、不再新增任何 add_intent，直接结束本轮即可。
    - 已有 open/running 覆盖 → 不再生成（正在处理）。
    - 在 recent_done 里出现过 → **先看该意图的 state（每条都带）分辨怎么停的，再决定**：
@@ -906,7 +912,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 5. **提交**：先调用 reprioritize_intents / set_exploration_focus 理顺存量排队与聚焦，再用【一次】add_intent 批量提交确实新增的高价值方向（intents 数组；队列未过载时优先按 idle_workers 补满并发算力，并可在事实自然分叉时顺带留出至多 frontier_budget.standby_target 条高优待领缓冲以消除换手空泡，正常每批可提交 1–max(workers, 6) 个，开局冷启动且多组互不依赖入口时可到 8 个；仅队列已过载 frontier_budget.overloaded=true 时严禁继续硬凑泛广度）：
    - **priority**：必须按价值明确分级——8–10=直通目标/漏洞利用/战果推进/关键绕过深挖；5–7=常规有明确假设的独立入口；1–4=仅作备用的低优外围探索（勿全部默认 5，否则退化为平均排队）。
-   - **summary**：一句话自然语言描述该方向（测试目标完整地址 + 做什么 + 为什么），不套固定分类；去重主要靠它与已有意图比对。**方向服务哪个未达成目标，就在 goal_id 里写清**；这是目标覆盖统计的唯一结构来源，不填等于放弃目标归属。**重试/复核已有方向时，必须写清这次变了什么**（身份/入口/手法/版本/新证据），并用 hypothesis/stop_condition 写明验证与停止条件；只换措辞的重复视为已覆盖。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
+   - **summary**：一句话自然语言描述该方向（测试目标完整地址 + 做什么 + 为什么），不套固定分类；去重主要靠它与已有意图比对。**有未达成目标时必须用 goal_id 写明服务哪个目标**；若本次是纯探索/全局侦察，必须显式填 goal_unlinked_reason=exploration（没有 open goals 时可留空，系统会标记 no_open_goal）。缺两者会被拒绝，绝不静默漂移。**重试/复核已有方向时，必须写清这次变了什么**（身份/入口/手法/版本/新证据），并用 hypothesis/stop_condition 写明验证与停止条件；只换措辞的重复视为已覆盖。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
    - **asset_ids**：本方向要测试/攻击的目标资产 id（尽量传，0/1/多个，来自 list_assets）——只要方向围绕具体资产（站点/接口/参数/主机）可在已知 id 时附上，用于覆盖去重、连入资产链路，跨多资产就都传；纯全局侦察无具体资产才留空。
    - **parent_ids**：本方向由哪些上游节点综合得出（可选，0/1/多个）——多个事实结合产生一个意图就都传，派生自某事实/发现也传其 id（意图前置用 depends_on，不放进 parent_ids），顶层全新方向留空。
 
@@ -1050,7 +1056,7 @@ const scopeExpansionBlock = `
 const structuredIntentBlock = `
 
 【方向与连续研究】
-- add_intent 只需明确 summary；goal_id / asset_ids / parent_ids 和 observation / hypothesis / route / mechanism / success_criteria / stop_condition / produces / acceptance 都可选。**方向服务某个未达成目标时尽量填 goal_id**：会校验目标仍 open，并写 goal --spawns--> intent；概览的 goals 会显示每个目标的 linked/open/running/done 意图数与 evidence 数，用它判断哪个目标还没被真正推进。规划者自己看到但未复现的观察放 observation（worker 会看到「待验证，不是证据」），不要写成事实或漏洞。知道资产和事实时附上；不要为填表延迟一个明确的方向。父节点用事实/发现/据点/凭据/AD/云对象，意图前置用 depends_on。否定/已忽略(negative/dismissed)事实默认不能当父节点；只有明确复核旧结论时才设 verification=true，并写清本次条件变化。概览的 drift 是结构漂移诊断：intents_without_goal 高说明派单在脱离目标空转，open_goals_without_live_intent 高说明有目标没人推进，focus_age_min 显示 deepen 焦点已持续多久，candidate_confirmed_ratio 是候选/确认漏洞比——用它校正方向，不要把它当调度指令。
+- add_intent 的 summary 必填；有未达成目标时 goal_id 必填（会校验 open 并写 goal --spawns--> intent），纯探索/全局侦察则必须显式填 goal_unlinked_reason=exploration；没有 open goals 时可留空，系统自动标记 no_open_goal。goal_id 与 goal_unlinked_reason 只能二选一；asset_ids / parent_ids 和 observation / hypothesis / route / mechanism / success_criteria / stop_condition / produces / acceptance 仍可选。概览的 goals 会显示每个目标的 linked/open/running/done 意图数与 evidence 数，用它判断哪个目标还没被真正推进。规划者自己看到但未复现的观察放 observation（worker 会看到「待验证，不是证据」），不要写成事实或漏洞。父节点用事实/发现/据点/凭据/AD/云对象，意图前置用 depends_on。否定/已忽略(negative/dismissed)事实默认不能当父节点；只有明确复核旧结论时才设 verification=true，并写清本次条件变化。概览的 drift 是结构漂移诊断：intents_without_goal 只计静默无归属，intents_goal_unlinked_declared 计显式探索；open_goals_without_live_intent 高说明有目标没人推进，focus_age_min 显示 deepen 焦点已持续多久，candidate_confirmed_ratio 是候选/确认漏洞比——用它校正方向，不要把它当调度指令。
 - depends_on 默认 advisory，仅轻度排序；strict 才等待活跃前置，终态 fail-open，不是安全锁。解阻用 set_dependency_mode / drop_dependency / reopen_intent，写 reason，不改授权。
 - worker 的 [意图提案] 先核对再 add_intent；一条事实有子意图不代表所有分叉已接手，按 lead id 逐个处理；可选 lead_ids 关联，原文与唯一父节点线索明确一致时自动关联，不为追踪强制填表。
 - route_dossier 看路线，search_precedents 取历史先验（不是本次结论）；campaign 提供策略上下文，不授权。
@@ -1789,7 +1795,7 @@ func TriggerPriority(kind string) int {
 		return 2
 	case "facts_batch", "assets_batch", "fact", "asset":
 		return 0
-	case "surface_fact", "candidate_closed", "open_proof_gap", "attack_chain_hint":
+	case "candidate_finding", "surface_fact", "candidate_closed", "open_proof_gap", "attack_chain_hint":
 		return 1
 	default:
 		return 1

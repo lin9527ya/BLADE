@@ -405,7 +405,7 @@ LIMIT 5050`, task.ExplorationID); err != nil {
 		t.Fatal(err)
 	}
 	intentID, err := ts.AddIntentGraph(
-		map[string]any{"summary": "pwn recent portal"},
+		map[string]any{"summary": "pwn recent portal", "goal_id": goalID},
 		9, nil, "planner",
 		[]db.IntentEdge{{From: goalID, Rel: db.RelSpawns}, {From: factID, Rel: db.RelDerivedFrom}},
 	)

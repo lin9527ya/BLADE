@@ -16,7 +16,7 @@ func TestExplorationProtocolHasNoConflictingInstructions(t *testing.T) {
 			t.Fatalf("stale instruction %q", old)
 		}
 	}
-	for _, want := range []string{"只需明确 summary", "done 只表示执行结束", "TodoWrite"} {
+	for _, want := range []string{"一句话自然语言描述该方向", "done 只表示执行结束", "TodoWrite"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing protocol %q", want)
 		}

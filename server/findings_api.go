@@ -19,6 +19,28 @@ import (
 	"github.com/lin9527ya/blade/report"
 )
 
+// notifyFindingConfirmed wakes the owning task when a finding enters a
+// confirmed-display state outside the worker report path (operator triage or a
+// fixed retest). Candidate findings deliberately do not use this path.
+func (s *Server) notifyFindingConfirmed(findingID int64) {
+	if s == nil || s.m == nil || s.m.pg == nil || findingID <= 0 {
+		return
+	}
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil || f == nil || f.TaskID == nil {
+		return
+	}
+	task := s.m.ResolveTask(fmt.Sprint(*f.TaskID))
+	if task == nil {
+		return
+	}
+	var nodeID int64
+	if f.NodeID != nil {
+		nodeID = *f.NodeID
+	}
+	task.NotifyFindingConfirmed(nodeID, f.Summary)
+}
+
 func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 	// 无 task 参数 → 全局「发现」页：从独立 findings 表读取（任务删除后 finding 依然保留）。
 	// 带 task 参数 → 仅该任务（任务概览/发现 Tab 用），从 exploration_nodes 读（任务在则节点在）。
@@ -495,6 +517,9 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		}
 		if !notified && from != *body.Status {
 			log.Printf("[notify] 状态变更事件未登记 finding=%d %s→%s（状态已更新）", id, from, *body.Status)
+		}
+		if from != *body.Status && db.FindingConfirmedForDisplay(*body.Status) && !db.FindingConfirmedForDisplay(from) {
+			s.notifyFindingConfirmed(id)
 		}
 	}
 	if body.Severity != nil {

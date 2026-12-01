@@ -2642,12 +2642,17 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 // 核心字段是 summary / asset_ids / parent_ids / priority；结构化契约字段全部可选，
 // 非空才落库，不改变旧的最小意图行为。
 type intentItem struct {
-	Summary          string            `json:"summary"`
-	AssetIDs         []json.RawMessage `json:"asset_ids"`
-	ParentIDs        []json.RawMessage `json:"parent_ids"`
-	GoalID           json.RawMessage   `json:"goal_id,omitempty"`
-	LeadIDs          []string          `json:"lead_ids,omitempty"`
-	ConvertedLeadIDs []string          `json:"converted_lead_ids,omitempty"` // legacy alias
+	Summary   string            `json:"summary"`
+	AssetIDs  []json.RawMessage `json:"asset_ids"`
+	ParentIDs []json.RawMessage `json:"parent_ids"`
+	GoalID    json.RawMessage   `json:"goal_id,omitempty"`
+	// GoalUnlinkedReason is the explicit alternative to goal_id when the
+	// direction is deliberately not serving a goal. It keeps intentional
+	// exploration distinguishable from silent drift.
+	GoalUnlinkedReason string   `json:"goal_unlinked_reason,omitempty"`
+	GoalUnlinkedNote   string   `json:"goal_unlinked_note,omitempty"`
+	LeadIDs            []string `json:"lead_ids,omitempty"`
+	ConvertedLeadIDs   []string `json:"converted_lead_ids,omitempty"` // legacy alias
 	// Optional structured contract. All fields are soft: empty values keep the
 	// old one-line intent behavior. They are persisted so worker acceptance,
 	// planner dedupe and route aggregation can use them.
@@ -2698,10 +2703,29 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, warnings, false, fmt.Errorf("summary 不能为空")
 	}
-	// 目标归属是软关联：写了就校验目标仍 open，并写 goal --spawns--> intent；
-	// 不写仍允许（全局侦察/探索性方向），但不能冒充“服务某个目标”。
-	goalID := pid(it.GoalID)
-	if goalID > 0 {
+	// 目标归属是结构化契约：有 open goals 时必须绑定目标或显式声明
+	// goal_unlinked_reason；没有 open goals 时自动标记 no_open_goal。绝不静默
+	// 猜测“唯一目标”，否则 drift 统计会被贴标签掩盖。
+	goalID, goalPresent, gerr := parseIntentGoalRef(it.GoalID)
+	if gerr != nil {
+		return 0, warnings, false, gerr
+	}
+	reason := strings.ToLower(strings.TrimSpace(it.GoalUnlinkedReason))
+	note := strings.TrimSpace(it.GoalUnlinkedNote)
+	if goalPresent && reason != "" {
+		return 0, warnings, false, fmt.Errorf("goal_id 与 goal_unlinked_reason 只能二选一：服务目标就不要声明无目标")
+	}
+	if reason != "" && !validGoalUnlinkedReason(reason) {
+		return 0, warnings, false, fmt.Errorf("goal_unlinked_reason 必须是 exploration|no_open_goal|seed|human_direct|cleanup（收到 %q）", reason)
+	}
+	if !goalPresent && reason == "" {
+		openIDs, _ := t.ts.OpenGoalIDs()
+		if len(openIDs) > 0 {
+			return 0, warnings, false, fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
+		}
+		reason = "no_open_goal"
+	}
+	if goalPresent {
 		goal, err := t.ts.GetNode(goalID)
 		if err != nil {
 			return 0, warnings, false, fmt.Errorf("goal_id %d 读取失败: %w", goalID, err)
@@ -2843,6 +2867,12 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 	if goalID > 0 {
 		payload["goal_id"] = goalID
 	}
+	if reason != "" {
+		payload["goal_unlinked_reason"] = reason
+		if note != "" {
+			payload["goal_unlinked_note"] = note
+		}
+	}
 	if len(leadIDs) > 0 {
 		payload["lead_ids"] = leadIDs
 	}
@@ -2952,29 +2982,62 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride int) (
 	return id, warnings, err == nil, err
 }
 
+func parseIntentGoalRef(raw json.RawMessage) (int64, bool, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false, nil
+	}
+	var n int64
+	if json.Unmarshal(raw, &n) == nil {
+		if n <= 0 {
+			return 0, false, fmt.Errorf("goal_id 必须是正整数")
+		}
+		return n, true, nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err != nil || n <= 0 {
+			return 0, false, fmt.Errorf("goal_id 必须是正整数（收到 %q）", text)
+		}
+		return n, true, nil
+	}
+	return 0, false, fmt.Errorf("goal_id 必须是正整数")
+}
+
+func validGoalUnlinkedReason(reason string) bool {
+	switch reason {
+	case "exploration", "no_open_goal", "seed", "human_direct", "cleanup":
+		return true
+	}
+	return false
+}
+
 func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向：summary 一句话写清要在哪个入口做什么、验证什么。优先把一轮筛出的多个方向放进 intents 数组一次提交；返回 ids 与 intents 等长同序，失败项 id=0 并带 errors。规划者的轻量观察用 observation 交接（worker 会看到「待验证，不是证据」），不要写成事实。重试/复核已有方向时，summary 必须写清这次变化（身份/入口/手法/版本/新证据）并填 hypothesis/stop_condition；只换措辞不算新方向。",
 		obj(map[string]any{
-			"intents":          map[string]any{"type": "array", "description": "要新增的探索方向数组。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。", "items": map[string]any{"type": "object"}},
-			"summary":          str("[单条] 一句话描述这个探索方向：在哪个具体入口（路径/主机/参数/版本）做什么 + 验证什么。重试/复核已有方向时写清这次变了什么（身份/入口/手法/版本/新证据）。"),
-			"asset_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
-			"lead_ids":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
-			"goal_id":          idp("可选：本方向服务的未达成目标 id。填了会校验目标仍 open，并写 goal --spawns--> intent；不填仍允许，但不要声称它服务某个目标。"),
-			"parent_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
-			"verification":     boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
-			"depends_on":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：前置意图 id。默认 advisory：只影响排序、不阻塞领取；只有 depends_on_mode=strict 才在前置仍 open/running/paused 时暂缓派发。"},
-			"depends_on_mode":  str("可选：advisory（默认，只排序）或 strict（强串行）。strict 也会在前置进入任何终态后 fail-open，不会永久卡死。"),
-			"observation":      str("可选：规划者轻量自检中看到、但还不足以作为证据的观察/猜想；随意图交给 worker 验证，不写入事实图，也不能当已观察事实引用。"),
-			"hypothesis":       str("可选：本方向的明确假设（若 X 则 Y），供复盘/去重/验收。"),
-			"success_criteria": str("可选：什么结果算完成/无产出，供 worker 自检与规划复盘。"),
-			"stop_condition":   str("可选：什么证据出现就停止该方向，避免空转；重试/复核已有方向时应当填写，避免循环。"),
-			"mechanism":        str("可选：稳定打法键（如 shiro-deserialize），用于态势聚合、人工去重参考；不再作为硬去重门。"),
-			"route":            str("可选：路线/链路名（如 auth-bypass->shiro-rce），用于态势聚合与并行调度。"),
-			"produces":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：约定产物（rce/foothold/credential/...）。"},
-			"acceptance":       str("可选：产物验收条件（有命令回显/可重复/可读取等）。"),
-			"risk_area":        str("可选：漏洞类别（sqli/xss/rce/ssrf/idor/authz/auth/logic/upload/traversal/disclosure/other）。"),
-			"techniques":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：ATT&CK 技术 ID（T1190 等）。"},
-			"priority":         intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),
+			"intents":              map[string]any{"type": "array", "description": "要新增的探索方向数组。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。", "items": map[string]any{"type": "object"}},
+			"summary":              str("[单条] 一句话描述这个探索方向：在哪个具体入口（路径/主机/参数/版本）做什么 + 验证什么。重试/复核已有方向时写清这次变了什么（身份/入口/手法/版本/新证据）。"),
+			"asset_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
+			"lead_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
+			"goal_id":              idp("有未达成目标时必填：本方向服务的 open 目标 id，写入 goal --spawns--> intent；与 goal_unlinked_reason 二选一。"),
+			"goal_unlinked_reason": str("可选：当没有可服务目标或纯探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一。"),
+			"goal_unlinked_note":   str("可选：说明该方向为什么暂不服务目标（审计用）。"),
+			"parent_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
+			"verification":         boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
+			"depends_on":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：前置意图 id。默认 advisory：只影响排序、不阻塞领取；只有 depends_on_mode=strict 才在前置仍 open/running/paused 时暂缓派发。"},
+			"depends_on_mode":      str("可选：advisory（默认，只排序）或 strict（强串行）。strict 也会在前置进入任何终态后 fail-open，不会永久卡死。"),
+			"observation":          str("可选：规划者轻量自检中看到、但还不足以作为证据的观察/猜想；随意图交给 worker 验证，不写入事实图，也不能当已观察事实引用。"),
+			"hypothesis":           str("可选：本方向的明确假设（若 X 则 Y），供复盘/去重/验收。"),
+			"success_criteria":     str("可选：什么结果算完成/无产出，供 worker 自检与规划复盘。"),
+			"stop_condition":       str("可选：什么证据出现就停止该方向，避免空转；重试/复核已有方向时应当填写，避免循环。"),
+			"mechanism":            str("可选：稳定打法键（如 shiro-deserialize），用于态势聚合、人工去重参考；不再作为硬去重门。"),
+			"route":                str("可选：路线/链路名（如 auth-bypass->shiro-rce），用于态势聚合与并行调度。"),
+			"produces":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：约定产物（rce/foothold/credential/...）。"},
+			"acceptance":           str("可选：产物验收条件（有命令回显/可重复/可读取等）。"),
+			"risk_area":            str("可选：漏洞类别（sqli/xss/rce/ssrf/idor/authz/auth/logic/upload/traversal/disclosure/other）。"),
+			"techniques":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：ATT&CK 技术 ID（T1190 等）。"},
+			"priority":             intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -3055,24 +3118,26 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
-	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。证据必须是本任务（或直接关联任务）的事实/漏洞/据点/凭据；reason 必填，写清它为什么满足该目标。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
+	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。证据必须是本任务（或直接关联任务）的 confirmed 事实、confirmed/high/复测确认的漏洞、active 据点/凭据；有目标意图时还必须能追溯到该目标的分支，跨分支/跨任务证据需显式 external=true。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
 		obj(map[string]any{
 			"goal_id":     idp("目标节点 id"),
 			"evidence_id": idp("证明它的发现/事实/据点/凭据节点 id"),
 			"reason":      str("【必填】为什么这个证据满足该目标（随证据边与目标一起落库）"),
+			"external":    boolp("可选：证据不属于该目标的任何意图分支时显式设为 true，复核页会标记为外部证据"),
 		}, "goal_id", "evidence_id", "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				GoalID     json.RawMessage `json:"goal_id"`
 				EvidenceID json.RawMessage `json:"evidence_id"`
 				Reason     string          `json:"reason"`
+				External   bool            `json:"external"`
 			}
 			_ = json.Unmarshal(in, &a)
 			goal, ev := pid(a.GoalID), pid(a.EvidenceID)
 			if goal == 0 || ev == 0 {
 				return actool.Errorf("goal_id 和 evidence_id 必填"), nil
 			}
-			out, err := t.ts.ProveGoal(goal, ev, a.Reason)
+			out, err := t.ts.ProveGoalWithOptions(goal, ev, a.Reason, db.GoalProofOptions{External: a.External})
 			if err != nil {
 				return actool.Errorf("prove_goal: " + err.Error()), nil
 			}
@@ -3261,12 +3326,18 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		if t.notifyFinding != nil {
-			iid := input.IntentID
-			if iid <= 0 {
-				iid = t.ownerNode
-			}
+		iid := input.IntentID
+		if iid <= 0 {
+			iid = t.ownerNode
+		}
+		// Only high-confidence/confirmed findings may pull focus immediately.
+		// Pending candidates go through the low-priority fact/event stream so they
+		// remain visible but cannot divert the planner from the goal.
+		confirmed := db.FindingConfirmedForDisplay(recorded.Status) || recorded.Confidence == db.ConfidenceHigh
+		if confirmed && t.notifyFinding != nil {
 			t.notifyFinding(iid, a.Summary)
+		} else if t.notifyFact != nil {
+			t.notifyFact("candidate_finding", iid, recorded.NodeID, a.Summary, input.AssetIDs)
 		} else if t.notify != nil {
 			t.notify()
 		}
@@ -3357,8 +3428,6 @@ func (t *ToolSet) closeCandidate() actool.CoreTool {
 		switch {
 		case t.notifyFact != nil:
 			t.notifyFact(closeKind, intentID, rec.NodeID, closeSummary, pidList(a.AssetIDs))
-		case t.notifyFinding != nil:
-			t.notifyFinding(intentID, a.Candidate)
 		case t.notify != nil:
 			t.notify()
 		}

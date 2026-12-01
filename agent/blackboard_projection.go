@@ -474,6 +474,9 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	if n, err := t.ts.CountIntentsWithoutGoal(); err == nil {
 		drift["intents_without_goal"] = n
 	}
+	if n, err := t.ts.CountDeclaredGoalUnlinked(); err == nil {
+		drift["intents_goal_unlinked_declared"] = n
+	}
 	if n, err := t.ts.CountOpenGoalsWithoutLiveIntent(); err == nil {
 		drift["open_goals_without_live_intent"] = n
 	}

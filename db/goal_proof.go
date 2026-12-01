@@ -35,7 +35,25 @@ type GoalProofOutcome struct {
 // This is not a universal semantic predicate — quantified acceptance (coverage,
 // privileges, counts) remains the planner's judgement. But an unexplained "met"
 // is not auditable, so reason is mandatory.
+// GoalProofOptions carries the explicit escape hatch for evidence that cannot
+// be traced to a goal-linked intent (cross-branch/cross-task material). It is
+// recorded on the proof refs and edge attrs for audit.
+type GoalProofOptions struct {
+	External bool
+}
+
+// ProveGoal is the legacy proof path (no external evidence flag).
 func (s *ExplorationStore) ProveGoal(goalID, evidenceID int64, reason string) (*GoalProofOutcome, error) {
+	return s.ProveGoalWithOptions(goalID, evidenceID, reason, GoalProofOptions{})
+}
+
+// ProveGoalWithOptions records an evidence --proves--> goal edge and flips the
+// goal to met. Unlike the legacy path it validates that the evidence is actually
+// usable for this goal: confirmed/active material, no superseding edge, and (when
+// the goal has spawns intents) reachability from one of those intents unless the
+// caller explicitly marks it external. Locks are taken evidence→goal so a
+// concurrent retraction cannot leave a met goal backed by withdrawn evidence.
+func (s *ExplorationStore) ProveGoalWithOptions(goalID, evidenceID int64, reason string, opts GoalProofOptions) (*GoalProofOutcome, error) {
 	if goalID <= 0 || evidenceID <= 0 {
 		return nil, fmt.Errorf("goal_id 和 evidence_id 必填")
 	}
@@ -48,6 +66,49 @@ func (s *ExplorationStore) ProveGoal(goalID, evidenceID int64, reason string) (*
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	// Evidence first, then goal: invalidation hooks use the same order.
+	var evidenceKind, evidenceState string
+	var sourceID, materialVersion int64
+	var findingID, findingVersion sql.NullInt64
+	var findingStatus sql.NullString
+	var showReason bool
+	err = tx.QueryRow(`SELECT n.kind,n.exploration_id,n.state,n.proof_material_version,f.id,f.evidence_version,f.status,
+    goal_review_reason_visible(n.kind,$3,n.payload,f.evidence)
+FROM exploration_nodes n LEFT JOIN LATERAL (
+  SELECT id,evidence_version,status,evidence FROM findings WHERE n.kind='finding' AND node_id=n.id
+      AND exploration_id=n.exploration_id ORDER BY id DESC LIMIT 1
+) f ON true
+WHERE n.id=$1 AND (
+  n.exploration_id=$2 OR n.exploration_id IN (
+    SELECT source.exploration_id FROM tasks owner
+    JOIN task_relations relation ON relation.task_id=owner.id
+    JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
+    WHERE owner.exploration_id=$2 AND owner.deleted_at IS NULL
+  )
+) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &evidenceState, &materialVersion, &findingID, &findingVersion, &findingStatus, &showReason)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞/据点/凭据节点")
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch evidenceKind {
+	case KindFact, KindFinding, KindFoothold, KindCredential:
+	default:
+		return nil, fmt.Errorf("evidence_id 必须是事实/漏洞/据点/凭据节点（收到 %q）", evidenceKind)
+	}
+	if evidenceKind == KindFinding {
+		var locked sql.NullString
+		err := tx.QueryRow(`SELECT status FROM findings
+WHERE node_id=$1 AND exploration_id=$2 ORDER BY id DESC LIMIT 1 FOR SHARE`, evidenceID, s.expID).Scan(&locked)
+		if err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		if locked.Valid {
+			findingStatus = locked
+		}
+	}
 
 	var goalKind, goalState string
 	var goalVersion int64
@@ -66,50 +127,16 @@ WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, 
 	case "abandoned":
 		return nil, fmt.Errorf("目标 %d 已放弃(abandoned)：放弃不可撤销，不能再用 prove_goal 标为 met", goalID)
 	default:
-		return nil, fmt.Errorf("目标 %d 当前状态是 %q：只有未达成(open)的目标可以证明", goalID, goalState)
+		return nil, fmt.Errorf("目标 %d 当前状态是 %q：只有未达成(open)或已达成(met)的目标可以证明", goalID, goalState)
 	}
 
-	// Evidence may be local or inherited from a directly related task. The edge
-	// itself is always written into this exploration, matching Link's behavior
-	// for inherited sources (node ids are globally unique).
-	var evidenceKind string
-	var sourceID, materialVersion int64
-	var findingID, findingVersion sql.NullInt64
-	var findingStatus sql.NullString
-	var showReason bool
-	err = tx.QueryRow(`SELECT n.kind,n.exploration_id,n.proof_material_version,f.id,f.evidence_version,f.status,
-    goal_review_reason_visible(n.kind,$3,n.payload,f.evidence)
-FROM exploration_nodes n LEFT JOIN LATERAL (
-  SELECT id,evidence_version,status,evidence FROM findings WHERE n.kind='finding' AND node_id=n.id
-      AND exploration_id=n.exploration_id ORDER BY id DESC LIMIT 1
-) f ON true
-WHERE n.id=$1 AND (
-  n.exploration_id=$2 OR n.exploration_id IN (
-    SELECT source.exploration_id FROM tasks owner
-    JOIN task_relations relation ON relation.task_id=owner.id
-    JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
-    WHERE owner.exploration_id=$2 AND owner.deleted_at IS NULL
-  )
-) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &materialVersion, &findingID, &findingVersion, &findingStatus, &showReason)
-	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞/据点/凭据节点")
-	}
+	hasIntents, err := goalHasLinkedIntentsTx(tx, s.expID, goalID)
 	if err != nil {
 		return nil, err
 	}
-	switch evidenceKind {
-	case KindFact, KindFinding, KindFoothold, KindCredential:
-	default:
-		return nil, fmt.Errorf("evidence_id 必须是事实/漏洞/据点/凭据节点（收到 %q）", evidenceKind)
-	}
-	// A closed/candidate finding may not newly satisfy an OPEN goal. Re-proving an
-	// already-met goal is still allowed: that path only refreshes the proof
-	// reference and lets the review page observe later retractions/evidence drift.
-	if evidenceKind == KindFinding && findingStatus.Valid && goalState == "open" {
-		switch findingStatus.String {
-		case FindingOpenProofGap, FindingRuledOut, FindingRetracted, FindingFalsePositive, FindingDuplicate, FindingIgnored:
-			return nil, fmt.Errorf("证据漏洞 %d 当前状态是 %q：候选/已排除/撤回/忽略的漏洞不能证明目标达成，请先补齐验证或改用已确认证据", evidenceID, findingStatus.String)
-		}
+	effectiveExternal := opts.External || !hasIntents
+	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, effectiveExternal, hasIntents); err != nil {
+		return nil, err
 	}
 
 	// One operation id groups the edge and the state change in the blackboard
@@ -119,9 +146,9 @@ WHERE n.id=$1 AND (
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id,attrs)
-VALUES($1,$2,$3,$4,jsonb_build_object('reason',$5::text,'proved_at',to_jsonb(now())))
+VALUES($1,$2,$3,$4,jsonb_build_object('reason',$5::text,'proved_at',to_jsonb(now()),'external',$6::boolean))
 ON CONFLICT (exploration_id,src_id,rel,dst_id) DO UPDATE SET attrs=EXCLUDED.attrs`,
-		s.expID, evidenceID, RelProves, goalID, reason); err != nil {
+		s.expID, evidenceID, RelProves, goalID, reason, effectiveExternal); err != nil {
 		return nil, err
 	}
 	out := &GoalProofOutcome{
@@ -140,13 +167,13 @@ WHERE id=$1 AND exploration_id=$4 AND kind='goal' AND state='open' RETURNING con
 		}
 	}
 	if _, err := tx.Exec(`INSERT INTO goal_proof_refs
-  (goal_id,goal_version,evidence_id,source_exploration_id,evidence_kind,proved_at,material_version,finding_id,finding_version,finding_status,hide_reason)
-VALUES ($1,$2,$3,$4,$5,now(),$6,$7,$8,$9,$10)
+  (goal_id,goal_version,evidence_id,source_exploration_id,evidence_kind,proved_at,material_version,finding_id,finding_version,finding_status,hide_reason,external)
+VALUES ($1,$2,$3,$4,$5,now(),$6,$7,$8,$9,$10,$11)
 ON CONFLICT (goal_id,goal_version,evidence_id) DO UPDATE SET
   source_exploration_id=EXCLUDED.source_exploration_id,evidence_kind=EXCLUDED.evidence_kind,proved_at=EXCLUDED.proved_at,
   material_version=EXCLUDED.material_version,finding_id=EXCLUDED.finding_id,finding_version=EXCLUDED.finding_version,
-  finding_status=EXCLUDED.finding_status,hide_reason=EXCLUDED.hide_reason`, goalID, goalVersion, evidenceID, sourceID, evidenceKind,
-		materialVersion, findingID, findingVersion, findingStatus, !showReason); err != nil {
+  finding_status=EXCLUDED.finding_status,hide_reason=EXCLUDED.hide_reason,external=EXCLUDED.external`, goalID, goalVersion, evidenceID, sourceID, evidenceKind,
+		materialVersion, findingID, findingVersion, findingStatus, !showReason, effectiveExternal); err != nil {
 		return nil, err
 	}
 	if err := tx.QueryRow(`SELECT COUNT(*),
@@ -161,4 +188,72 @@ FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal'`, s.expID).
 		return nil, err
 	}
 	return out, nil
+}
+
+func goalHasLinkedIntentsTx(tx *sql.Tx, explorationID, goalID int64) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM exploration_edges e
+  JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+  WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='spawns'
+    AND i.kind='intent' AND i.state<>'deleted')`, explorationID, goalID).Scan(&exists)
+	return exists, err
+}
+
+// validateProofEvidenceTx enforces the structural proof predicate. When a goal
+// has linked intents, evidence must reach one of them through yields/derived_from
+// (up to 4 hops) unless the caller explicitly marks it external. A goal with no
+// linked intents has no branch to compare, so its proof is recorded as external
+// for review rather than rejected (legacy tasks remain provable).
+func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus string, external, hasIntents bool) error {
+	switch kind {
+	case KindFact:
+		if state != "confirmed" {
+			return fmt.Errorf("证据事实 %d 状态是 %q：只有 confirmed 事实可以证明目标", evidenceID, state)
+		}
+	case KindFoothold, KindCredential:
+		if state != "active" {
+			return fmt.Errorf("证据 %d 状态是 %q：只有 active 的据点/凭据可以证明目标", evidenceID, state)
+		}
+	case KindFinding:
+		if findingStatus == "" {
+			if state != "confirmed" {
+				return fmt.Errorf("证据漏洞 %d 没有 findings 记录且节点状态是 %q：不能证明目标", evidenceID, state)
+			}
+		} else if !FindingConfirmedForDisplay(findingStatus) {
+			return fmt.Errorf("证据漏洞 %d 当前状态是 %q：候选/已排除/撤回/忽略的漏洞不能证明目标，请先补齐验证或改用已确认证据", evidenceID, findingStatus)
+		}
+	}
+	var superseded bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_edges
+WHERE exploration_id=$1 AND rel='supersedes' AND dst_id=$2)`, explorationID, evidenceID).Scan(&superseded); err != nil {
+		return err
+	}
+	if superseded {
+		return fmt.Errorf("证据 %d 已被 supersedes 边替代：不能再用它证明目标", evidenceID)
+	}
+	if !hasIntents || external {
+		return nil
+	}
+	var reachable bool
+	err := tx.QueryRow(`WITH RECURSIVE reach(node_id, depth) AS (
+  SELECT $1::bigint, 0
+  UNION
+  SELECT CASE WHEN e.rel='yields' THEN e.src_id ELSE e.dst_id END, reach.depth+1
+  FROM exploration_edges e
+  JOIN reach ON reach.node_id = CASE WHEN e.rel='yields' THEN e.dst_id ELSE e.src_id END
+  WHERE e.exploration_id=$2 AND e.rel IN ('yields','derived_from') AND reach.depth < 4
+)
+SELECT EXISTS(
+  SELECT 1 FROM reach
+  JOIN exploration_edges s ON s.dst_id=reach.node_id AND s.exploration_id=$2
+    AND s.rel='spawns' AND s.src_id=$3
+)`, evidenceID, explorationID, goalID).Scan(&reachable)
+	if err != nil {
+		return err
+	}
+	if !reachable {
+		return fmt.Errorf("证据 %d 无法追溯到目标 %d 的任何意图分支：请先用 add_intent(goal_id=%d) 建立目标关联，或对跨分支/跨任务证据显式传 external=true", evidenceID, goalID, goalID)
+	}
+	return nil
 }

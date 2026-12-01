@@ -49,6 +49,9 @@ func TestGoalProgressForCountsLinkedIntentsAndProofs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := es.Link(openIntent, RelYields, fact); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := es.ProveGoal(goal, fact, "会话可直接登录后台"); err != nil {
 		t.Fatal(err)
 	}

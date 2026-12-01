@@ -19,7 +19,7 @@ func TestAddIntentGraphAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := st.AddIntentGraph(map[string]any{"summary": "atomic"}, 5, nil, "planner", []IntentEdge{
+	id, err := st.AddIntentGraph(map[string]any{"summary": "atomic", "goal_id": goal}, 5, nil, "planner", []IntentEdge{
 		{From: goal, Rel: RelSpawns, To: 0},
 		{From: parent, Rel: RelDerivedFrom, To: 0},
 		{From: 0, Rel: RelUses, To: loot},

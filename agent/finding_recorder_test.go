@@ -33,7 +33,7 @@ func TestReportFindingOptionalTrafficWithoutCapture(t *testing.T) {
 	ts.notifyFinding = func(int64, string) { notices++ }
 	for i, refs := range []string{"", `,"traffic_refs":[]`, `,"traffic_refs":null`} {
 		// 每次用不同摘要：本用例验证的是 traffic_refs 的三种写法，不是重复登记语义。
-		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(fmt.Sprintf(`{"vulnclass":"TCP","severity":"low","summary":"verified TCP fixture %d","evidence":"command output proves the finding"%s}`, i, refs)), nil)
+		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(fmt.Sprintf(`{"vulnclass":"TCP","severity":"low","confidence":"high","summary":"verified TCP fixture %d","evidence":"command output proves the finding"%s}`, i, refs)), nil)
 		if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
 			t.Fatalf("optional traffic rejected: %v %s", err, res.Flatten())
 		}
@@ -84,7 +84,7 @@ func TestReportFindingAtomicContract(t *testing.T) {
 		t.Fatal("notified before commit")
 	}
 	ts.SetFindingRecorder(nil)
-	got := call(`{"vulnclass":"TEST","summary":"legacy report","severity":"low"}`)
+	got := call(`{"vulnclass":"TEST","summary":"legacy report","severity":"low","confidence":"high"}`)
 	lines := strings.SplitN(got, "\n", 2)
 	if len(lines) != 2 {
 		t.Fatal(got)
@@ -105,5 +105,36 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	}
 	if notices != 1 {
 		t.Fatal("failed tool triggered reporter")
+	}
+}
+
+// report_finding must not promote every newly recorded row to an immediate
+// planner wake: pending low/medium candidates join the candidate stream; only
+// confirmed-display status or high confidence takes the immediate finding path.
+func TestReportFindingRoutesCandidateToLowPriorityStream(t *testing.T) {
+	tools, _, intent := newToolWorker(t)
+	var findingCalls, candidateCalls int
+	tools.SetNotifyFinding(func(int64, string) { findingCalls++ })
+	tools.SetNotifyFact(func(kind string, _, _ int64, _ string, _ []int64) {
+		if kind == "candidate_finding" {
+			candidateCalls++
+		}
+	})
+	report := tools.addFinding()
+	call := func(body string) string {
+		t.Helper()
+		res, err := report.Call(context.Background(), json.RawMessage(body), nil)
+		if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
+			t.Fatalf("report rejected: %v %s", err, res.Flatten())
+		}
+		return res.Flatten()
+	}
+	call(fmt.Sprintf(`{"vulnclass":"xss","severity":"low","confidence":"low","summary":"候选 XSS 待复现","intent_id":%d}`, intent))
+	if findingCalls != 0 || candidateCalls != 1 {
+		t.Fatalf("candidate routing: finding=%d candidate=%d", findingCalls, candidateCalls)
+	}
+	call(fmt.Sprintf(`{"vulnclass":"sqli","severity":"low","confidence":"high","summary":"已复现 SQLi","intent_id":%d}`, intent))
+	if findingCalls != 1 || candidateCalls != 1 {
+		t.Fatalf("confirmed/high routing: finding=%d candidate=%d", findingCalls, candidateCalls)
 	}
 }

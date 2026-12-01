@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,6 +247,13 @@ func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, ancho
 	if origin == "" {
 		origin = "planner"
 	}
+	if goalID, err := intentPayloadGoalID(payload); err != nil {
+		return 0, err
+	} else if goalID > 0 {
+		// A payload goal_id without an edge would be an unlinked "goal" claim.
+		return s.AddIntentGraph(payload, priority, anchors, origin, nil)
+	}
+	ensureIntentGoalDisposition(payload, origin)
 	return s.AddNode("intent", payload, priority, "open", origin, anchors)
 }
 
@@ -257,6 +265,102 @@ type IntentEdge struct {
 	From int64
 	Rel  string
 	To   int64
+}
+
+// ensureIntentGoalDisposition labels internal no-goal intents so drift
+// diagnostics can distinguish silent drift from deliberate exploration. The
+// planner tool enforces the same distinction for its own writes.
+func ensureIntentGoalDisposition(payload map[string]any, origin string) {
+	if payload == nil {
+		return
+	}
+	if _, ok := payload["goal_id"]; ok {
+		return
+	}
+	if _, ok := payload["goal_unlinked_reason"]; ok {
+		return
+	}
+	switch origin {
+	case "seed":
+		payload["goal_unlinked_reason"] = "seed"
+	case "human":
+		payload["goal_unlinked_reason"] = "human_direct"
+	}
+}
+
+// intentPayloadGoalID parses the payload goal id without silently accepting a
+// malformed value (pid() elsewhere treats "goal-5" as 0). nil/absent = no goal.
+func intentPayloadGoalID(payload map[string]any) (int64, error) {
+	if payload == nil {
+		return 0, nil
+	}
+	value, ok := payload["goal_id"]
+	if !ok || value == nil {
+		return 0, nil
+	}
+	var id int64
+	switch v := value.(type) {
+	case int64:
+		id = v
+	case int:
+		id = int64(v)
+	case float64:
+		if math.Trunc(v) != v {
+			return 0, fmt.Errorf("goal_id 必须是整数")
+		}
+		id = int64(v)
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("goal_id 必须是整数: %w", err)
+		}
+		id = n
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("goal_id 必须是正整数")
+		}
+		id = n
+	default:
+		return 0, fmt.Errorf("goal_id 必须是整数")
+	}
+	if id <= 0 {
+		return 0, fmt.Errorf("goal_id 必须是正整数")
+	}
+	return id, nil
+}
+
+// linkIntentToGoalTx validates that goalID is this exploration's open goal and
+// writes goal --spawns--> intent in the caller's transaction. It locks the goal
+// FOR SHARE so a concurrent prove_goal cannot flip it to met between validation
+// and edge insert.
+func (s *ExplorationStore) linkIntentToGoalTx(tx *sql.Tx, goalID, intentID int64) error {
+	if goalID <= 0 || intentID <= 0 {
+		return fmt.Errorf("goal_id 和 intent_id 必须为正")
+	}
+	var state string
+	err := tx.QueryRow(`SELECT state FROM exploration_nodes
+WHERE id=$1 AND exploration_id=$2 AND kind='goal' FOR SHARE`, goalID, s.expID).Scan(&state)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("goal %d 不是本任务的目标", goalID)
+	}
+	if err != nil {
+		return err
+	}
+	if state != "open" {
+		return fmt.Errorf("目标 %d 当前状态是 %q：新意图只能服务未达成(open)的目标", goalID, state)
+	}
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
+WHERE id=$1 AND exploration_id=$2 AND kind='intent')`, intentID, s.expID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("意图 %d 不存在于本任务", intentID)
+	}
+	_, err = tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+VALUES($1,$2,$3,$4) ON CONFLICT (exploration_id,src_id,rel,dst_id) DO NOTHING`, s.expID, goalID, RelSpawns, intentID)
+	return err
 }
 
 // AddIntentGraph creates an intent node, its asset anchors and every lineage edge
@@ -271,6 +375,30 @@ func (s *ExplorationStore) AddIntentGraph(payload map[string]any, priority int, 
 	if origin == "" {
 		origin = "planner"
 	}
+	goalID, err := intentPayloadGoalID(payload)
+	if err != nil {
+		return 0, err
+	}
+	ensureIntentGoalDisposition(payload, origin)
+
+	spawnsSources := map[int64]bool{}
+	for _, e := range edges {
+		if e.Rel != RelSpawns || e.To != 0 {
+			continue
+		}
+		if e.From <= 0 {
+			return 0, fmt.Errorf("spawns 边缺少目标源: %+v", e)
+		}
+		spawnsSources[e.From] = true
+	}
+	if goalID > 0 {
+		if len(spawnsSources) > 0 && (len(spawnsSources) != 1 || !spawnsSources[goalID]) {
+			return 0, fmt.Errorf("spawns 边必须与 payload goal_id=%d 一致", goalID)
+		}
+	} else if len(spawnsSources) > 0 {
+		return 0, fmt.Errorf("spawns 边必须同时提供 payload goal_id")
+	}
+
 	raw, _ := json.Marshal(payload)
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -289,7 +417,15 @@ VALUES ($1,'intent',$2,$3,'open',$4) RETURNING id`,
 			return 0, err
 		}
 	}
+	if goalID > 0 {
+		if err := s.linkIntentToGoalTx(tx, goalID, id); err != nil {
+			return 0, err
+		}
+	}
 	for _, e := range edges {
+		if e.Rel == RelSpawns && e.To == 0 {
+			continue // handled above and validated against goal_id
+		}
 		from, to := e.From, e.To
 		if from == 0 {
 			from = id
@@ -367,8 +503,21 @@ func (s *ExplorationStore) Unlink(from int64, rel string, to int64) error {
 	if _, err := GraphOperationTx(tx, s.expID, "unlink", fmt.Sprintf("%d --%s--> %d", from, rel, to)); err != nil {
 		return err
 	}
+	var provedGoals []int64
+	if rel == RelProves {
+		var err error
+		provedGoals, err = GoalsProvedByTx(tx, s.expID, []int64{from})
+		if err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM exploration_edges WHERE exploration_id=$1 AND src_id=$2 AND rel=$3 AND dst_id=$4`, s.expID, from, rel, to); err != nil {
 		return err
+	}
+	if rel == RelProves && len(provedGoals) > 0 {
+		if _, err := RecomputeGoalIDsProofTx(tx, s.expID, provedGoals, []int64{from}, "proves_unlinked"); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -549,37 +698,46 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open' ORDER BY id LIMIT 2`, s
 // LinkIntentToGoal writes goal --spawns--> intent — the 目标分解 axis of the
 // lineage (which goal this direction serves). It is deliberately separate from
 // the knowledge axis (fact/finding --derived_from--> intent): both coexist.
-// Goals are not rooted at the origin fact; they stay isolated until prove_goal
-// writes evidence --proves--> goal.
-// Validates that the goal is this task's open goal. Returns false (no error) when
-// either id is 0 — callers treat that as "nothing to link".
+// Validates that the goal is this task's open goal in the same transaction that
+// writes the edge. Returns false (no error) when either id is 0.
 func (s *ExplorationStore) LinkIntentToGoal(goalID, intentID int64) (bool, error) {
 	if goalID <= 0 || intentID <= 0 {
 		return false, nil
 	}
-	var ok bool
-	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
-WHERE id=$1 AND exploration_id=$2 AND kind='goal' AND state='open')`, goalID, s.expID).Scan(&ok); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return false, err
 	}
-	if !ok {
-		return false, fmt.Errorf("goal %d 不是本任务未达成(open)的目标", goalID)
-	}
-	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
-WHERE id=$1 AND exploration_id=$2 AND kind='intent')`, intentID, s.expID).Scan(&ok); err != nil {
+	defer tx.Rollback()
+	if err := s.linkIntentToGoalTx(tx, goalID, intentID); err != nil {
 		return false, err
 	}
-	if !ok {
-		return false, fmt.Errorf("意图 %d 不存在于本任务", intentID)
+	if err := tx.Commit(); err != nil {
+		return false, err
 	}
-	return true, s.Link(goalID, RelSpawns, intentID)
+	return true, nil
 }
 
 // SetNodeState updates any node's state (never deletes). content_version bumps
 // so a folded member's state flip invalidates its digest's cached body (§5.3).
 func (s *ExplorationStore) SetNodeState(id int64, state string) error {
-	_, err := s.db.Exec(`UPDATE exploration_nodes SET state=$1, blocked_reason=NULL, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, state, id, s.expID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state=$1, blocked_reason=NULL, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, state, id, s.expID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		// 据点/凭据掉线、事实被推翻时，依赖它的证明必须同事务复验；
+		// 状态变回可用时复验也会保留原证明（无事发生）。
+		if _, err := RecomputeGoalProofTx(tx, s.expID, []int64{id}, "node_state_"+state); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
@@ -1328,6 +1486,33 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		}
 	}
 
+	// 删除会级联掉 proves/yields/derived_from 边。先记下“正被这些节点支撑”和
+	// “分支可达性依赖这些意图”的目标；删完再复验，唯一证据消失的目标重开。
+	provedGoals := []int64{}
+	if len(ids) > 0 {
+		var err error
+		provedGoals, err = GoalsProvedByTx(tx, s.expID, ids)
+		if err != nil {
+			return out, err
+		}
+	}
+	if len(intentIDs) > 0 {
+		impacted, err := GoalsImpactedByNodeRemovalTx(tx, s.expID, intentIDs)
+		if err != nil {
+			return out, err
+		}
+		seen := map[int64]bool{}
+		for _, gid := range provedGoals {
+			seen[gid] = true
+		}
+		for _, gid := range impacted {
+			if !seen[gid] {
+				provedGoals = append(provedGoals, gid)
+				seen[gid] = true
+			}
+		}
+	}
+
 	// 每个被删意图:token rollup(保留不可逆计量)后清 activity。rollup 行 node_id 为 NULL,
 	// 不会被下面按 node_id 的删除命中。
 	for _, iid := range intentIDs {
@@ -1382,6 +1567,11 @@ WHERE exploration_id=$1 AND rel=$2 AND dst_id=ANY($3::bigint[]) AND NOT (src_id=
 	}
 	if err := stripDependsOnPayloadTx(tx, s.expID, dependents, intentIDs); err != nil {
 		return out, err
+	}
+	if len(provedGoals) > 0 {
+		if _, err := RecomputeGoalIDsProofTx(tx, s.expID, provedGoals, ids, "intent_deleted"); err != nil {
+			return out, err
+		}
 	}
 	return out, tx.Commit()
 }
@@ -2787,6 +2977,26 @@ func (s *ExplorationStore) HasOpenGoal() (bool, error) {
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='goal' AND state='open')`, s.expID).Scan(&exists)
 	return exists, err
+}
+
+// OpenGoalIDs returns this exploration's open goal ids in ascending order. It
+// is used for actionable add_intent errors ("choose one of ...").
+func (s *ExplorationStore) OpenGoalIDs() ([]int64, error) {
+	rows, err := s.db.Query(`SELECT id FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='goal' AND state='open' ORDER BY id`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // IntentLeaseTTL is the intent lease window: a running intent whose last heartbeat is

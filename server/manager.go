@@ -121,6 +121,8 @@ type Task struct {
 	pendingFactCount         int
 	pendingFactSummary       string
 	pendingFactRefs          []agent.TriggerFactRef
+	pendingCandidateCount    int
+	pendingCandidateRefs     []agent.TriggerEvent
 	pendingAssetCount        int
 	pendingAssetSummary      string
 	pendingDropped           int
@@ -3446,7 +3448,7 @@ func isRoutineMidPriority(ev agent.TriggerEvent) bool {
 		return ev.State == "done" || ev.State == "negative" || ev.State == "no_output" || ev.State == "stopped"
 	}
 	switch ev.Kind {
-	case "lead_fact", "surface_fact", "negative_fact", "proposal", "candidate_closed", "open_proof_gap", "attack_chain_hint":
+	case "lead_fact", "surface_fact", "negative_fact", "proposal", "candidate_finding", "candidate_closed", "open_proof_gap", "attack_chain_hint":
 		return true
 	default:
 		return false
@@ -3455,7 +3457,7 @@ func isRoutineMidPriority(ev agent.TriggerEvent) bool {
 
 func isMidExecutionRoutineWrite(ev agent.TriggerEvent) bool {
 	switch ev.Kind {
-	case "lead_fact", "surface_fact", "negative_fact", "proposal", "candidate_closed", "open_proof_gap", "attack_chain_hint":
+	case "lead_fact", "surface_fact", "negative_fact", "proposal", "candidate_finding", "candidate_closed", "open_proof_gap", "attack_chain_hint":
 		return true
 	default:
 		return false
@@ -3470,7 +3472,7 @@ func (t *Task) HasPendingPlannerEvents() bool {
 	}
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
-	return len(t.pendingTriggers) > 0 || t.pendingFactCount > 0 || t.pendingAssetCount > 0 || t.pendingDropped > 0
+	return len(t.pendingTriggers) > 0 || t.pendingFactCount > 0 || t.pendingCandidateCount > 0 || t.pendingAssetCount > 0 || t.pendingDropped > 0
 }
 
 // HasPendingTriggers reports whether accumulated discrete triggers (such as
@@ -3483,7 +3485,7 @@ func (t *Task) HasPendingTriggers() bool {
 	}
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
-	return len(t.pendingTriggers) > 0 || t.pendingDropped > 0
+	return len(t.pendingTriggers) > 0 || t.pendingCandidateCount > 0 || t.pendingDropped > 0
 }
 
 // FlushPendingOnIdle flushes accumulated routine triggers/batches when worker slots
@@ -3493,7 +3495,7 @@ func (t *Task) FlushPendingOnIdle() bool {
 		return false
 	}
 	t.trigMu.Lock()
-	hasPending := len(t.pendingTriggers) > 0 || t.pendingFactCount > 0 || t.pendingAssetCount > 0 || t.pendingDropped > 0
+	hasPending := len(t.pendingTriggers) > 0 || t.pendingFactCount > 0 || t.pendingCandidateCount > 0 || t.pendingAssetCount > 0 || t.pendingDropped > 0
 	if hasPending {
 		t.flushLowPriorityLocked()
 		t.midPriorityBatchCount = 0
@@ -3715,12 +3717,38 @@ func (t *Task) NotifyFinding(intentID int64, summary string) {
 	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 }
 
+// NotifyFindingConfirmed wakes the planner after an operator/retest moves a
+// previously-unconfirmed finding into a confirmed-display state. The finding did
+// not come from a worker intent, so there is no IntentID to attribute.
+func (t *Task) NotifyFindingConfirmed(nodeID int64, summary string) {
+	if t == nil {
+		return
+	}
+	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "finding", FactID: nodeID, Detail: summary})
+}
+
 // NotifyFact records a fact/contradiction/foothold/credential/capability/lead written by a worker.
 // Critical signals wake immediately; routine mid-execution observations accumulate
 // without timers and flush on worker settlement, breakthroughs, or idle slots.
 func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, assetIDs []int64) {
 	if strings.TrimSpace(kind) == "" {
 		kind = "fact"
+	}
+	if kind == "candidate_finding" {
+		// Candidate findings are not confirmed outcomes: buffer them with the
+		// low-priority stream so they reach the next planning round without
+		// immediately pulling focus/attention away from the goal.
+		t.trigMu.Lock()
+		t.pendingCandidateCount++
+		t.pendingCandidateRefs = append(t.pendingCandidateRefs, agent.TriggerEvent{
+			Kind: "candidate_finding", IntentID: intentID, FactID: factID,
+			Summary: clipTriggerSummary(summary), AssetIDs: append([]int64(nil), assetIDs...),
+		})
+		if len(t.pendingCandidateRefs) > 10 {
+			t.pendingCandidateRefs = t.pendingCandidateRefs[len(t.pendingCandidateRefs)-10:]
+		}
+		t.trigMu.Unlock()
+		return
 	}
 	if kind == "fact" {
 		wake := false
@@ -3860,6 +3888,14 @@ func (t *Task) flushLowPriorityLocked() bool {
 		})
 		t.pendingAssetCount = 0
 		t.pendingAssetSummary = ""
+		changed = true
+	}
+	if t.pendingCandidateCount > 0 {
+		for _, ev := range t.pendingCandidateRefs {
+			t.appendTriggerLocked(ev)
+		}
+		t.pendingCandidateCount = 0
+		t.pendingCandidateRefs = nil
 		changed = true
 	}
 	return changed

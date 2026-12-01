@@ -242,3 +242,41 @@ func TestIdleSlotProposalWakesDuringCooldownWhileFullPoolBuffers(t *testing.T) {
 	default:
 	}
 }
+
+// Candidate findings are not confirmed outcomes: they must not pull the planner
+// out of its current focus immediately. They join the low-priority stream and
+// surface on the next idle/settlement flush; confirmed/high findings keep the
+// immediate path (covered by TestNotifyFactAndAssetQueueSemanticTriggers and the
+// report_finding tool tests).
+func TestCandidateFindingBuffersUntilLowPriorityFlush(t *testing.T) {
+	tk := &Task{ID: "9010", notify: make(chan struct{}, 1)}
+	t.Cleanup(tk.StopTimers)
+	tk.UpdateRuntimeLoad(0, 0, 5) // plenty of free capacity: still must not wake
+	tk.NotifyFact("candidate_finding", 7, 77, "候选 XSS，尚待复现", []int64{3})
+	select {
+	case <-tk.notify:
+		t.Fatal("candidate finding must not wake the planner immediately")
+	default:
+	}
+	if !tk.HasPendingPlannerEvents() {
+		t.Fatal("candidate finding should remain pending for the low-priority stream")
+	}
+	if !tk.FlushPendingOnIdle() {
+		t.Fatal("idle flush should materialize buffered candidates")
+	}
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("idle flush must signal the planner")
+	}
+	evs := tk.drainTriggers()
+	found := false
+	for _, ev := range evs {
+		if ev.Kind == "candidate_finding" && ev.FactID == 77 && ev.IntentID == 7 && ev.Summary == "候选 XSS，尚待复现" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("candidate trigger missing after flush: %+v", evs)
+	}
+}

@@ -309,8 +309,21 @@ func (s *Server) seedFindingRetester() error {
 }
 
 func (s *Server) finishRetest(id int64, status, reason string) {
+	var findingID int64
+	var before string
+	_ = s.m.pg.QueryRow(`SELECT r.finding_id, COALESCE(f.status,'')
+FROM finding_retests r LEFT JOIN findings f ON f.id=r.finding_id WHERE r.id=$1`, id).Scan(&findingID, &before)
 	if err := s.m.pg.FinishFindingRetest(id, status, reason); err != nil {
 		// Surface failure to the conversation runner rather than inventing a result.
 		log.Printf("[retest %d] finish: %v", id, err)
+		return
+	}
+	// A completed "fixed" verdict can move a candidate into confirmed-display.
+	// Wake the owning task so the planner sees the status change; a replay that
+	// was already confirmed stays quiet.
+	if status == "completed" && findingID > 0 && !db.FindingConfirmedForDisplay(before) {
+		if f, err := s.m.pg.GetFinding(findingID); err == nil && f != nil && db.FindingConfirmedForDisplay(f.Status) {
+			s.notifyFindingConfirmed(findingID)
+		}
 	}
 }

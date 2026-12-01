@@ -168,7 +168,21 @@ func (d *DB) NewFindingsSince(lastID int64) ([]TaskEvent, error) {
 	rows, err := d.Query(`
 SELECT n.id, t.id, t.description, t.goal, n.payload
 FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
+LEFT JOIN LATERAL (
+  SELECT f.id, f.status, f.confidence FROM findings f
+  WHERE f.node_id=n.id ORDER BY f.id DESC LIMIT 1
+) f ON true
+LEFT JOIN LATERAL (
+  SELECT r.verdict FROM finding_retests r
+  WHERE r.finding_id=f.id AND r.status='completed' ORDER BY r.id DESC LIMIT 1
+) r ON true
 WHERE n.kind='finding' AND n.id > $1 AND t.deleted_at IS NULL
+  AND (
+    (f.id IS NULL AND n.state='confirmed')
+    OR f.status IN (`+FindingConfirmedForDisplaySQL+`)
+    OR (f.confidence='high' AND f.status NOT IN (`+FindingCandidateStatusSQL+`))
+    OR r.verdict IN ('reproduced','fixed')
+  )
 ORDER BY n.id`, lastID)
 	if err != nil {
 		return nil, err

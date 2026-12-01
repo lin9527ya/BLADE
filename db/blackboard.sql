@@ -297,6 +297,7 @@ CREATE TABLE IF NOT EXISTS goal_proof_refs (
     PRIMARY KEY (goal_id, goal_version, evidence_id)
 );
 ALTER TABLE goal_proof_refs ADD COLUMN IF NOT EXISTS hide_reason BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE goal_proof_refs ADD COLUMN IF NOT EXISTS external BOOLEAN NOT NULL DEFAULT false;
 
 -- A rationale may quote the evidence verbatim. Apply this at proof time and
 -- on display so revising the evidence cannot expose the original material.

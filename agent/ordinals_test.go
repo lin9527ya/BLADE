@@ -15,7 +15,7 @@ func TestAgentLabelsUseGlobalIDsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondID := lootNodeID(t, callTool(t, tools.PlannerTools(), "add_intent", `{"risk_area":"other","summary":"第二条方向"}`))
+	secondID := lootNodeID(t, callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"risk_area":"other","summary":"第二条方向","goal_id":%d}`, goalID)))
 
 	block := BuildContextIndex(ContextIndexVars{Store: ts})
 	if !strings.Contains(block, fmt.Sprintf("goal-%d [", goalID)) {

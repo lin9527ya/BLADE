@@ -801,13 +801,32 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 			}
 			return err
 		}
-		var nodeID sql.NullInt64
-		if err := tx.QueryRow(`DELETE FROM findings WHERE id=$1 RETURNING node_id`, id).Scan(&nodeID); err != nil {
+		var nodeID, expID sql.NullInt64
+		if err := tx.QueryRow(`SELECT f.node_id,COALESCE(f.exploration_id,n.exploration_id) FROM findings f
+LEFT JOIN exploration_nodes n ON n.id=f.node_id WHERE f.id=$1`, id).Scan(&nodeID, &expID); err != nil {
+			return err
+		}
+		var provedGoals []int64
+		if nodeID.Valid && expID.Valid {
+			var err error
+			provedGoals, err = GoalsProvedByTx(tx, expID.Int64, []int64{nodeID.Int64})
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM findings WHERE id=$1`, id); err != nil {
 			return err
 		}
 		if nodeID.Valid {
 			if _, err := tx.Exec(`DELETE FROM exploration_nodes WHERE id=$1 AND kind='finding'`, nodeID.Int64); err != nil {
 				return err
+			}
+			// 节点删除会级联删掉 proves 边；先把受影响的 goal 记下来，删除后
+			// 按显式 goal 列表复验，唯一证据被删的目标立即重开。
+			if expID.Valid && len(provedGoals) > 0 {
+				if _, err := RecomputeGoalIDsProofTx(tx, expID.Int64, provedGoals, []int64{nodeID.Int64}, "finding_deleted"); err != nil {
+					return err
+				}
 			}
 		}
 		n = 1
@@ -1234,6 +1253,9 @@ WHERE f.node_id=$1 ORDER BY f.id DESC LIMIT 1`, dupNodeID, s.expID).Scan(&dupFin
 		}
 		if _, err := tx.Exec(`UPDATE findings SET status=$1, retract_reason=$2 WHERE id=$3`,
 			FindingDuplicate, reason, dupFindingID); err != nil {
+			return merged, err
+		}
+		if _, err := RecomputeGoalProofTx(tx, s.expID, []int64{dupNodeID}, "finding_merged_duplicate"); err != nil {
 			return merged, err
 		}
 		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id)

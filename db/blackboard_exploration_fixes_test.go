@@ -41,7 +41,7 @@ func TestScopedLineageQueriesReturnParentsYieldsAndReaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	intent, err := ts.AddIntentGraph(
-		map[string]any{"summary": "exploit login"},
+		map[string]any{"summary": "exploit login", "goal_id": goal},
 		7, nil, "planner",
 		[]IntentEdge{{From: goal, Rel: RelSpawns}, {From: fact, Rel: RelDerivedFrom}},
 	)

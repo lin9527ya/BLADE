@@ -25,7 +25,7 @@ func TestCloseCandidateValidation(t *testing.T) {
 	ts := NewToolSet(nil, "")
 	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
 	notices := 0
-	ts.notifyFinding = func(int64, string) { notices++ }
+	ts.notifyFact = func(string, int64, int64, string, []int64) { notices++ }
 	tool := ts.closeCandidate()
 	rejected := []struct{ in, want string }{
 		{`{"candidate":"x","outcome":"ruled_out","confidence":"high"}`, "counterevidence"},

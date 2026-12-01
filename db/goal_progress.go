@@ -72,14 +72,31 @@ GROUP BY dst_id`, s.expID, goalIDs)
 	return out, rows.Err()
 }
 
-// CountIntentsWithoutGoal counts live (open/running/paused) intents with no
-// goal --spawns--> intent edge. Drift diagnostic: these directions cannot be
-// tied to a goal without guessing from free text. Terminal intents are
-// excluded so the number describes current drift, not accumulated history.
+// CountIntentsWithoutGoal counts live (open/running/paused) intents that have no
+// goal link AND no explicit goal_unlinked_reason. These are the silent drift
+// directions; intentional exploration/seed/human direct writes are counted by
+// CountDeclaredGoalUnlinked so they don't inflate the warning. Terminal intents
+// are excluded so the number describes current drift, not history.
 func (s *ExplorationStore) CountIntentsWithoutGoal() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes i
 WHERE i.exploration_id=$1 AND i.kind='intent' AND i.state IN ('open','running','paused')
+  AND COALESCE(i.payload->>'goal_unlinked_reason','')=''
+  AND NOT EXISTS (
+    SELECT 1 FROM exploration_edges e
+    JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id
+    WHERE e.exploration_id=$1 AND e.dst_id=i.id AND e.rel='spawns' AND g.kind='goal'
+  )`, s.expID).Scan(&n)
+	return n, err
+}
+
+// CountDeclaredGoalUnlinked counts live intents that explicitly declared why
+// they do not serve a goal. This is deliberate exploration, not silent drift.
+func (s *ExplorationStore) CountDeclaredGoalUnlinked() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes i
+WHERE i.exploration_id=$1 AND i.kind='intent' AND i.state IN ('open','running','paused')
+  AND COALESCE(i.payload->>'goal_unlinked_reason','')<>''
   AND NOT EXISTS (
     SELECT 1 FROM exploration_edges e
     JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id

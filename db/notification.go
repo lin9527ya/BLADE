@@ -489,12 +489,12 @@ func SetFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string
 	}
 	var (
 		vulnclass, name, severity, summary string
-		taskID                             sql.NullInt64
+		taskID, nodeID                     sql.NullInt64
 		assetIDs                           []byte
 	)
-	scanErr := tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status
+	scanErr := tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status, node_id
 FROM findings WHERE id=$1 FOR UPDATE`, id).
-		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from)
+		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from, &nodeID)
 	if scanErr == sql.ErrNoRows {
 		return "", false, false, false, nil
 	}
@@ -509,6 +509,20 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
 		return from, true, false, false, err
+	}
+	// 失去“可确认”状态后，原本靠这条漏洞支撑的 met 目标必须同事务重算：
+	// 撤回/忽略/误报/存疑的候选都不能继续把目标留在已达成。
+	if nodeID.Valid && !FindingConfirmedForDisplay(status) {
+		var expID int64
+		err := tx.QueryRowContext(ctx, `SELECT exploration_id FROM exploration_nodes WHERE id=$1`, nodeID.Int64).Scan(&expID)
+		if err != nil && err != sql.ErrNoRows {
+			return from, true, false, false, err
+		}
+		if err == nil {
+			if _, err := RecomputeGoalProofTx(tx, expID, []int64{nodeID.Int64}, "finding_status_"+status); err != nil {
+				return from, true, false, false, err
+			}
+		}
 	}
 	var assets []int64
 	_ = json.Unmarshal(assetIDs, &assets)

@@ -98,6 +98,13 @@ func (s *ExplorationStore) LinkEvidenceRelation(from int64, rel string, to int64
 	if err != nil {
 		return err
 	}
+	if rel == RelSupersedes {
+		// 旧证据一旦被新证据替代，就不能继续支撑已达成目标；若这是唯一证据，
+		// 同事务内把目标重开，避免“已撤回仍 met”。
+		if _, err := RecomputeGoalProofTx(tx, s.expID, []int64{to}, "evidence_superseded"); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

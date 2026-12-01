@@ -72,7 +72,7 @@ func TestGoalProofReviewTracksChangesAndGoalRevision(t *testing.T) {
 		}
 	}
 	p := reviewPage(t, s, goal)[1]
-	if !slices.Equal(p.Changes, []string{"material_changed"}) || !slices.Equal(p.CurrentFlags, []string{"expired", "contested", "superseded"}) || p.Reason != "review rationale" {
+	if !slices.Equal(p.Changes, []string{"relation_removed", "material_changed"}) || !slices.Equal(p.CurrentFlags, []string{"expired", "contested", "superseded"}) || p.Reason != "" {
 		t.Fatalf("edited=%+v", p)
 	}
 	if err := s.Unlink(a, RelProves, goal); err != nil {
@@ -122,7 +122,7 @@ func TestGoalProofReviewFindingAndSourceVisibility(t *testing.T) {
 	ev := reviewNode(t, source, KindFinding, "confirmed")
 	goal := reviewNode(t, s, KindGoal, "open")
 	var finding int64
-	if err = d.QueryRow(`INSERT INTO findings(task_id,node_id,evidence,status) VALUES($1,$2,'private evidence body','pending') RETURNING id`, src.ID, ev).Scan(&finding); err != nil {
+	if err = d.QueryRow(`INSERT INTO findings(task_id,node_id,evidence,status) VALUES($1,$2,'private evidence body','confirmed') RETURNING id`, src.ID, ev).Scan(&finding); err != nil {
 		t.Fatal(err)
 	}
 	reviewProve(t, s, goal, ev)
@@ -136,6 +136,9 @@ func TestGoalProofReviewFindingAndSourceVisibility(t *testing.T) {
 	raw, _ := json.Marshal(p)
 	if strings.Contains(string(raw), "private evidence body") || strings.Contains(string(raw), "material sentinel") {
 		t.Fatalf("raw material in %s", raw)
+	}
+	if _, err = d.Exec(`UPDATE findings SET status='confirmed' WHERE id=$1`, finding); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := s.ProveGoal(goal, ev, "copied private evidence body"); err != nil {
 		t.Fatal(err)
