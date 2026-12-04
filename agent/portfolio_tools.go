@@ -56,6 +56,14 @@ type frontierBudgetInfo struct {
 	HardCap        int    `json:"hard_cap"`
 	Overloaded     bool   `json:"overloaded"`
 	AtHardCap      bool   `json:"at_hard_cap"`
+	// 广度状态：reserve 来自调度器同一常量；deficit=1 表示有并发容量但只有
+	// 一条活跃路线，Planner 应补一条本质不同的 route/mechanism 方向。
+	BreadthReserve       int    `json:"breadth_reserve"`
+	BreadthLiveRoutes    int    `json:"breadth_live_routes"`
+	BreadthDominantRoute string `json:"breadth_dominant_route,omitempty"`
+	BreadthDominantLive  int    `json:"breadth_dominant_live"`
+	BreadthDeficit       int    `json:"breadth_deficit"`
+	BreadthReason        string `json:"breadth_reason,omitempty"`
 }
 
 func computeIdleWorkers(workers, running, claimable int) int {
@@ -67,6 +75,46 @@ func computeIdleWorkers(workers, running, claimable int) int {
 		return 0
 	}
 	return idle
+}
+
+// computeBreadthDeficit is a pure view of "we have parallel capacity but only one
+// live route". It does not force an intent; it only tells the Planner when the
+// scheduler's breadth reserve has no candidate to promote.
+func computeBreadthDeficit(workers, reserve, liveRoutes, dominantLive, idleWorkers int) int {
+	if reserve <= 0 || liveRoutes == 0 {
+		return 0
+	}
+	maxPerRoute := workers - reserve
+	if maxPerRoute < 1 {
+		maxPerRoute = 1
+	}
+	if liveRoutes < 2 && (dominantLive >= maxPerRoute || idleWorkers > 0) {
+		return 1
+	}
+	return 0
+}
+
+// computeBreadthState derives reserve/live-routes/dominant route and deficit from
+// the same live route counts used by dispatch. Mechanims/risk_area are checked by
+// the Planner semantically; this projection intentionally keys on route only.
+func computeBreadthState(workers int, counts map[string]db.RouteLiveCount, idleWorkers int) (reserve, liveRoutes, dominantLive int, dominantRoute string, deficit int) {
+	reserve = db.BreadthReserveSlots(workers)
+	if reserve <= 0 || len(counts) == 0 {
+		return reserve, 0, 0, "", 0
+	}
+	for route, c := range counts {
+		live := c.Open + c.Running
+		if live <= 0 {
+			continue
+		}
+		liveRoutes++
+		if live > dominantLive || (live == dominantLive && (dominantRoute == "" || route < dominantRoute)) {
+			dominantLive = live
+			dominantRoute = route
+		}
+	}
+	deficit = computeBreadthDeficit(workers, reserve, liveRoutes, dominantLive, idleWorkers)
+	return
 }
 
 // computeStandbyTarget returns the target number of claimable standby intents
@@ -137,24 +185,43 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	if parked, perr := t.ts.CountDeferredParkedIntents(); perr == nil {
 		info.PausedDeferred = parked
 	}
+	if counts, cerr := t.ts.LiveRouteIntentCounts(); cerr == nil {
+		reserve, liveRoutes, dominantLive, dominantRoute, deficit := computeBreadthState(info.Workers, counts, info.IdleWorkers)
+		info.BreadthReserve = reserve
+		info.BreadthLiveRoutes = liveRoutes
+		info.BreadthDominantRoute = dominantRoute
+		info.BreadthDominantLive = dominantLive
+		info.BreadthDeficit = deficit
+		if deficit > 0 {
+			info.BreadthReason = fmt.Sprintf("只有 %d 条活跃路线（主导 %s 有 %d 条 live）；当前 %d 个 Worker 下应保留至少 1 条不同 route/mechanism 的次优方向", liveRoutes, dominantRoute, dominantLive, info.Workers)
+		}
+	}
 	return info, nil
 }
 
 func (b frontierBudgetInfo) toMap() map[string]any {
 	m := map[string]any{
-		"claimable":       b.Claimable,
-		"open_total":      b.OpenTotal,
-		"running":         b.Running,
-		"idle_workers":    b.IdleWorkers,
-		"paused_deferred": b.PausedDeferred,
-		"workers":         b.Workers,
-		"focus_mode":      b.FocusMode,
-		"standby_target":  b.StandbyTarget,
-		"standby_deficit": b.StandbyDeficit,
-		"soft_cap":        b.SoftCap,
-		"hard_cap":        b.HardCap,
-		"overloaded":      b.Overloaded,
-		"at_hard_cap":     b.AtHardCap,
+		"claimable":              b.Claimable,
+		"open_total":             b.OpenTotal,
+		"running":                b.Running,
+		"idle_workers":           b.IdleWorkers,
+		"paused_deferred":        b.PausedDeferred,
+		"workers":                b.Workers,
+		"focus_mode":             b.FocusMode,
+		"standby_target":         b.StandbyTarget,
+		"standby_deficit":        b.StandbyDeficit,
+		"soft_cap":               b.SoftCap,
+		"hard_cap":               b.HardCap,
+		"overloaded":             b.Overloaded,
+		"at_hard_cap":            b.AtHardCap,
+		"breadth_reserve":        b.BreadthReserve,
+		"breadth_live_routes":    b.BreadthLiveRoutes,
+		"breadth_dominant_route": b.BreadthDominantRoute,
+		"breadth_dominant_live":  b.BreadthDominantLive,
+		"breadth_deficit":        b.BreadthDeficit,
+	}
+	if b.BreadthDeficit > 0 && b.BreadthReason != "" {
+		m["breadth_reason"] = b.BreadthReason
 	}
 	switch {
 	case b.AtHardCap:
@@ -198,7 +265,7 @@ func (t *ToolSet) openIntentWindow(limit int) []*db.Node {
 	if t == nil || t.ts == nil || limit <= 0 {
 		return nil
 	}
-	fr, _ := t.ts.FrontierForSlot("", nil, limit)
+	fr, _ := t.ts.FrontierForConcurrency(limit, t.effectiveWorkerConcurrency())
 	openNodes, _ := t.ts.ListByKindState(db.KindIntent, "open", limit*2)
 	seen := make(map[int64]bool, len(fr))
 	merged := make([]*db.Node, 0, limit)

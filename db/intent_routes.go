@@ -1,5 +1,9 @@
 package db
 
+import (
+	"strings"
+)
+
 // intentRouteSQL is shared by dispatch and route aggregation. Queries provide
 // n (the intent node) and p (its earliest derived_from parent). Invalid legacy
 // asset values fall through instead of failing the whole projection.
@@ -44,7 +48,7 @@ ORDER BY n.id`, s.expID, ids)
 		if err := rows.Scan(&id, &route); err != nil {
 			return nil, err
 		}
-		out[id] = route
+		out[id] = strings.ToLower(strings.TrimSpace(route))
 	}
 	return out, rows.Err()
 }

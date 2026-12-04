@@ -333,3 +333,112 @@ func TestReprioritizeIntentsRetireAction(t *testing.T) {
 		t.Fatalf("retired intent must not auto-unpark: unparked=%v err=%v", unparked, err)
 	}
 }
+
+func TestComputeBreadthDeficitMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		workers, reserve, liveRoutes, dominant int
+		idle, want                             int
+	}{
+		{"no reserve", 2, 0, 1, 1, 2, 0},
+		{"no live route", 4, 1, 0, 0, 4, 0},
+		{"single route with idle", 4, 1, 1, 1, 3, 1},
+		{"single route dominant full", 4, 1, 1, 3, 0, 1},
+		{"single route not full no idle", 4, 1, 1, 1, 0, 0},
+		{"two routes", 4, 1, 2, 3, 0, 0},
+	} {
+		if got := computeBreadthDeficit(tc.workers, tc.reserve, tc.liveRoutes, tc.dominant, tc.idle); got != tc.want {
+			t.Fatalf("%s: got %d want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFrontierBudgetBreadthState(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	tools.SetWorkerConcurrency(4)
+	// newToolWorker seeds one live intent; with 4 workers there is idle capacity
+	// but only one route, so breadth reserve has no alternative candidate.
+	budget, err := tools.frontierBudgetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.BreadthReserve != 1 || budget.BreadthLiveRoutes != 1 || budget.BreadthDeficit != 1 {
+		t.Fatalf("unexpected breadth state: %+v", budget)
+	}
+	if got := budget.toMap()["breadth_deficit"]; got != 1 {
+		t.Fatalf("breadth_deficit not exposed: %+v", budget.toMap())
+	}
+	// A second named route closes the deficit.
+	if _, err := ts.AddIntent(map[string]any{
+		"summary": "auth route", "contract": map[string]any{"route": "auth"},
+	}, 5, nil, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	budget, err = tools.frontierBudgetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.BreadthLiveRoutes != 2 || budget.BreadthDeficit != 0 {
+		t.Fatalf("second route should close breadth deficit: %+v", budget)
+	}
+}
+
+func TestPlannerPromptHasAdaptiveBreadthFloor(t *testing.T) {
+	body := plannerSystem("goal", "/d", "/w")
+	for _, want := range []string{"探索期广度下限", "breadth_deficit", "至少 1 条", "不同 route", "操作约束"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("planner prompt missing %q", want)
+		}
+	}
+}
+
+func TestAddIntentBreadthWarningIsNonBlocking(t *testing.T) {
+	tools, _, _ := newToolWorker(t)
+	tools.SetWorkerConcurrency(4)
+	// Same implicit route as the seeded intent: created successfully, warning only.
+	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"同路线继续深挖"}`)
+	if !strings.HasPrefix(out, "intent created:") || !strings.Contains(out, "breadth_warning") {
+		t.Fatalf("expected non-blocking breadth warning, got: %s", out)
+	}
+	// A distinct route is accepted without the warning.
+	out = callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"独立 auth 入口","route":"auth","risk_area":"authz","priority":5}`)
+	if !strings.HasPrefix(out, "intent created:") || strings.Contains(out, "breadth_warning") {
+		t.Fatalf("distinct route should satisfy breadth floor, got: %s", out)
+	}
+}
+
+func TestOpenIntentWindowExposesBreadthReservation(t *testing.T) {
+	tools, ts, seedID := newToolWorker(t)
+	tools.SetWorkerConcurrency(4)
+	if err := ts.SetNodeState(seedID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		id, err := ts.AddIntent(map[string]any{
+			"summary": fmt.Sprintf("hot running %d", i), "contract": map[string]any{"route": "hot-rce"},
+		}, 9, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := ts.ClaimIntent(id, fmt.Sprintf("worker#%d", i), db.IntentLeaseTTL); err != nil || !ok {
+			t.Fatalf("claim hot %d: %v %v", i, ok, err)
+		}
+	}
+	hotOpen, err := ts.AddIntent(map[string]any{
+		"summary": "hot next", "contract": map[string]any{"route": "hot-rce"},
+	}, 9, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authOpen, err := ts.AddIntent(map[string]any{
+		"summary": "auth alternative", "contract": map[string]any{"route": "auth"},
+	}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hotOpen
+	window := tools.openIntentWindow(20)
+	if len(window) == 0 || window[0].ID != authOpen || window[0].Schedule == nil || window[0].Schedule.SelectionReason != "breadth_slot_reserve" {
+		t.Fatalf("expected breadth-reserved auth intent first, got %+v", window)
+	}
+}

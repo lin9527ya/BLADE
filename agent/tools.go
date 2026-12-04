@@ -1302,7 +1302,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	}
 	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	const openIntentsCap = 30
-	fr, _ := t.ts.FrontierForSlot("", nil, db.DispatchBatchSize) // 可领的（前置已满足）；真实总数见 frontier_open
+	fr, _ := t.ts.FrontierForConcurrency(db.DispatchBatchSize, t.effectiveWorkerConcurrency()) // 与真实派发同一广度顺位；真实总数见 frontier_open
 	all, _ := t.ts.ListByKind(db.KindIntent, 300)
 	scores := map[int64]*db.IntentScheduleExplanation{}
 	order := []int64{}
@@ -3156,8 +3156,12 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				items = []intentItem{a.intentItem}
 			}
 			claimable := -1
+			breadthDeficit := 0
+			breadthDominant := ""
 			if budget, err := t.frontierBudgetSnapshot(); err == nil {
 				claimable = budget.Claimable
+				breadthDeficit = budget.BreadthDeficit
+				breadthDominant = budget.BreadthDominantRoute
 			}
 			exploreClaimable := -1
 			var routeCounts map[string]int
@@ -3176,6 +3180,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			errs := map[string]string{}
 			warns := map[string][]string{}
 			created := false
+			createdRoutes := map[string]bool{}
 			for i, it := range items {
 				id, warnings, counted, countedExplore, rk, err := t.addOneIntentWithBudget(it, claimable, exploreClaimable, routeCounts)
 				if err != nil {
@@ -3188,6 +3193,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				if counted && routeCounts != nil && rk != "" {
 					routeCounts[rk]++
 				}
+				if counted && rk != "" {
+					createdRoutes[rk] = true
+				}
 				if countedExplore && exploreClaimable >= 0 {
 					exploreClaimable++
 				}
@@ -3196,6 +3204,19 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 					warns[strconv.Itoa(i)] = warnings
 				}
 				created = true
+			}
+			breadthWarning := ""
+			if created && breadthDeficit > 0 && breadthDominant != "" {
+				distinct := false
+				for route := range createdRoutes {
+					if route != breadthDominant {
+						distinct = true
+						break
+					}
+				}
+				if !distinct {
+					breadthWarning = "本轮未补不同 route/mechanism 的次优方向；若存在未覆盖入口请补一条，若被授权/依赖/范围封死请说明原因。"
+				}
 			}
 			if !batch {
 				if e, bad := errs["0"]; bad {
@@ -3213,6 +3234,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				if w := warns["0"]; len(w) > 0 {
 					msg += "\nwarnings: " + strings.Join(w, "; ")
 				}
+				if breadthWarning != "" {
+					msg += "\nbreadth_warning: " + breadthWarning
+				}
 				return actool.Text(msg), nil
 			}
 			out := map[string]any{"ids": ids}
@@ -3221,6 +3245,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			}
 			if len(warns) > 0 {
 				out["warnings"] = warns
+			}
+			if breadthWarning != "" {
+				out["breadth_warning"] = breadthWarning
 			}
 			if created && t.resumeTask != nil {
 				t.resumeTask()
