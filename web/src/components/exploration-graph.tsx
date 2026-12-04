@@ -60,6 +60,7 @@ import {
   extractNodeCardMeta,
   filterExplorationGraph,
   findMatchingNodeIds,
+  stripGoalPlanningEdges,
   INFRA_AUTO_HIDE_THRESHOLD,
   isInfraNode,
   LAYOUT_ROW_H,
@@ -433,6 +434,12 @@ function ExplorationGraphInner({
     () => filterExplorationGraph(viewNodes, viewEdges, { hideInfra, focusOutcomesOnly, hideDeadLeaves, hideFootprints, hideArtifacts }),
     [viewNodes, viewEdges, hideInfra, focusOutcomesOnly, hideDeadLeaves, hideFootprints, hideArtifacts],
   );
+  // 布局用完整边集（目标仍在它该在的位置），展示时剥掉目标与意图/事实之间的
+  // 规划控制边，只留 proves；否则目标会变成所有意图的星形中心。
+  const displayFilteredEdges = React.useMemo(
+    () => stripGoalPlanningEdges(filteredNodes, filteredEdges),
+    [filteredNodes, filteredEdges],
+  );
 
   const filteredNodesById = React.useMemo(() => new Map(filteredNodes.map((n) => [n.id, n])), [filteredNodes]);
 
@@ -452,11 +459,11 @@ function ExplorationGraphInner({
 
   const activeRels = React.useMemo(() => {
     const seen = new Set<string>();
-    for (const e of filteredEdges) seen.add(e.rel);
+    for (const e of displayFilteredEdges) seen.add(e.rel);
     const known = Object.keys(relLabel).filter((r) => seen.has(r));
     const extras = [...seen].filter((r) => !(r in relLabel));
     return [...known, ...extras];
-  }, [filteredEdges]);
+  }, [displayFilteredEdges]);
 
   // 始终基于筛选后的完整图预计算节点坐标：时间轴回放逐步揭示卡片时，旧卡片与整体位置零跳动。
   const fullLayout = React.useMemo(
@@ -467,11 +474,11 @@ function ExplorationGraphInner({
   const replayPlan = React.useMemo(() => buildReplayPlan(filteredNodes), [filteredNodes]);
   const totalReplaySteps = replayPlan.stepIds.length;
   const replaySlice = React.useMemo(
-    () => (replayActive ? sliceGraphForReplay(filteredNodes, filteredEdges, replayPlan, replayCount) : null),
-    [replayActive, filteredNodes, filteredEdges, replayPlan, replayCount],
+    () => (replayActive ? sliceGraphForReplay(filteredNodes, displayFilteredEdges, replayPlan, replayCount) : null),
+    [replayActive, filteredNodes, displayFilteredEdges, replayPlan, replayCount],
   );
   const displayNodes = replaySlice ? replaySlice.visibleNodes : filteredNodes;
-  const displayEdges = replaySlice ? replaySlice.visibleEdges : filteredEdges;
+  const displayEdges = replaySlice ? replaySlice.visibleEdges : displayFilteredEdges;
   const latestReplayId = replaySlice ? replaySlice.latestId : null;
   const replayFinished = Boolean(replaySlice && replaySlice.clampedCount >= totalReplaySteps);
   let replayActionLabel = "暂停";
@@ -1009,7 +1016,7 @@ function ExplorationGraphInner({
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-foreground">图例</span>
                   <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                    {filteredNodes.length} 节点 · {filteredEdges.length} 连线
+                    {filteredNodes.length} 节点 · {displayFilteredEdges.length} 连线
                   </span>
                   <button
                     type="button"

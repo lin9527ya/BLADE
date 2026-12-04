@@ -4,6 +4,7 @@ import {
   extractNodeCardMeta,
   filterExplorationGraph,
   findMatchingNodeIds,
+  stripGoalPlanningEdges,
   LAYOUT_COL_W,
 } from "./exploration-layout.ts";
 import assert from "node:assert/strict";
@@ -151,6 +152,26 @@ test("filterExplorationGraph 默认可折叠痕迹与遗留物节点并保留其
   );
   assert.equal(expanded.edges.filter((e) => e.rel === "leaves").length, 2);
   assert.equal(expanded.edges.filter((e) => e.rel === "yields").length, 2);
+});
+
+test("stripGoalPlanningEdges 只保留证据证明目标的 proves 边", () => {
+  const nodes = [
+    node(1, "fact", { state: "origin" }),
+    node(2, "goal", { state: "open" }),
+    node(3, "intent", { state: "running" }),
+    node(4, "finding", { state: "confirmed" }),
+  ];
+  const edges = [
+    { src: "1", dst: "2", rel: "spawns" },
+    { src: "2", dst: "3", rel: "spawns" },
+    { src: "4", dst: "2", rel: "proves" },
+    { src: "3", dst: "4", rel: "yields" },
+  ];
+  const visible = stripGoalPlanningEdges(nodes, edges);
+  assert.deepEqual(
+    visible.map((e) => e.rel),
+    ["proves", "yields"],
+  );
 });
 
 test("collectLineageSubgraph 追踪因果上下游及直连 proves 目标", () => {

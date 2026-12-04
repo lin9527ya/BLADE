@@ -395,6 +395,16 @@ export interface ExplorationFilterOptions {
 /**
  * 纯函数前端视图筛选：支持折叠 AD/云对象、裁剪无产出终态叶意图、聚焦核心战果/漏洞链路。
  */
+// 目标在图上只作为「结果」出现：规划用的 goal --spawns--> intent 属于内部控制边，
+// 不是探索链路的因果流水。把它们画出来会让目标变成每个意图的星形中心，视觉上
+// 像"目标派生了所有方向"；目标未达成时尤其误导。这里只保留 proves（证据证明目标），
+// 目标与意图/事实的其余连线都不进入展示层。布局仍会拿到完整边集，节点位置不跳。
+export function stripGoalPlanningEdges(nodes: TaskNode[], edges: Edge[]): Edge[] {
+	const goals = new Set(nodes.filter((n) => n.type === "goal").map((n) => n.id));
+	if (goals.size === 0) return edges;
+	return edges.filter((e) => e.rel === "proves" || (!goals.has(e.src) && !goals.has(e.dst)));
+}
+
 export function filterExplorationGraph(
   nodes: TaskNode[],
   edges: Edge[],
