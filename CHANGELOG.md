@@ -2,7 +2,12 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [0.9.41] - 2026-12-04
+
+### 探索链路可读性与自适应广度下限
+
+- **探索链路隐藏目标规划控制边**：探索图不再绘制 `goal --spawns--> intent` 等目标规划控制边，只保留证据到目标的 `proves` 证明边；目标不再成为每条意图的星形中心，减少无用连线与画布负担。布局仍使用完整边集，隐藏控制边不会造成节点位置跳动。
+- **Planner 自适应广度下限**：`frontier_budget` 新增 `breadth_reserve`、`breadth_live_routes`、`breadth_dominant_route`、`breadth_dominant_live`、`breadth_deficit` 与 `breadth_reason`；只有在存在并发容量或主导路线接近占满、且活跃路线不足时，才要求本轮补一条不同 `route`/`risk_area` 的次优方向（priority 5–7；操作约束、依赖阻塞或外部等待可说明后不补）。`add_intent` 对只补同路线返回非阻断 `breadth_warning`；Planner 的 `open_intents` / `dispatch_order` 使用真实 worker 数计算，能看到 `breadth_slot_reserve`；调度侧 route key 统一小写，避免同一路线因大小写被拆成两个桶。
 
 ## [0.9.40] - 2026-12-02
 
