@@ -1417,9 +1417,37 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		}
 		return res.Summary(), nil
 	}
+	listEgressNodes := func(ctx context.Context, group string) (agent.EgressNodeCatalog, error) {
+		cat, err := s.m.ClashNodeCatalogForTask(ctx, t.ID, group)
+		if err != nil {
+			return agent.EgressNodeCatalog{}, err
+		}
+		out := agent.EgressNodeCatalog{
+			Group: cat.Group, Now: cat.Now, Groups: cat.Groups,
+			FallbackGroup: cat.FallbackGroup,
+			Nodes:         make([]agent.EgressNodeInfo, 0, len(cat.Nodes)),
+		}
+		for _, n := range cat.Nodes {
+			out.Nodes = append(out.Nodes, agent.EgressNodeInfo{
+				Name: n.Name, Type: n.Type, Region: n.Region, DelayMS: n.DelayMS, Current: n.Current,
+			})
+		}
+		return out, nil
+	}
+	selectEgressNode := func(ctx context.Context, group, node, reason string) (string, error) {
+		res, err := s.m.SelectEgressNodeForTask(ctx, t.ID, group, node, reason)
+		if err != nil {
+			return "", err
+		}
+		return res.Summary(), nil
+	}
 	wk.SetRotateEgressHandler(rotateEgress)
 	pl.SetRotateEgressHandler(rotateEgress)
 	main.SetRotateEgressHandler(rotateEgress)
+	wk.SetEgressNodesHandler(listEgressNodes)
+	main.SetEgressNodesHandler(listEgressNodes)
+	wk.SetSelectEgressNodeHandler(selectEgressNode)
+	main.SetSelectEgressNodeHandler(selectEgressNode)
 	wk.SetProxyFailureHook(s.m.ObserveProxyFailure)
 	pl.SetProxyFailureHook(s.m.ObserveProxyFailure)
 	main.SetProxyFailureHook(s.m.ObserveProxyFailure)

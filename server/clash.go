@@ -94,10 +94,11 @@ type ClashNodeInfo struct {
 // settings page, similar to Clash's own proxy list. It never exposes the
 // controller secret; the caller only receives node names and metadata.
 type ClashNodeCatalog struct {
-	Group  string          `json:"group"`
-	Now    string          `json:"now,omitempty"`
-	Groups []string        `json:"groups,omitempty"`
-	Nodes  []ClashNodeInfo `json:"nodes"`
+	Group         string          `json:"group"`
+	Now           string          `json:"now,omitempty"`
+	Groups        []string        `json:"groups,omitempty"`
+	FallbackGroup string          `json:"fallback_group,omitempty"`
+	Nodes         []ClashNodeInfo `json:"nodes"`
 }
 
 func (r ClashRotation) Summary() string {
@@ -593,7 +594,7 @@ func (m *Manager) ClashNodeCatalog(ctx context.Context, group string) (*ClashNod
 	if err != nil {
 		return nil, err
 	}
-	cat := &ClashNodeCatalog{Group: groupName, Now: groupEntry.Now, Groups: clashSelectorList(proxies)}
+	cat := &ClashNodeCatalog{Group: groupName, Now: groupEntry.Now, Groups: clashSelectorList(proxies), FallbackGroup: m.defaultEgressGroup()}
 	if !containsString(cat.Groups, groupName) {
 		cat.Groups = append(cat.Groups, groupName)
 		sort.Strings(cat.Groups)
@@ -747,6 +748,94 @@ func clashSelectorList(proxies map[string]clashProxyEntry) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// ClashNodeCatalogForTask lists only the groups a task may switch: its bound
+// selector group and the default fallback group. This prevents a worker from
+// moving another task's exclusive group.
+func (m *Manager) ClashNodeCatalogForTask(ctx context.Context, taskID, group string) (*ClashNodeCatalog, error) {
+	taskGroup := m.PeekTaskEgressGroup(taskID)
+	defaultGroup := m.defaultEgressGroup()
+	if taskGroup == "" {
+		taskGroup = defaultGroup
+	}
+	want := strings.TrimSpace(group)
+	if want == "" {
+		want = taskGroup
+	}
+	if want != taskGroup && want != defaultGroup {
+		return nil, fmt.Errorf("组 %q 不属于当前任务出口（可用：%s / %s）", want, taskGroup, defaultGroup)
+	}
+	cat, err := m.ClashNodeCatalog(ctx, want)
+	if err != nil {
+		return nil, err
+	}
+	allowed := []string{}
+	for _, g := range []string{taskGroup, defaultGroup} {
+		if g != "" && !containsString(allowed, g) {
+			allowed = append(allowed, g)
+		}
+	}
+	cat.Groups = allowed
+	cat.FallbackGroup = defaultGroup
+	return cat, nil
+}
+
+// SelectEgressNodeForTask selects an exact node from the task's bound group or
+// the default fallback group. If no group is supplied it tries the task group
+// first, then the default group by node name; selecting a default node assigns
+// the task to that fallback group (same behavior as RotateEgressForTask).
+func (m *Manager) SelectEgressNodeForTask(ctx context.Context, taskID, group, node, reason string) (ClashRotation, error) {
+	taskGroup := m.PeekTaskEgressGroup(taskID)
+	defaultGroup := m.defaultEgressGroup()
+	if taskGroup == "" {
+		taskGroup = defaultGroup
+	}
+	want := strings.TrimSpace(group)
+	if want != "" && want != taskGroup && want != defaultGroup {
+		return ClashRotation{}, fmt.Errorf("组 %q 不属于当前任务出口（可用：%s / %s）", want, taskGroup, defaultGroup)
+	}
+	if want == "" {
+		cat, err := m.ClashNodeCatalog(ctx, taskGroup)
+		if err != nil {
+			return ClashRotation{}, err
+		}
+		if !clashCatalogHasNode(cat, node) {
+			if defaultGroup == "" || defaultGroup == taskGroup {
+				return ClashRotation{}, fmt.Errorf("节点 %q 不在当前任务出口组 %q 中", node, taskGroup)
+			}
+			cat, err = m.ClashNodeCatalog(ctx, defaultGroup)
+			if err != nil {
+				return ClashRotation{}, err
+			}
+			if !clashCatalogHasNode(cat, node) {
+				return ClashRotation{}, fmt.Errorf("节点 %q 不在任务组或默认回退组中", node)
+			}
+			want = defaultGroup
+		} else {
+			want = taskGroup
+		}
+	}
+	res, err := m.SelectEgressNode(ctx, want, node, reason)
+	if err != nil {
+		return res, err
+	}
+	if want == defaultGroup && taskGroup != defaultGroup {
+		m.assignTaskEgressGroup(taskID, defaultGroup)
+	}
+	return res, nil
+}
+
+func clashCatalogHasNode(cat *ClashNodeCatalog, node string) bool {
+	if cat == nil {
+		return false
+	}
+	for _, n := range cat.Nodes {
+		if n.Name == node {
+			return true
+		}
+	}
+	return false
 }
 
 // RotateEgress rotates the default/fallback group. The settings-page manual

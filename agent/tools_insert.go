@@ -878,7 +878,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// OAST（带外回调）：盲打类漏洞的唯一确认手段；未配置时由 server 从工具面移除。
 		t.oastMint(), t.oastPoll(),
 		// 出口被 WAF 封禁时切换 Clash 节点（服务端验证新出口 IP，绝不直连）。
-		t.rotateEgressTool(),
+		t.rotateEgressTool(), t.listEgressNodes(), t.selectEgressNode(),
 		// 移动 APP 测试工具组：仅绑定移动设备或上传移动样本时由 server/assembly.go 动态放行。
 		t.mobileDeviceStatus(), t.mobileAppCtrl(), t.mobileProxyCtrl(),
 		t.mobileUIExplore(), t.mobileFridaHook(), t.mobileRPCSign(), t.mobileIPCProbe(),
@@ -918,7 +918,7 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// 重复漏洞合并（人在对话里发现两条重复时也能修）。
 		t.mergeFindings(),
 		// 出口被 WAF 封禁时切换 Clash 节点。
-		t.rotateEgressTool(),
+		t.rotateEgressTool(), t.listEgressNodes(), t.selectEgressNode(),
 		// SRC 领域工具（只读/组命令，human-in-the-loop 也可用）。
 		t.httpProbe(), t.jsAudit(), t.miniappAudit(), t.authRequest(), t.pocScaffold(),
 		t.httpRequest(), t.sessionLogin(),

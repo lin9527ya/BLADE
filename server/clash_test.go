@@ -514,3 +514,50 @@ func TestClashNodeCatalogAndExplicitSelect(t *testing.T) {
 		t.Fatalf("unknown node must be rejected: %v", err)
 	}
 }
+
+func TestClashNodeCatalogForTaskAllowsDefaultFallback(t *testing.T) {
+	s, mu, now := fakeClash(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	_ = m.pg.SetSetting(settingClashAPIURL, s.URL)
+	_ = m.pg.SetSetting(settingClashProxyGroup, "ALT")
+	_ = m.pg.SetSetting(settingClashProxyGroups, "BLADE\nALT")
+	_ = m.pg.SetSetting(settingClashRotateCooldown, "0")
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1,$2,$3,$4)`,
+			settingClashAPIURL, settingClashProxyGroup, settingClashProxyGroups, settingClashRotateCooldown)
+	})
+	m.mu.Lock()
+	m.proxyPool = nil
+	m.egressProxy = "http://127.0.0.1:7898"
+	m.clashTaskGroups = map[string]string{"task-1": "BLADE"}
+	m.mu.Unlock()
+	oldProbe := clashProbeEgressIP
+	t.Cleanup(func() { clashProbeEgressIP = oldProbe })
+	clashProbeEgressIP = func(context.Context, string, string, time.Duration) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return map[string]string{"A": "198.51.100.1", "B": "198.51.100.2", "C": "198.51.100.3"}[now["ALT"]], nil
+	}
+
+	cat, err := m.ClashNodeCatalogForTask(context.Background(), "task-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat.Group != "BLADE" || cat.FallbackGroup != "ALT" || !containsString(cat.Groups, "BLADE") || !containsString(cat.Groups, "ALT") {
+		t.Fatalf("task catalog should expose task + fallback groups: %+v", cat)
+	}
+	if _, err := m.ClashNodeCatalogForTask(context.Background(), "task-1", "OTHER"); err == nil {
+		t.Fatal("task catalog must reject an unrelated group")
+	}
+	res, err := m.SelectEgressNodeForTask(context.Background(), "task-1", "ALT", "C", "fallback after WAF")
+	if err != nil || res.Group != "ALT" || res.To != "C" || res.EgressIP != "198.51.100.3" {
+		t.Fatalf("fallback select: res=%+v err=%v", res, err)
+	}
+	if got := m.PeekTaskEgressGroup("task-1"); got != "ALT" {
+		t.Fatalf("task should be reassigned to fallback group, got %q", got)
+	}
+}

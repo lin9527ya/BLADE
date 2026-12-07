@@ -110,7 +110,9 @@ type Worker struct {
 	nonStreamingFn func() bool
 	// execService（P13）由 host 注入：长任务执行的托管后端（进程活过本次 run）。
 	// rotateEgress 由 host 注入：WAF 封禁出口时切换 Clash 节点。
-	rotateEgress func(reason string) (string, error)
+	rotateEgress     func(reason string) (string, error)
+	egressNodes      EgressNodesFunc
+	selectEgressNode SelectEgressNodeFunc
 
 	execService ExecService
 	// noaEnabledFn resolves whether this run uses the experimental noa context-
@@ -266,6 +268,12 @@ func (w *Worker) SetExecService(svc ExecService) { w.execService = svc }
 
 // SetRotateEgressHandler wires the Clash egress rotation callback.
 func (w *Worker) SetRotateEgressHandler(fn func(reason string) (string, error)) { w.rotateEgress = fn }
+
+// SetEgressNodesHandler wires the task-scoped Clash node catalog callback.
+func (w *Worker) SetEgressNodesHandler(fn EgressNodesFunc) { w.egressNodes = fn }
+
+// SetSelectEgressNodeHandler wires the task-scoped explicit node switch callback.
+func (w *Worker) SetSelectEgressNodeHandler(fn SelectEgressNodeFunc) { w.selectEgressNode = fn }
 
 func (w *Worker) nonStreaming() bool { return w.nonStreamingFn != nil && w.nonStreamingFn() }
 
@@ -754,10 +762,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetOwnerIntent(intent.ID)              // writes anchor to this intent and reject stale intent_id
 	tsx.SetExecService(w.execService)          // P13：长任务执行（进程活过本次 run）
 	tsx.SetRotateEgressHandler(w.rotateEgress) // WAF 封禁出口时切换 Clash 节点
-	tsx.SetEnrich(enr)                         // async DNS/HTTP auto-completion for assets this worker writes
-	tsx.SetNotifyFinding(notifyFinding)        // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
-	tsx.SetNotifyFact(w.notifyFact)            // 事实/矛盾/否定写回 → 语义触发
-	tsx.SetNotifyAsset(w.notifyAsset)          // 新资产登记 → 语义触发
+	tsx.SetEgressNodesHandler(w.egressNodes)
+	tsx.SetSelectEgressNodeHandler(w.selectEgressNode)
+	tsx.SetEnrich(enr)                  // async DNS/HTTP auto-completion for assets this worker writes
+	tsx.SetNotifyFinding(notifyFinding) // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
+	tsx.SetNotifyFact(w.notifyFact)     // 事实/矛盾/否定写回 → 语义触发
+	tsx.SetNotifyAsset(w.notifyAsset)   // 新资产登记 → 语义触发
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).

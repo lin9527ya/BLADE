@@ -229,6 +229,11 @@ type ToolSet struct {
 	resetPlannerContext func(ctx context.Context, clearTodos bool, reason string) (PlannerContextResetResult, error)
 	// rotateEgressFn 是「切换 Clash 出口」的宿主回调；nil = 未配置（工具返回可读拒绝）。
 	rotateEgressFn func(reason string) (string, error)
+	// egressNodesFn/selectEgressNodeFn are host callbacks for explicit Clash node
+	// selection. They are task-scoped: the host only exposes the task-bound group
+	// and the default fallback group.
+	egressNodesFn      EgressNodesFunc
+	selectEgressNodeFn SelectEgressNodeFunc
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
