@@ -954,30 +954,54 @@ var clashRegionFlags = []struct{ prefix, region string }{
 }
 
 func clashNodeRegion(name string) string {
+	// 很多订阅用英文国家名 + 国旗 emoji（例如 “🇨🇳 Taiwan 01”），而不是中文
+	// “台湾”。此前只识别 🇹🇼/中文，整组英文节点都会落进“其他”桶，区域轮换
+	// 永远只在一个桶里取前 3 个节点——表现为“在台湾节点之间循环”。
+	// 先识别国家名，再用国旗前缀兜底；未知国家按国旗分桶，避免全部塞进“其他”。
+	lower := strings.ToLower(name)
+	switch {
+	case strings.Contains(lower, "taiwan") || strings.Contains(name, "台湾"):
+		return "台湾"
+	case strings.Contains(lower, "hong kong") || strings.Contains(name, "香港"):
+		return "香港"
+	case strings.Contains(lower, "japan") || strings.Contains(name, "日本"):
+		return "日本"
+	case strings.Contains(lower, "singapore") || strings.Contains(name, "新加坡"):
+		return "新加坡"
+	case strings.Contains(lower, "korea") || strings.Contains(lower, "seoul") || strings.Contains(name, "韩国"):
+		return "韩国"
+	case strings.Contains(lower, "united kingdom") || strings.Contains(lower, "london") || strings.Contains(name, "英国"):
+		return "英国"
+	case strings.Contains(lower, "germany") || strings.Contains(lower, "frankfurt") || strings.Contains(name, "德国"):
+		return "德国"
+	case strings.Contains(lower, "united states") || strings.Contains(lower, " usa ") || strings.HasPrefix(lower, "usa ") || strings.Contains(name, "美国"):
+		return "美国"
+	case strings.Contains(lower, "ukraine") || strings.Contains(name, "乌克兰"):
+		return "乌克兰"
+	}
 	for _, f := range clashRegionFlags {
 		if strings.HasPrefix(name, f.prefix) {
 			return f.region
 		}
 	}
-	switch {
-	case strings.Contains(name, "乌克兰"):
-		return "乌克兰"
-	case strings.Contains(name, "香港"):
-		return "香港"
-	case strings.Contains(name, "台湾"):
-		return "台湾"
-	case strings.Contains(name, "日本"):
-		return "日本"
-	case strings.Contains(name, "新加坡"):
-		return "新加坡"
-	case strings.Contains(name, "韩国"):
-		return "韩国"
-	case strings.Contains(name, "英国"):
-		return "英国"
-	case strings.Contains(name, "美国"):
-		return "美国"
+	if flag := clashLeadingFlag(name); flag != "" {
+		return flag
 	}
 	return "其他"
+}
+
+// clashLeadingFlag returns the two regional-indicator runes at the start of a
+// node name. Unknown countries still get a stable per-country bucket.
+func clashLeadingFlag(name string) string {
+	runes := []rune(strings.TrimSpace(name))
+	if len(runes) < 2 {
+		return ""
+	}
+	const first, last = 0x1F1E6, 0x1F1FF
+	if runes[0] < first || runes[0] > last || runes[1] < first || runes[1] > last {
+		return ""
+	}
+	return string(runes[:2])
 }
 
 type clashRegionPlan struct {

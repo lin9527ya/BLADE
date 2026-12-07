@@ -411,3 +411,49 @@ func TestRotateEgressForTaskFallsBackToDefaultAndSkipsTriedRegions(t *testing.T)
 		t.Fatalf("task should stay on default fallback group, got %q", got)
 	}
 }
+
+func TestClashNodeRegionRecognizesEnglishCountriesAndFlagBuckets(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"🇨🇳 Taiwan 01", "台湾"},
+		{"🇹🇼 T1", "台湾"},
+		{"🇭🇰 Hong Kong 01", "香港"},
+		{"🇯🇵 Japan Tokyo 01", "日本"},
+		{"🇸🇬 Singapore 01", "新加坡"},
+		{"🇰🇷 Korea Seoul 01", "韩国"},
+		{"🇬🇧 United Kingdom 01", "英国"},
+		{"🇩🇪 Germany 01", "德国"},
+		{"🇺🇸 USA Seattle 03", "美国"},
+		{"🇦🇪 United Arab Emirates 01", "🇦🇪"},
+		{"🇨🇦 Canada 01", "🇨🇦"},
+	} {
+		if got := clashNodeRegion(tc.name); got != tc.want {
+			t.Fatalf("clashNodeRegion(%q)=%q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestClashRegionPlansRotateTaiwanToOtherCountries(t *testing.T) {
+	all := []string{
+		"🇨🇳 Taiwan 01", "🇨🇳 Taiwan 02", "🇨🇳 Taiwan 03", "🇨🇳 Taiwan 04",
+		"🇨🇳 Taiwan 05", "🇨🇳 Taiwan 06", "🇨🇳 Taiwan 07", "🇨🇳 Taiwan 08",
+		"🇨🇳 Taiwan 09", "🇨🇳 Taiwan 10",
+		"🇭🇰 Hong Kong 01", "🇭🇰 Hong Kong 02",
+		"🇯🇵 Japan Tokyo 01", "🇸🇬 Singapore 01",
+		"🇺🇸 USA Seattle 01",
+	}
+	proxies := map[string]clashProxyEntry{}
+	for _, name := range all {
+		proxies[name] = clashProxyEntry{Type: "AnyTLS"}
+	}
+	group := clashProxyEntry{Type: "Selector", Now: "🇨🇳 Taiwan 06", All: all}
+	plans := clashRegionPlans(group, proxies, nil)
+	if len(plans) < 3 {
+		t.Fatalf("expected multiple country plans, got %+v", plans)
+	}
+	if plans[0].Region != "台湾" || plans[0].Nodes[0] != "🇨🇳 Taiwan 07" {
+		t.Fatalf("first plan should stay in Taiwan and advance: %+v", plans[0])
+	}
+	if plans[1].Region != "香港" || plans[2].Region != "日本" {
+		t.Fatalf("plans should continue into other countries, got %+v", plans)
+	}
+}
