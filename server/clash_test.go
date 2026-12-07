@@ -457,3 +457,60 @@ func TestClashRegionPlansRotateTaiwanToOtherCountries(t *testing.T) {
 		t.Fatalf("plans should continue into other countries, got %+v", plans)
 	}
 }
+
+func TestClashNodeCatalogAndExplicitSelect(t *testing.T) {
+	s, mu, now := fakeClash(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	_ = m.pg.SetSetting(settingClashAPIURL, s.URL)
+	_ = m.pg.SetSetting(settingClashProxyGroup, "BLADE")
+	_ = m.pg.SetSetting(settingClashRotateCooldown, "0")
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1,$2,$3)`, settingClashAPIURL, settingClashProxyGroup, settingClashRotateCooldown)
+	})
+	m.mu.Lock()
+	m.proxyPool = nil
+	m.egressProxy = "http://127.0.0.1:7898"
+	m.mu.Unlock()
+
+	oldProbe := clashProbeEgressIP
+	t.Cleanup(func() { clashProbeEgressIP = oldProbe })
+	clashProbeEgressIP = func(context.Context, string, string, time.Duration) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return map[string]string{"A": "198.51.100.1", "B": "198.51.100.2", "C": "198.51.100.3"}[now["BLADE"]], nil
+	}
+
+	cat, err := m.ClashNodeCatalog(context.Background(), "BLADE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat.Group != "BLADE" || cat.Now != "A" || len(cat.Groups) != 2 || !containsString(cat.Groups, "ALT") {
+		t.Fatalf("catalog header wrong: %+v", cat)
+	}
+	if len(cat.Nodes) != 3 || cat.Nodes[0].Name != "A" || !cat.Nodes[0].Current || cat.Nodes[1].DelayMS != 30 {
+		t.Fatalf("catalog nodes should include every safe leaf and metadata: %+v", cat.Nodes)
+	}
+	for _, n := range cat.Nodes {
+		if n.Name == "DIRECT" {
+			t.Fatal("catalog must not expose DIRECT")
+		}
+	}
+
+	res, err := m.SelectEgressNode(context.Background(), "BLADE", "B", "指定节点")
+	if err != nil || res.From != "A" || res.To != "B" || res.EgressIP != "198.51.100.2" || res.SameIP {
+		t.Fatalf("explicit select: res=%+v err=%v", res, err)
+	}
+	if now["BLADE"] != "B" {
+		t.Fatalf("controller now=%q, want B", now["BLADE"])
+	}
+	if _, err := m.SelectEgressNode(context.Background(), "BLADE", "DIRECT", "unsafe"); err == nil || !strings.Contains(err.Error(), "DIRECT") {
+		t.Fatalf("DIRECT must be rejected: %v", err)
+	}
+	if _, err := m.SelectEgressNode(context.Background(), "BLADE", "missing", "missing"); err == nil || !strings.Contains(err.Error(), "候选列表") {
+		t.Fatalf("unknown node must be rejected: %v", err)
+	}
+}

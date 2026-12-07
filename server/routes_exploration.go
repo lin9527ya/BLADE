@@ -130,6 +130,8 @@ func (s *Server) registerExplorationRoutes(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("POST /api/settings/proxy/egress-ip", s.proxyEgressIPs)
+	mux.HandleFunc("GET /api/settings/proxy/clash/nodes", s.proxyClashNodes)
+	mux.HandleFunc("POST /api/settings/proxy/clash/select", s.proxyClashSelect)
 	mux.HandleFunc("POST /api/settings/proxy/egress/rotate", s.proxyRotateEgress)
 	mux.HandleFunc("POST /api/settings/proxy/pin", s.proxyPin)
 	mux.HandleFunc("POST /api/settings/proxy/probe", s.proxyProbe)

@@ -147,6 +147,7 @@ import type {
   MobilePackageMetadata,
   MobileReportHistory,
   MobileSandboxEntry,
+  ClashNodeCatalog,
   MobileSetupInfo,
   MobileStorageAuditReport,
   MobileUICrawlResult,
@@ -2086,6 +2087,19 @@ export const api = {
     post<{ ok: boolean; rotation: ClashRotation; status: ClashEgressStatus }>(`/settings/proxy/egress/rotate`, {
       reason: reason ?? "",
     }),
+  // Clash Selector 节点目录（当前组全部安全叶子节点，供设置页直接指定）。
+  clashNodes: (group?: string) => {
+    const qs = new URLSearchParams();
+    if (group) qs.set("group", group);
+    return get<ClashNodeCatalog>(`/settings/proxy/clash/nodes${qs.toString() ? `?${qs}` : ""}`);
+  },
+  // 直接切到指定叶子节点；服务端验证组内成员、拒绝 DIRECT/REJECT，并返回实际出口 IP。
+  selectClashNode: (input: { group: string; node: string; reason?: string }) =>
+    post<{ ok: boolean; rotation: ClashRotation; status: ClashEgressStatus }>(
+      `/settings/proxy/clash/select`,
+      input,
+    ),
+
   // 经指定代理查询出口 IP（只走代理，不直连）；leaked=出口 IP 与本机网卡地址相同。
   proxyEgressIPs: (proxies: string[]) =>
     post<{ results: { proxy: string; ip?: string; leaked?: boolean; error?: string }[] }>(`/settings/proxy/egress-ip`, {

@@ -208,6 +208,7 @@ GET /api/scope/enforcement	server.(*Server).scopeEnforcementStatus-fm
 GET /api/search	server.(*Server).globalSearch-fm
 GET /api/settings	server.(*Server).getSettings-fm
 GET /api/settings/intel/queries	server.(*Server).listIntelQueries-fm
+GET /api/settings/proxy/clash/nodes	server.(*Server).proxyClashNodes-fm
 GET /api/settings/searxng	server.(*Server).getSearxngStatus-fm
 GET /api/side-questions/{requestID}/events	server.(*Server).sideEvents-fm
 GET /api/skills	server.(*Server).fsListSkills-fm
@@ -428,6 +429,7 @@ POST /api/playbooks/{id}/revisions/{revision}/restore	server.(*Server).restorePl
 POST /api/scope/kill-switch	server.(*Server).setKillSwitch-fm
 POST /api/scope/resume-all	server.(*Server).resumeAllTasks-fm
 POST /api/settings/intel/test	server.(*Server).testIntelSource-fm
+POST /api/settings/proxy/clash/select	server.(*Server).proxyClashSelect-fm
 POST /api/settings/proxy/egress-ip	server.(*Server).proxyEgressIPs-fm
 POST /api/settings/proxy/egress/rotate	server.(*Server).proxyRotateEgress-fm
 POST /api/settings/proxy/pin	server.(*Server).proxyPin-fm

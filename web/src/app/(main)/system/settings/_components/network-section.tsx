@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import type { ProxyErrorKind, ProxyPoolStrategy } from "@/lib/types";
 
+import { ClashNodePicker } from "./clash-node-picker";
 import type { useSettingsState } from "./use-settings-state";
 
 // 系统配置 · 网络与代理。
@@ -122,6 +123,7 @@ export function NetworkSection({ s }: { s: ReturnType<typeof useSettingsState> }
     setClashCooldown,
     clashStatus,
     egress,
+    refreshEgress,
     savingClash,
     rotatingClash,
     saveClash,
@@ -628,6 +630,11 @@ export function NetworkSection({ s }: { s: ReturnType<typeof useSettingsState> }
               </span>
             )}
           </div>
+          <ClashNodePicker
+            configured={Boolean(clashStatus?.configured)}
+            defaultGroup={clashGroup.trim() || clashStatus?.group || ""}
+            onChanged={refreshEgress}
+          />
           {clashStatus?.last_error && <p className="text-destructive text-xs">最近错误：{clashStatus.last_error}</p>}
           {egress && egress.tasks.length > 0 && (
             <div className="space-y-1 text-xs">

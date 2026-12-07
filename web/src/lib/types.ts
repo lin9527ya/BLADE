@@ -2265,6 +2265,24 @@ export interface ClashRotation {
   from: string;
   to: string;
   egress_ip: string;
+  same_ip?: boolean;
+}
+
+/** Clash Selector 中的一个可单独切换的安全叶子节点。 */
+export interface ClashNodeInfo {
+  name: string;
+  type?: string;
+  region?: string;
+  delay_ms?: number;
+  current?: boolean;
+}
+
+/** 指定节点切换页的完整目录：当前组 + 全部安全叶子节点。 */
+export interface ClashNodeCatalog {
+  group: string;
+  now?: string;
+  groups?: string[];
+  nodes: ClashNodeInfo[];
 }
 
 export type WebSearchProxyMode = "custom" | "egress_pool" | "direct" | "proxy_blocked";

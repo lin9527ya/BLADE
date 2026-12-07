@@ -75,6 +75,29 @@ type ClashRotation struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	EgressIP string `json:"egress_ip"`
+	// SameIP is set for an explicit node selection that lands on the same
+	// egress IP. Automatic rotation treats that as a failed switch; a manual
+	// "use this node" is still a legitimate no-op and should be reported.
+	SameIP bool `json:"same_ip,omitempty"`
+}
+
+// ClashNodeInfo is one selectable leaf node shown in the settings catalog.
+type ClashNodeInfo struct {
+	Name    string `json:"name"`
+	Type    string `json:"type,omitempty"`
+	Region  string `json:"region,omitempty"`
+	DelayMS int    `json:"delay_ms,omitempty"`
+	Current bool   `json:"current,omitempty"`
+}
+
+// ClashNodeCatalog is the "all nodes in this selector" view used by the
+// settings page, similar to Clash's own proxy list. It never exposes the
+// controller secret; the caller only receives node names and metadata.
+type ClashNodeCatalog struct {
+	Group  string          `json:"group"`
+	Now    string          `json:"now,omitempty"`
+	Groups []string        `json:"groups,omitempty"`
+	Nodes  []ClashNodeInfo `json:"nodes"`
 }
 
 func (r ClashRotation) Summary() string {
@@ -543,6 +566,187 @@ func containsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// ClashNodeCatalog lists safe leaf nodes in the requested (or default) selector.
+// It is read-only and never touches the proxy pool's active state.
+func (m *Manager) ClashNodeCatalog(ctx context.Context, group string) (*ClashNodeCatalog, error) {
+	cfg := m.ClashEgressConfig()
+	if cfg.APIURL == "" {
+		return nil, fmt.Errorf("未配置 Clash 外部控制器（设置 → 网络与代理 → Clash 出口切换）")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	client := clashClient{apiURL: cfg.APIURL, secret: cfg.Secret}
+	proxies, err := client.proxies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	want := strings.TrimSpace(group)
+	if want == "" {
+		want = m.defaultEgressGroup()
+	}
+	groupName, groupEntry, err := clashPickSelector(proxies, want)
+	if err != nil {
+		return nil, err
+	}
+	cat := &ClashNodeCatalog{Group: groupName, Now: groupEntry.Now, Groups: clashSelectorList(proxies)}
+	if !containsString(cat.Groups, groupName) {
+		cat.Groups = append(cat.Groups, groupName)
+		sort.Strings(cat.Groups)
+	}
+	for _, name := range groupEntry.All {
+		if !clashNodeSafe(name, proxies, 0) {
+			continue
+		}
+		p, ok := proxies[name]
+		if !ok || clashGroupType(p.Type) {
+			continue
+		}
+		node := ClashNodeInfo{Name: name, Type: p.Type, Region: clashNodeRegion(name), Current: name == groupEntry.Now}
+		if len(p.History) > 0 {
+			node.DelayMS = p.History[len(p.History)-1].Delay
+		}
+		cat.Nodes = append(cat.Nodes, node)
+	}
+	return cat, nil
+}
+
+// SelectEgressNode switches a selector to the exact requested leaf node and
+// verifies the egress IP through that group's proxy. Unlike automatic rotation,
+// selecting a node whose IP is unchanged is allowed (SameIP=true): the operator
+// asked for that node, not necessarily a different IP. DIRECT/REJECT and nested
+// group names are always rejected, and a failed probe restores the previous node.
+func (m *Manager) SelectEgressNode(ctx context.Context, group, node, reason string) (ClashRotation, error) {
+	var out ClashRotation
+	node = strings.TrimSpace(node)
+	if node == "" {
+		return out, fmt.Errorf("node 不能为空")
+	}
+	cfg := m.ClashEgressConfig()
+	if cfg.APIURL == "" {
+		return out, fmt.Errorf("未配置 Clash 外部控制器（设置 → 网络与代理 → Clash 出口切换）")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	client := clashClient{apiURL: cfg.APIURL, secret: cfg.Secret}
+	proxies, err := client.proxies(ctx)
+	if err != nil {
+		return out, err
+	}
+	want := strings.TrimSpace(group)
+	if want == "" {
+		want = m.defaultEgressGroup()
+	}
+	groupName, groupEntry, err := clashPickSelector(proxies, want)
+	if err != nil {
+		return out, err
+	}
+	if !containsString(groupEntry.All, node) {
+		return out, fmt.Errorf("节点 %q 不在 Clash 组 %q 的候选列表中", node, groupName)
+	}
+	if !clashNodeSafe(node, proxies, 0) {
+		return out, fmt.Errorf("节点 %q 是 DIRECT/REJECT 或嵌套组，拒绝作为指定出口", node)
+	}
+	if p, ok := proxies[node]; !ok || clashGroupType(p.Type) {
+		return out, fmt.Errorf("节点 %q 不是可单独选择的叶子节点", node)
+	}
+	proxyURL := m.egressProxyForGroup(groupName)
+	if proxyURL == "" || proxyURL == blockedProxyURL {
+		return out, fmt.Errorf("出口代理未配置或已阻断：无法验证新出口 IP，拒绝切换（绝不直连）")
+	}
+	s := m.clashState(groupName)
+	s.mu.Lock()
+	if s.rotating {
+		s.mu.Unlock()
+		return out, fmt.Errorf("已有一次出口切换正在进行")
+	}
+	s.rotating = true
+	cachedGroup, cachedIP := s.group, s.egressIP
+	s.mu.Unlock()
+	success := false
+	original := groupEntry.Now
+	defer func() {
+		s.mu.Lock()
+		s.rotating = false
+		if success {
+			s.group, s.node, s.egressIP = groupName, out.To, out.EgressIP
+			s.lastAt = time.Now()
+			s.lastErr = ""
+			s.reason = strings.TrimSpace(reason)
+		}
+		s.mu.Unlock()
+		if !success && clashNodeSafe(original, proxies, 0) && original != "" && original != node {
+			_ = client.selectNode(ctx, groupName, original)
+		}
+	}()
+
+	out = ClashRotation{Group: groupName, From: original, To: node}
+	if original == node {
+		ip, err := clashProbeEgressIP(ctx, proxyURL, m.EgressIPURL(), 8*time.Second)
+		if err != nil {
+			return out, fmt.Errorf("节点 %q 已是当前节点，但出口 IP 检测失败：%w", node, err)
+		}
+		if isLocalEgressIP(ip) {
+			return out, fmt.Errorf("节点 %q 的出口 IP %s 与本机网卡地址相同（疑似未走代理），拒绝采用", node, ip)
+		}
+		if cachedGroup == groupName && cachedIP != "" && cachedIP == ip {
+			out.SameIP = true
+		}
+		out.EgressIP = ip
+		success = true
+		return out, nil
+	}
+	if err := client.selectNode(ctx, groupName, node); err != nil {
+		return out, err
+	}
+	now, err := client.groupNow(ctx, groupName)
+	if err != nil {
+		return out, err
+	}
+	if now != node {
+		return out, fmt.Errorf("Clash 未接受节点 %q（当前仍是 %q）", node, now)
+	}
+	ip, err := clashProbeEgressIP(ctx, proxyURL, m.EgressIPURL(), 8*time.Second)
+	if err != nil {
+		return out, fmt.Errorf("节点 %q 已选中但出口 IP 检测失败：%w", node, err)
+	}
+	select {
+	case <-time.After(400 * time.Millisecond):
+	case <-ctx.Done():
+		return out, ctx.Err()
+	}
+	if ip2, err2 := clashProbeEgressIP(ctx, proxyURL, m.EgressIPURL(), 8*time.Second); err2 == nil {
+		ip = ip2
+	}
+	if isLocalEgressIP(ip) {
+		return out, fmt.Errorf("节点 %q 的出口 IP %s 与本机网卡地址相同（疑似未走代理），拒绝采用", node, ip)
+	}
+	if cachedGroup == groupName && cachedIP != "" && cachedIP == ip {
+		out.SameIP = true
+	}
+	out.EgressIP = ip
+	success = true
+	log.Printf("[clash] 指定节点切换：%s → %s（组 %s，出口 IP %s%s）；原因：%s",
+		out.From, out.To, out.Group, out.EgressIP, map[bool]string{true: "，IP 未变化"}[out.SameIP], clipRunes(strings.TrimSpace(reason), 120))
+	return out, nil
+}
+
+func clashSelectorList(proxies map[string]clashProxyEntry) []string {
+	names := make([]string, 0, 8)
+	for name, p := range proxies {
+		if strings.EqualFold(p.Type, "Selector") && len(p.All) > 1 {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // RotateEgress rotates the default/fallback group. The settings-page manual

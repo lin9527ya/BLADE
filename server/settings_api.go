@@ -1235,6 +1235,43 @@ func noiseLevel(pg *db.DB) string {
 // proxyRotateEgress switches the Clash Selector to another safe node (manual
 // button / external caller). The same safety rules as the agent tool apply:
 // non-DIRECT nodes only, egress IP must actually change, never direct.
+// proxyClashNodes returns the selector's full leaf-node catalog for the
+// settings page. It reads the controller live (no cache) but never exposes the
+// controller secret or changes any selector.
+func (s *Server) proxyClashNodes(w http.ResponseWriter, r *http.Request) {
+	cat, err := s.m.ClashNodeCatalog(r.Context(), strings.TrimSpace(r.URL.Query().Get("group")))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, cat)
+}
+
+// proxyClashSelect switches to an explicit leaf node chosen by the operator.
+// Unlike automatic rotation it accepts an unchanged egress IP, but still
+// rejects DIRECT/REJECT/group targets and verifies the selected exit IP.
+func (s *Server) proxyClashSelect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Group  string `json:"group"`
+		Node   string `json:"node"`
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "设置页指定节点"
+	}
+	res, err := s.m.SelectEgressNode(r.Context(), req.Group, req.Node, reason)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "rotation": res, "status": s.m.ClashEgressStatus()})
+}
+
 func (s *Server) proxyRotateEgress(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason string `json:"reason"`
