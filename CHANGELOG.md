@@ -2,6 +2,14 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.9.42] - 2026-12-07
+
+### Clash 出口指定节点与跨区域轮换
+
+- **修复英文国家名节点只在单区域轮换**：`clashNodeRegion` 现在识别 `Taiwan` / `Hong Kong` / `Japan` / `Singapore` / `Korea` / `United Kingdom` / `Germany` / `United States` 等英文国家名，未知国家按国旗 emoji 分桶；此前英文节点全部落入“其他”，区域轮换只会在当前 3 个台湾节点间循环。
+- **设置页直接查看与指定节点**：新增 `GET /api/settings/proxy/clash/nodes` 与 `POST /api/settings/proxy/clash/select`，在「网络与代理 → Clash 出口切换」中按地区分组列出当前 Selector 组全部安全叶子节点，支持搜索、当前节点标记和直接切换；服务端拒绝 `DIRECT` / `REJECT` / 嵌套组，切换后验证真实出口 IP，手动指定允许 IP 未变化并标记 `same_ip`。
+- **Agent 出口节点工具与默认回退**：新增 `list_egress_nodes` / `select_egress_node`，绑定 Worker 与 MainAgent；只允许当前任务绑定的 Selector 组或默认回退组。任务组节点被 WAF 封禁时，Agent 可查看 `fallback_group` 并指定默认组节点，服务端会把任务重新绑定到默认组；不支持直连。
+
 ## [0.9.41] - 2026-12-04
 
 ### 探索链路可读性与自适应广度下限
