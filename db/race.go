@@ -125,20 +125,22 @@ WHERE exploration_id=$1 AND kind='intent' AND payload->>'race_group'=$2
 	}
 	// 选一个有最近产出节点的活态成员；没有产出节点的组不解析（无胜负可言）。
 	var winnerNode sql.NullInt64
-	if err := tx.QueryRow(`SELECT i.id, n.id
+	var winnerGoal string
+	if err := tx.QueryRow(`SELECT i.id, n.id, COALESCE(i.payload->>'goal_id','')
 FROM exploration_nodes i
 JOIN exploration_edges e ON e.exploration_id=i.exploration_id AND e.src_id=i.id AND e.rel='yields'
 JOIN exploration_nodes n ON n.id=e.dst_id AND n.kind='fact'
 WHERE i.exploration_id=$1 AND i.kind='intent' AND i.payload->>'race_group'=$2
   AND i.state IN ('open','running','paused','waiting')
   AND COALESCE(n.payload->>'confidence','')='observed'
-ORDER BY n.id ASC LIMIT 1`, s.expID, group).Scan(&winner, &winnerNode); err != nil {
+  AND COALESCE(n.payload->>'polarity','')='positive'
+ORDER BY n.id ASC LIMIT 1`, s.expID, group).Scan(&winner, &winnerNode, &winnerGoal); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
 		return nil, err
 	}
-	o, err := s.cancelRaceLosersTx(tx, group, winner, winnerNode.Int64)
+	o, err := s.cancelRaceLosersTx(tx, group, winner, winnerNode.Int64, winnerGoal)
 	if err != nil {
 		return nil, err
 	}
@@ -158,14 +160,15 @@ func (s *ExplorationStore) resolveRace(nodeID int64, _ bool) (*RaceOutcome, erro
 	defer tx.Rollback()
 	// 由 yields 边反查产出意图；fact 只能有一个产出意图。
 	var intentID int64
-	var group, confidence, polarity string
+	var group, confidence, polarity, goalID string
 	err = tx.QueryRow(`SELECT i.id, COALESCE(i.payload->>'race_group',''),
-       COALESCE(n.payload->>'confidence',''), COALESCE(n.payload->>'polarity','')
+       COALESCE(n.payload->>'confidence',''), COALESCE(n.payload->>'polarity',''),
+       COALESCE(i.payload->>'goal_id','')
 FROM exploration_nodes n
 JOIN exploration_edges e ON e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='yields'
 JOIN exploration_nodes i ON i.id=e.src_id AND i.kind='intent'
 WHERE n.id=$1 AND n.exploration_id=$2 AND n.kind='fact'
-LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &confidence, &polarity)
+LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &confidence, &polarity, &goalID)
 	if err == sql.ErrNoRows {
 		return nil, ErrNoRace
 	}
@@ -204,7 +207,7 @@ WHERE id=$1 AND exploration_id=$2 AND state IN ('open','running','paused','waiti
 	} else if err != sql.ErrNoRows {
 		return nil, err
 	}
-	out, err := s.cancelRaceLosersTx(tx, group, intentID, nodeID)
+	out, err := s.cancelRaceLosersTx(tx, group, intentID, nodeID, goalID)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +223,7 @@ WHERE id=$1 AND exploration_id=$2 AND state IN ('open','running','paused','waiti
 // winner's own row is not locked here, so the UPDATE is a plain row update on
 // siblings the caller does not already hold — see the package comment on why the
 // advisory lock is taken before any row lock.
-func (s *ExplorationStore) cancelRaceLosersTx(tx *sql.Tx, group string, winnerIntent, winnerNode int64) (*RaceOutcome, error) {
+func (s *ExplorationStore) cancelRaceLosersTx(tx *sql.Tx, group string, winnerIntent, winnerNode int64, winnerGoal string) (*RaceOutcome, error) {
 	if _, err := tx.Exec(`UPDATE exploration_nodes
 SET payload = payload || jsonb_build_object('race_winner',true,'race_winner_node',$3::bigint),
     content_version=content_version+1
@@ -234,8 +237,9 @@ SET state='race_lost', completed_at=now(), owner=NULL, lease_expires_at=NULL,
 WHERE exploration_id=$1 AND kind='intent'
   AND payload->>'race_group'=$2 AND id<>$3
   AND state IN ('open','running','paused','waiting')
+  AND COALESCE(payload->>'goal_id','')=$4
   AND COALESCE(payload->>'cleanup','') <> 'true'
-RETURNING id`, s.expID, group, winnerIntent)
+RETURNING id`, s.expID, group, winnerIntent, winnerGoal)
 	if err != nil {
 		return nil, err
 	}
@@ -266,9 +270,9 @@ func (s *ExplorationStore) ResolveRaceForFinding(nodeID int64) (*RaceOutcome, er
 	}
 	defer tx.Rollback()
 	var intentID int64
-	var group, status, severity string
+	var group, status, severity, goalID string
 	err = tx.QueryRow(`SELECT i.id, COALESCE(i.payload->>'race_group',''),
-       COALESCE(f.status,''), COALESCE(f.severity,'')
+       COALESCE(f.status,''), COALESCE(f.severity,''), COALESCE(i.payload->>'goal_id','')
 FROM exploration_nodes n
 JOIN exploration_edges e ON e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='yields'
 JOIN exploration_nodes i ON i.id=e.src_id AND i.kind='intent'
@@ -276,7 +280,7 @@ LEFT JOIN LATERAL (
   SELECT status, severity FROM findings WHERE node_id=n.id AND exploration_id=n.exploration_id ORDER BY id DESC LIMIT 1
 ) f ON true
 WHERE n.id=$1 AND n.exploration_id=$2 AND n.kind='finding'
-LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &status, &severity)
+LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &status, &severity, &goalID)
 	if err == sql.ErrNoRows {
 		return nil, ErrNoRace
 	}
@@ -289,8 +293,9 @@ LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &status, &severity)
 	// 只有"仍可成立的发现"能赢：被排除/撤回/忽略/待补证的状态是已经否掉的结论，
 	// 不能拿它们去取消别人的假设。pending 与 confirmed-display 都算——工具层只在
 	// 证据门通过后才调到这里（confirmed 或 confidence=high）。
-	switch status {
-	case "ruled_out", "false_positive", "duplicate", "retracted", "ignored", "open_proof_gap", "":
+	if !FindingConfirmedForDisplay(status) {
+		// pending/open_proof_gap and every closed status are not conclusions; only a
+		// confirmed-existence finding may cancel a sibling hypothesis.
 		return &RaceOutcome{Group: group, WinnerIntentID: intentID, WinnerNodeID: nodeID, Won: false}, nil
 	}
 	sev := strings.ToLower(strings.TrimSpace(severity))
@@ -334,8 +339,9 @@ SET state='race_lost', completed_at=now(), owner=NULL, lease_expires_at=NULL,
 WHERE exploration_id=$1 AND kind='intent'
   AND payload->>'race_group'=$2 AND id<>$3
   AND state IN ('open','running','paused','waiting')
+  AND COALESCE(payload->>'goal_id','')=$4
   AND COALESCE(payload->>'cleanup','') <> 'true'
-RETURNING id`, s.expID, group, intentID)
+RETURNING id`, s.expID, group, intentID, goalID)
 	if err != nil {
 		return nil, err
 	}
@@ -376,4 +382,22 @@ WHERE exploration_id=$1 AND kind='intent' AND payload->>'race_group'=$2
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// RaceGroupGoalConflict reports whether an existing race group already contains
+// a member linked to a different goal. A race group models hypotheses about the
+// same obstacle; mixing goals lets one goal's winner cancel another goal's only
+// branch. The tool layer rejects such a group before writing a new member.
+func (s *ExplorationStore) RaceGroupGoalConflict(group string, goalID int64) (bool, error) {
+	goal := ""
+	if goalID > 0 {
+		goal = fmt.Sprintf("%d", goalID)
+	}
+	var conflict bool
+	err := s.db.QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind='intent' AND payload->>'race_group'=$2
+    AND COALESCE(payload->>'goal_id','') <> $3
+)`, s.expID, group, goal).Scan(&conflict)
+	return conflict, err
 }

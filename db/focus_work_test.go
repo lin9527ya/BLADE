@@ -330,3 +330,22 @@ func TestRouteMomentumFiveConsecutiveEmptyOverridesBreakthrough(t *testing.T) {
 		t.Fatalf("after 5 consecutive empties expected -40 cooling momentum, got %v", sig5.RouteMomentum["hot-chain"])
 	}
 }
+
+func TestFocusWorkCountsIncludesWaiting(t *testing.T) {
+	_, s := intentLeaseFixture(t)
+	focus := ExplorationFocus{Mode: ExploreModeDeepen, FocusRoutes: []string{"waiting-route"}}
+	id, err := s.AddIntent(map[string]any{"summary": "waiting focus branch", "risk_area": "waiting-route"}, 6, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetNodeState(id, StateIntentWaiting); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := s.FocusWorkCounts(focus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Open != 0 || counts.Running != 0 || counts.Waiting != 1 {
+		t.Fatalf("counts=%+v want waiting=1", counts)
+	}
+}

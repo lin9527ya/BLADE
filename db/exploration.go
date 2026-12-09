@@ -1325,7 +1325,7 @@ func (s *ExplorationStore) SoftDeleteIntent(id int64, reason string) (string, []
 		}
 		return "", nil, err
 	}
-	if state != "running" && state != "paused" && state != "open" {
+	if state != "running" && state != "paused" && state != "open" && state != "waiting" {
 		return "", nil, fmt.Errorf("%w: intent state %s cannot be deleted", ErrIntentStateConflict, state)
 	}
 	dependents, err := s.softDeleteIntentsTx(tx, []int64{id}, reason)
@@ -4893,7 +4893,8 @@ WHERE e.exploration_id=$1 AND e.rel='covers' AND d.kind='digest'
 const frontierFairWait = 15 * time.Minute
 
 func frontierOverdue(n *Node, now time.Time) bool {
-	return n != nil && !n.CreatedAt.IsZero() && now.Sub(n.CreatedAt) >= frontierFairWait
+	since := intentActiveSince(n)
+	return !since.IsZero() && now.Sub(since) >= frontierFairWait
 }
 
 // FrontierForIDs reuses the normal claimability predicate for the bounded

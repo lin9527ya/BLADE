@@ -34,6 +34,7 @@ function ScoreDetails({ row }: { row: ScheduleExplanation }) {
     ["priority", "优先级 ×100"],
     ["focus", "聚焦加权"],
     ["goal", "目标关联"],
+    ["goal_gap", "目标缺口"],
     ["yield_momentum", "产果动量"],
     ["dependency", "advisory 依赖"],
     ["restart", "重启续跑"],

@@ -1,0 +1,48 @@
+# 0.9.43 目标保真修复：waiting / race / goal gap
+
+- 日期：2026-12-09
+- 基线：`aedb3999`（v0.9.43+）
+- 性质：针对“仍然偏离目标”的机制层分析 + 第一批修复；不改黑板存储模型
+
+## 为什么 0.9.43 后仍会偏离
+
+1. **waiting 被当成 done**：`GoalProgressFor` 的 Done 过滤没有排除 `waiting`，planner 用这个数字判断目标推进；`CountOpenGoalsWithoutLiveIntent` 又不把 waiting 当作分支，同一目标同时显示“已完成”和“无人推进”。
+2. **focus 在串行换手瞬间被丢弃**：`tryUnparkDeferredForFocusAt` 在 `running==0 && claimable==0` 时立即把 deepen 切回 explore，不经过 90 秒宽限；worker 间隙 1 秒即可解除聚焦。
+3. **目标信号没有进入有效层级**：普通 goal 关联只有 +40，且在 tier 之外；15 分钟 FairWait 先于 score，30 分钟 breadthPromotion 可把老 unlinked 支线提层。目标缺口没有调度表达。
+4. **广度下限没有目标维度**：`applyBreadthSlotReservation`、`breadth_deficit`、idle/standby 横幅只要求“不同 route”，单目标串行链空槽时会被推去铺旁路。
+5. **0.9.43 race/waiting 边界漏洞**：race 组不校验同 goal，取消所有活态成员（含 waiting/paused）；孤儿 race 只看 observed 不看 positive；`ResolveOrphanRaces` 无生产调用点；inferred 事实仍可满足 requires。
+6. **证明/验收仍偏松**（第二批）：`external` 自由放行、能力型目标弱证据、覆盖目标无实际覆盖度验收、`goal_met` 旁路。
+
+## 本批修复
+
+### waiting 语义
+- `GoalProgress` 增加 `Waiting`；Done 排除 waiting；goals 概览输出 `waiting_intents`。
+- 新增 `CountOpenGoalsWaitingOnly` 与 drift `open_goals_waiting_only`；waiting-only 不再等于荒废。
+- `FocusWorkCounts` 统计 waiting；`maybeExpireFocus` 不再把 waiting 判为空转。
+- `tryUnparkDeferredForFocusAt` 对 `running==0` 也使用 90 秒 `deepenIdleUnparkGrace`；waiting-only 焦点保持 deepen，只解冻空闲槽位。
+- waiting 可 `keep` 调优先级、`retire` 封存、`drop_intent` 删除；`resume` 明确拒绝（不绕过 requires）。
+- `blackboard_requirement_matches` 拒绝 inferred 事实满足 requires；inferred 不再能唤醒 dormant 分支。
+
+### race 边界
+- 孤儿解析 winner 查询补 `polarity='positive'`。
+- 取消 loser 按 winner 的 `goal_id` 限定，跨目标成员不会被误杀。
+- `add_intent` 拒绝跨 goal 共用 race_group（已有组成员也会校验）。
+- `ResolveRaceForFinding` 只允许 confirmed-display 状态，pending 不再可赢。
+- `deadlineCoordinator` 每 30 秒调用 `ResolveOrphanRaces`，结果走既有 `race_won` 触发。
+
+### goal 缺口调度
+- `IntentDispatchSignals` 增加 `GoalDemand`、`GoalStale`、`GoalGapCount`。
+- 目标缺口候选：GoalGap +100 并进入 tier；排序在 FairWait 之前优先缺口；普通 goal +40 仍只做同层 tie-break。
+- `applyBreadthSlotReservation` 在存在目标缺口时只允许提升同样关联缺口 goal 的候选；无合格候选则不为广度偷槽位。
+- `frontier_budget` 增加 `goal_gap_count`、`goal_gap_ids`、`goal_waiting_only_count`；缺口存在时抑制 breadth 提示。
+- 纯探索配额改为统计 live（open/running/paused/waiting），running 中的旁路不再释放配额。
+- Planner 增加代码持有的目标缺口优先规则。
+
+### resumed aging 与漂移诊断
+- resume/unpark 写 `payload.resumed_at`；aging/FairWait 使用 `max(created_at, resumed_at)`，刚解冻的老支线不再立即获得 FairWait 提层。
+- `GoalDriftFor` 输出每个目标是否无 live、waiting 数、最近证据年龄、直接无产出分支数；drift 增加 `goal_gaps` 与 `intents_without_goal_ids`。
+
+## 验证
+
+- 新增/扩展测试：`db/goal_progress_waiting_test.go`、`db/focus_work_test.go`、`db/focus_waiting_manage_test.go`、`db/intent_waiting_test.go`、`db/race_test.go`、`db/scheduling_goal_gap_test.go`、`db/resumed_aging_test.go`、`server/engine_dispatch_test.go`、`agent/goal_link_test.go`、`agent/portfolio_tools_test.go`。
+- `go test ./db ./agent ./server` 全量通过；`go vet ./...`、`gofmt -l` 通过；前端 `tsc`、`npm test`、静态构建通过。

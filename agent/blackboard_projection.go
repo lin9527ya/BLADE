@@ -30,6 +30,7 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 			row["intent_total"] = pr.IntentTotal
 			row["open_intents"] = pr.Open
 			row["running_intents"] = pr.Running
+			row["waiting_intents"] = pr.Waiting
 			row["done_intents"] = pr.Done
 			row["evidence_total"] = pr.Evidence
 		}
@@ -479,6 +480,43 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	}
 	if n, err := t.ts.CountOpenGoalsWithoutLiveIntent(); err == nil {
 		drift["open_goals_without_live_intent"] = n
+	}
+	if n, err := t.ts.CountOpenGoalsWaitingOnly(); err == nil {
+		drift["open_goals_waiting_only"] = n
+	}
+	if ids, err := t.ts.LiveIntentIDsWithoutGoal(5); err == nil && len(ids) > 0 {
+		drift["intents_without_goal_ids"] = ids
+	}
+	if goals, err := t.ts.ListByKind(db.KindGoal, 100); err == nil {
+		goalIDs := make([]int64, 0, len(goals))
+		for _, g := range goals {
+			if g != nil && g.State == "open" {
+				goalIDs = append(goalIDs, g.ID)
+			}
+		}
+		if stats, derr := t.ts.GoalDriftFor(goalIDs); derr == nil {
+			gaps := make([]map[string]any, 0, 8)
+			for _, id := range goalIDs {
+				d, ok := stats[id]
+				if !ok || len(gaps) >= 8 {
+					continue
+				}
+				if !d.NoLive && d.Waiting == 0 && d.LastEvidenceAgeMinutes >= 0 && d.DirectNoYield == 0 {
+					continue
+				}
+				row := map[string]any{
+					"id": id, "no_live": d.NoLive, "waiting_intents": d.Waiting,
+					"direct_no_yield": d.DirectNoYield,
+				}
+				if d.LastEvidenceAgeMinutes >= 0 {
+					row["last_evidence_age_min"] = stabilizeAgeMinutes(d.LastEvidenceAgeMinutes)
+				}
+				gaps = append(gaps, row)
+			}
+			if len(gaps) > 0 {
+				drift["goal_gaps"] = gaps
+			}
+		}
 	}
 	if focus, err := t.ts.GetExplorationFocus(); err == nil && focus.Mode == db.ExploreModeDeepen {
 		drift["focus_mode"] = focus.Mode

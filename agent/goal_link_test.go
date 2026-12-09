@@ -302,3 +302,25 @@ func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
 		t.Fatalf("expected fresh-route breadth bypass with warning, got: %s", freshOut)
 	}
 }
+
+func TestAddIntentRejectsCrossGoalRaceGroup(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	g1, err := ts.AddGoal(map[string]any{"text": "目标一"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2, err := ts.AddGoal(map[string]any{"text": "目标二"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
+		`{"summary":"目标一假设","goal_id":%d,"race_group":"cross-goal"}`, g1))
+	if !strings.HasPrefix(out, "intent created: ") {
+		t.Fatalf("first race member: %s", out)
+	}
+	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
+		`{"summary":"目标二假设","goal_id":%d,"race_group":"cross-goal"}`, g2))
+	if !strings.Contains(out, "同一个 goal_id") {
+		t.Fatalf("cross-goal race group must be rejected: %s", out)
+	}
+}

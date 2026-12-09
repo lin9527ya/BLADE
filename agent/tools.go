@@ -2781,14 +2781,14 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		case reason == "exploration" && len(openIDs) > 0:
 			exploreClaimable := exploreClaimableOverride
 			if exploreClaimable < 0 {
-				if cnt, cerr := t.ts.CountClaimableUnlinkedExploration(); cerr == nil {
+				if cnt, cerr := t.ts.CountLiveUnlinkedExploration(); cerr == nil {
 					exploreClaimable = cnt
 				}
 			}
 			exploreCap := max(3, t.effectiveWorkerConcurrency())
 			if exploreClaimable >= exploreCap {
 				return 0, warnings, false, false, "", fmt.Errorf(
-					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason='exploration')待领数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id（若目标本身要求生成方案/报告也请填其 goal_id），或待现有探测返回后再拓展；若技术路径确已穷尽可评估 abandon_goal",
+					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason='exploration')活跃数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id（若目标本身要求生成方案/报告也请填其 goal_id），或待现有探测返回后再拓展；若技术路径确已穷尽可评估 abandon_goal",
 					openIDs, exploreClaimable, exploreCap)
 			}
 		}
@@ -3025,6 +3025,16 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		if !db.ValidRaceGroup(rg) {
 			warnings = append(warnings, fmt.Sprintf("race_group %q 需要匹配 ^[a-zA-Z0-9._-]{1,64}$，已忽略", rg))
 		} else {
+			// A race group is one obstacle's mutually exclusive hypotheses. Letting
+			// two goals share a group lets a winner cancel another goal's only
+			// branch, which is the exact drift 0.9.43 introduced.
+			if t.ts != nil {
+				if conflict, cerr := t.ts.RaceGroupGoalConflict(rg, goalID); cerr != nil {
+					return 0, warnings, false, false, "", fmt.Errorf("race_group %q 校验失败: %w", rg, cerr)
+				} else if conflict {
+					return 0, warnings, false, false, "", fmt.Errorf("race_group %q 已包含其它目标的成员：赛马组只能属于同一个 goal_id（当前 goal_id=%d），请拆组", rg, goalID)
+				}
+			}
 			payload["race_group"] = rg
 		}
 	}
@@ -3212,7 +3222,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			exploreClaimable := -1
 			var routeCounts map[string]int
 			if t.ts != nil {
-				if cnt, err := t.ts.CountClaimableUnlinkedExploration(); err == nil {
+				if cnt, err := t.ts.CountLiveUnlinkedExploration(); err == nil {
 					exploreClaimable = cnt
 				}
 				if counts, err := t.ts.LiveRouteIntentCounts(); err == nil {

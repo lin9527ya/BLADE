@@ -144,6 +144,9 @@ CREATE OR REPLACE FUNCTION blackboard_requirement_matches(p JSONB,st TEXT,kind T
 DECLARE observed timestamptz; deadline timestamptz; target JSONB; age BIGINT;
 BEGIN
  IF r->>'type' IN ('fact','capability') AND kind='fact' AND st<>'confirmed' THEN RETURN false; END IF;
+ -- inferred facts are clues, not proved observations: they may be shown to the
+ -- planner but must not satisfy a dormant branch's prerequisites.
+ IF kind='fact' AND COALESCE(p->>'confidence','')='inferred' THEN RETURN false; END IF;
  IF kind IN ('credential','foothold') AND st<>'active' THEN RETURN false; END IF;
  IF r->>'type'='capability' AND kind='fact' AND p->>'polarity' IS DISTINCT FROM 'positive' THEN RETURN false; END IF;
  IF COALESCE(r->>'polarity','any')<>'any' AND COALESCE(p->>'polarity','')<>r->>'polarity' THEN RETURN false; END IF;

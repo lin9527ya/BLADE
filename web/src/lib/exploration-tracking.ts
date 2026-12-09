@@ -4,6 +4,7 @@ export interface ScheduleComponents {
   priority: number;
   focus?: number;
   goal?: number;
+  goal_gap?: number;
   yield_momentum?: number;
   dependency: number;
   restart: number;

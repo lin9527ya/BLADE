@@ -64,6 +64,10 @@ type frontierBudgetInfo struct {
 	BreadthDominantLive  int    `json:"breadth_dominant_live"`
 	BreadthDeficit       int    `json:"breadth_deficit"`
 	BreadthReason        string `json:"breadth_reason,omitempty"`
+	// 目标缺口：没有 open/running 关联意图的 open goal。缺口存在时广度下限让路。
+	GoalGapCount    int     `json:"goal_gap_count"`
+	GoalGapIDs      []int64 `json:"goal_gap_ids,omitempty"`
+	GoalWaitingOnly int     `json:"goal_waiting_only_count"`
 }
 
 func computeIdleWorkers(workers, running, claimable int) int {
@@ -185,6 +189,15 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	if parked, perr := t.ts.CountDeferredParkedIntents(); perr == nil {
 		info.PausedDeferred = parked
 	}
+	if n, gerr := t.ts.CountOpenGoalsWithoutLiveIntent(); gerr == nil {
+		info.GoalGapCount = n
+	}
+	if ids, gerr := t.ts.OpenGoalGapIDs(8); gerr == nil {
+		info.GoalGapIDs = ids
+	}
+	if n, gerr := t.ts.CountOpenGoalsWaitingOnly(); gerr == nil {
+		info.GoalWaitingOnly = n
+	}
 	if counts, cerr := t.ts.LiveRouteIntentCounts(); cerr == nil {
 		reserve, liveRoutes, dominantLive, dominantRoute, deficit := computeBreadthState(info.Workers, counts, info.IdleWorkers)
 		info.BreadthReserve = reserve
@@ -192,7 +205,14 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 		info.BreadthDominantRoute = dominantRoute
 		info.BreadthDominantLive = dominantLive
 		info.BreadthDeficit = deficit
-		if deficit > 0 {
+		if info.GoalGapCount > 0 {
+			// A goal with no active branch is a stronger signal than "too few
+			// routes". Suppress the breadth hint instead of pushing another
+			// unlinked side direction.
+			info.BreadthDeficit = 0
+			info.BreadthReason = fmt.Sprintf("有 %d 个未达成目标没有任何 open/running 分支：先补目标缺口，再谈广度", info.GoalGapCount)
+		}
+		if deficit > 0 && info.GoalGapCount == 0 {
 			info.BreadthReason = fmt.Sprintf("只有 %d 条活跃路线（主导 %s 有 %d 条 live）；当前 %d 个 Worker 下应保留至少 1 条不同 route/mechanism 的次优方向", liveRoutes, dominantRoute, dominantLive, info.Workers)
 		}
 	}
@@ -201,26 +221,31 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 
 func (b frontierBudgetInfo) toMap() map[string]any {
 	m := map[string]any{
-		"claimable":              b.Claimable,
-		"open_total":             b.OpenTotal,
-		"running":                b.Running,
-		"idle_workers":           b.IdleWorkers,
-		"paused_deferred":        b.PausedDeferred,
-		"workers":                b.Workers,
-		"focus_mode":             b.FocusMode,
-		"standby_target":         b.StandbyTarget,
-		"standby_deficit":        b.StandbyDeficit,
-		"soft_cap":               b.SoftCap,
-		"hard_cap":               b.HardCap,
-		"overloaded":             b.Overloaded,
-		"at_hard_cap":            b.AtHardCap,
-		"breadth_reserve":        b.BreadthReserve,
-		"breadth_live_routes":    b.BreadthLiveRoutes,
-		"breadth_dominant_route": b.BreadthDominantRoute,
-		"breadth_dominant_live":  b.BreadthDominantLive,
-		"breadth_deficit":        b.BreadthDeficit,
+		"claimable":               b.Claimable,
+		"open_total":              b.OpenTotal,
+		"running":                 b.Running,
+		"idle_workers":            b.IdleWorkers,
+		"paused_deferred":         b.PausedDeferred,
+		"workers":                 b.Workers,
+		"focus_mode":              b.FocusMode,
+		"standby_target":          b.StandbyTarget,
+		"standby_deficit":         b.StandbyDeficit,
+		"soft_cap":                b.SoftCap,
+		"hard_cap":                b.HardCap,
+		"overloaded":              b.Overloaded,
+		"at_hard_cap":             b.AtHardCap,
+		"breadth_reserve":         b.BreadthReserve,
+		"breadth_live_routes":     b.BreadthLiveRoutes,
+		"breadth_dominant_route":  b.BreadthDominantRoute,
+		"breadth_dominant_live":   b.BreadthDominantLive,
+		"breadth_deficit":         b.BreadthDeficit,
+		"goal_gap_count":          b.GoalGapCount,
+		"goal_waiting_only_count": b.GoalWaitingOnly,
 	}
-	if b.BreadthDeficit > 0 && b.BreadthReason != "" {
+	if len(b.GoalGapIDs) > 0 {
+		m["goal_gap_ids"] = b.GoalGapIDs
+	}
+	if b.BreadthReason != "" {
 		m["breadth_reason"] = b.BreadthReason
 	}
 	switch {
@@ -298,6 +323,7 @@ func (t *ToolSet) reprioritizeIntents() actool.CoreTool {
 			"★ action='park'：将暂时让路的备选探索置为 paused(deferred_for_focus)，聚焦链结束或过期后可自动恢复；\n"+
 			"★ action='retire'：将已否证或确认不再推进的支线永久封存为 paused(retired)，绝不会随焦点过期自动复活，仅允许显式 resume；\n"+
 			"★ action='resume'：将 paused（含 deferred_for_focus 或 retired）意图恢复回 open；action='keep'(默认)：保留原状态并更新 priority(0-10)。\n"+
+			"★ waiting（休眠等前置）只能 keep 调优先级或 retire 封存；resume 不会绕过 requires 门控，需先补齐前置或 drop_intent。\n"+
 			"★ reason 必填，说明重排依据（如命中漏洞/战果聚焦，或封存低收益/已否证支线）。",
 		obj(map[string]any{
 			"items": map[string]any{

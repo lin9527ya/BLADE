@@ -216,3 +216,96 @@ func TestResolveOrphanRaces(t *testing.T) {
 		t.Fatalf("orphan resolution=%+v, want winner a (smallest node id)", outs)
 	}
 }
+
+// A race group belongs to one goal: a winner in goal A must not cancel goal B's
+// only branch even if the planner mistakenly put both in the same group.
+func TestRaceDoesNotCancelOtherGoalBranch(t *testing.T) {
+	_, es, _ := newWaitingFixture(t)
+	g1, err := es.AddGoal(map[string]any{"text": "目标一"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2, err := es.AddGoal(map[string]any{"text": "目标二"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := es.AddIntent(map[string]any{"summary": "目标一假设", "race_group": "g-cross", "goal_id": g1}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := es.AddIntent(map[string]any{"summary": "目标二假设", "race_group": "g-cross", "goal_id": g2}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact := writeObservedFact(t, es, a, "目标一先证", "evidence")
+	if _, err := es.ResolveRaceForWinner(fact); err != nil {
+		t.Fatal(err)
+	}
+	bn, _ := es.GetNode(b)
+	if bn == nil || bn.State != "open" {
+		t.Fatalf("cross-goal branch must survive: %+v", bn)
+	}
+}
+
+// Orphan repair must use the same positive predicate as the live path: a
+// negative observation cannot win just because it was written first.
+func TestResolveOrphanRacesIgnoresNegativeObservation(t *testing.T) {
+	_, es, _ := newWaitingFixture(t)
+	a := addIntentWithRace(t, es, "假设A", "g-orphan-neg")
+	b := addIntentWithRace(t, es, "假设B", "g-orphan-neg")
+	if _, _, err := es.AddFactGraphWake(map[string]any{
+		"summary": "入口不存在", "confidence": "observed", "evidence": "404 on all probes",
+		"polarity": "negative",
+	}, "worker", nil, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err := es.ResolveOrphanRaces(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range outcomes {
+		if o.Group == "g-orphan-neg" && o.Won {
+			t.Fatalf("negative observation won orphan race: %+v", o)
+		}
+	}
+	for _, id := range []int64{a, b} {
+		n, _ := es.GetNode(id)
+		if n == nil || n.State != "open" {
+			t.Fatalf("orphan negative race changed intent %d: %+v", id, n)
+		}
+	}
+}
+
+// A pending finding is not a conclusion and cannot cancel siblings.
+func TestResolveRaceForFindingRejectsPending(t *testing.T) {
+	d, es, _ := newWaitingFixture(t)
+	intent, err := es.AddIntent(map[string]any{"summary": "候选漏洞假设", "race_group": "g-pending"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, err := es.AddIntent(map[string]any{"summary": "兄弟假设", "race_group": "g-pending"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding, err := es.AddNode(KindFinding, map[string]any{"summary": "候选"}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO findings(node_id,evidence,status) VALUES($1,'candidate','pending')`, finding); err != nil {
+		t.Fatal(err)
+	}
+	if err := es.Link(intent, RelYields, finding); err != nil {
+		t.Fatal(err)
+	}
+	out, err := es.ResolveRaceForFinding(finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Won {
+		t.Fatalf("pending finding must not win: %+v", out)
+	}
+	n, _ := es.GetNode(sibling)
+	if n == nil || n.State != "open" {
+		t.Fatalf("sibling cancelled by pending finding: %+v", n)
+	}
+}

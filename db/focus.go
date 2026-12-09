@@ -14,6 +14,9 @@ const (
 	ExploreModeDeepen  = "deepen"
 	ParkReasonFocus    = "deferred_for_focus"
 	ParkReasonRetired  = "retired"
+	// goalStaleAfter marks an open goal with no proof evidence as stale after
+	// this long. It is a scheduling hint, not a terminal rule.
+	goalStaleAfter = 30 * time.Minute
 )
 
 // ExplorationFocus 持久化当前探索任务的焦点策略（广度探索 vs 收敛深挖）。
@@ -338,7 +341,7 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 		res.OldState, res.OldPriority = state, oldPriority
 		res.NewState, res.NewPriority = state, oldPriority
 
-		if state != "open" && state != "paused" {
+		if state != "open" && state != "paused" && state != "waiting" {
 			res.Skipped = fmt.Sprintf("state %q cannot be reprioritized", state)
 			results[entry.idx] = res
 			continue
@@ -364,12 +367,22 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 		targetParkReason := ""
 		switch action {
 		case "park":
+			if state == "waiting" {
+				res.Skipped = "waiting is already dormant; use retire or drop_intent"
+				results[entry.idx] = res
+				continue
+			}
 			newState = "paused"
 			targetParkReason = ParkReasonFocus
 		case "retire":
 			newState = "paused"
 			targetParkReason = ParkReasonRetired
 		case "resume":
+			if state == "waiting" {
+				res.Skipped = "waiting requires prerequisites; resume would bypass the requires gate"
+				results[entry.idx] = res
+				continue
+			}
 			if state == "paused" {
 				newState = "open"
 			}
@@ -397,13 +410,16 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, u.IntentID, s.expID, newSt
 		} else if clearPark {
 			if _, err := tx.Exec(`UPDATE exploration_nodes
 SET state=$3, priority=$4, content_version=content_version+1, updated_at=now(),
-    payload = COALESCE(payload,'{}'::jsonb) - 'park_reason'
+    payload = (COALESCE(payload,'{}'::jsonb) - 'park_reason') || CASE WHEN $3='open' THEN jsonb_build_object('resumed_at', to_jsonb(now())) ELSE '{}'::jsonb END
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, u.IntentID, s.expID, newState, newPriority); err != nil {
 				return nil, err
 			}
 		} else {
 			if _, err := tx.Exec(`UPDATE exploration_nodes
-SET state=$3, priority=$4, content_version=content_version+1, updated_at=now()
+SET state=$3, priority=$4, content_version=content_version+1, updated_at=now(),
+    payload = CASE WHEN $3='open' AND state='paused'
+      THEN COALESCE(payload,'{}'::jsonb) || jsonb_build_object('resumed_at', to_jsonb(now()))
+      ELSE payload END
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, u.IntentID, s.expID, newState, newPriority); err != nil {
 				return nil, err
 			}
@@ -434,6 +450,10 @@ WHERE exploration_id=$1 AND kind='intent' AND state='paused'
 type FocusWorkCounts struct {
 	Open    int
 	Running int
+	// Waiting is a real branch whose prerequisites are not met yet. It is not
+	// runnable work, but it must keep a deepen focus from being declared "dry"
+	// while the route is still waiting for its next observation.
+	Waiting int
 }
 
 // FocusWorkCounts counts open/running intents whose route or target assets
@@ -455,7 +475,7 @@ func (s *ExplorationStore) FocusWorkCounts(focus ExplorationFocus) (FocusWorkCou
 	var out FocusWorkCounts
 	err := s.db.QueryRow(`WITH candidates AS (
   SELECT id, state, payload FROM exploration_nodes
-  WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')
+  WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','waiting')
 ), parents AS (
   SELECT e.dst_id, MIN(e.src_id) AS parent_id
   FROM exploration_edges e JOIN candidates c ON c.id=e.dst_id
@@ -475,8 +495,9 @@ func (s *ExplorationStore) FocusWorkCounts(focus ExplorationFocus) (FocusWorkCou
      OR (asset ~ '^[0-9]{1,18}$' AND asset::bigint = ANY($3::bigint[]))
 )
 SELECT COUNT(*) FILTER (WHERE state='open'),
-       COUNT(*) FILTER (WHERE state='running')
-FROM matched`, s.expID, routeKeys, assetIDs).Scan(&out.Open, &out.Running)
+       COUNT(*) FILTER (WHERE state='running'),
+       COUNT(*) FILTER (WHERE state='waiting')
+FROM matched`, s.expID, routeKeys, assetIDs).Scan(&out.Open, &out.Running, &out.Waiting)
 	if err != nil {
 		return FocusWorkCounts{}, err
 	}
@@ -512,7 +533,7 @@ func (s *ExplorationStore) AutoUnparkDeferred(limit int) ([]int64, error) {
 )
 UPDATE exploration_nodes n
 SET state='open', content_version=content_version+1, updated_at=now(),
-    payload = COALESCE(n.payload,'{}'::jsonb) - 'park_reason'
+    payload = (COALESCE(n.payload,'{}'::jsonb) - 'park_reason') || jsonb_build_object('resumed_at', to_jsonb(now()))
 FROM pick
 WHERE n.id = pick.id
 RETURNING n.id`, s.expID, ParkReasonFocus, limit)
@@ -669,7 +690,7 @@ func (s *ExplorationStore) LiveRouteIntentCounts() (map[string]RouteLiveCount, e
 	}
 	rows, err := s.db.Query(`WITH candidates AS (
   SELECT id, state, payload FROM exploration_nodes
-  WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')
+  WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','waiting')
 ), parents AS (
   SELECT e.dst_id, MIN(e.src_id) AS parent_id
   FROM exploration_edges e JOIN candidates c ON c.id=e.dst_id
@@ -705,6 +726,15 @@ type IntentDispatchSignals struct {
 	// goal that is still open. It is a soft relevance signal, not an acceptance
 	// gate; intents without a goal link remain valid global exploration.
 	GoalOpen map[int64]bool
+	// GoalDemand marks intents linked to an open goal with zero open/running
+	// work. This is the operational "goal gap": the scheduler must prefer
+	// refilling it over breadth/FairWait from unrelated old branches.
+	GoalDemand map[int64]bool
+	// GoalStale marks intents linked to an open goal that has no proves edge and
+	// is older than goalStaleAfter.
+	GoalStale map[int64]bool
+	// GoalGapCount is the number of open goals with no open/running linked intent.
+	GoalGapCount int
 }
 
 // IntentDispatchSignals computes lineage momentum and active concurrency signals for ids.
@@ -714,23 +744,91 @@ func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]s
 		RouteMomentum:  map[string]float64{},
 		RunningByRoute: map[string]int{},
 		GoalOpen:       map[int64]bool{},
+		GoalDemand:     map[int64]bool{},
+		GoalStale:      map[int64]bool{},
 	}
 	if len(ids) == 0 {
 		return sig, nil
 	}
-	// 0) Goal linkage: goal --spawns--> intent, only open goals count.
-	if grows, gerr := s.db.Query(`SELECT e.dst_id, g.state
+	// 0) Goal linkage: goal --spawns--> intent, only open goals count. Collect
+	// the goal per candidate so we can attach the gap/stale demand below.
+	goalOf := map[int64]int64{}
+	goalCreated := map[int64]time.Time{}
+	if grows, gerr := s.db.Query(`SELECT e.dst_id, g.id, g.state, g.created_at
 FROM exploration_edges e
 JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'
 WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])`, s.expID, ids); gerr == nil {
 		for grows.Next() {
-			var dst int64
+			var dst, gid int64
 			var state string
-			if grows.Scan(&dst, &state) == nil && state == "open" {
+			var createdAt time.Time
+			if grows.Scan(&dst, &gid, &state, &createdAt) == nil && state == "open" {
 				sig.GoalOpen[dst] = true
+				goalOf[dst] = gid
+				goalCreated[gid] = createdAt
 			}
 		}
 		_ = grows.Close()
+	}
+	if len(goalOf) > 0 {
+		gids := make([]int64, 0, len(goalCreated))
+		for gid := range goalCreated {
+			gids = append(gids, gid)
+		}
+		// One aggregate read for live linked intents and proves evidence.
+		if rows, qerr := s.db.Query(`WITH live AS (
+  SELECT e.src_id AS goal_id,
+    COUNT(*) FILTER (WHERE i.state IN ('open','running')) AS active,
+    COUNT(*) FILTER (WHERE i.state='waiting') AS waiting
+  FROM exploration_edges e
+  JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+  WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
+  GROUP BY e.src_id
+), ev AS (
+  SELECT dst_id AS goal_id, COUNT(*) AS n
+  FROM exploration_edges WHERE exploration_id=$1 AND rel='proves' AND dst_id=ANY($2::bigint[])
+  GROUP BY dst_id
+)
+SELECT g.id, COALESCE(l.active,0), COALESCE(l.waiting,0), COALESCE(ev.n,0)
+FROM exploration_nodes g
+LEFT JOIN live l ON l.goal_id=g.id
+LEFT JOIN ev ON ev.goal_id=g.id
+WHERE g.exploration_id=$1 AND g.id=ANY($2::bigint[]) AND g.kind='goal' AND g.state='open'`, s.expID, gids); qerr == nil {
+			for rows.Next() {
+				var gid int64
+				var active, waiting, evidence int
+				if rows.Scan(&gid, &active, &waiting, &evidence) != nil {
+					continue
+				}
+				if evidence == 0 && !goalCreated[gid].IsZero() && time.Since(goalCreated[gid]) >= goalStaleAfter {
+					for intentID, g := range goalOf {
+						if g == gid {
+							sig.GoalStale[intentID] = true
+						}
+					}
+				}
+				if active == 0 {
+					for intentID, g := range goalOf {
+						if g == gid {
+							sig.GoalDemand[intentID] = true
+						}
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	// Count gaps across ALL open goals, including goals with no linked candidate
+	// at all (the worst case: the planner has not even created a branch).
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
+  AND NOT EXISTS (
+    SELECT 1 FROM exploration_edges e
+    JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+    WHERE e.exploration_id=$1 AND e.src_id=g.id AND e.rel='spawns'
+      AND i.kind='intent' AND i.state IN ('open','running')
+  )`, s.expID).Scan(&sig.GoalGapCount); err != nil {
+		return sig, err
 	}
 	// 1) Derived parent signals for each candidate intent.
 	srcSevExpr := confirmedFindingSeverityExpr("f", "src")

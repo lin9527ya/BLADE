@@ -442,3 +442,14 @@ func TestOpenIntentWindowExposesBreadthReservation(t *testing.T) {
 		t.Fatalf("expected breadth-reserved auth intent first, got %+v", window)
 	}
 }
+
+func TestFrontierBudgetExposesGoalGap(t *testing.T) {
+	info := frontierBudgetInfo{GoalGapCount: 2, GoalGapIDs: []int64{7, 8}, GoalWaitingOnly: 1, BreadthReason: "先补目标缺口"}
+	m := info.toMap()
+	if m["goal_gap_count"] != 2 || m["goal_waiting_only_count"] != 1 || m["breadth_reason"] != "先补目标缺口" {
+		t.Fatalf("map=%+v", m)
+	}
+	if ids, _ := m["goal_gap_ids"].([]int64); len(ids) != 2 {
+		t.Fatalf("ids=%v", m["goal_gap_ids"])
+	}
+}

@@ -976,7 +976,7 @@ func splitPlannerPromptStatic(raw, goal, dataDir, workDir, codeStaticTail string
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
 func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart string) {
 	codeStaticTail := coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + plannerDialogueBlock + authorizedTestingBlock
 	fullVars := PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}
 
 	// ① 全局覆盖（agent_prompts 当前版本）。先剥离标准「任务目标：{{.Goal}}」使主干留在
@@ -1029,7 +1029,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	out := body + extraRendered +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + plannerDialogueBlock + authorizedTestingBlock
 	return out
 }
 
@@ -1037,6 +1037,14 @@ const plannerDialogueBlock = `
 
 【与操作者直接对话（代码持有）】
 - 当本轮触发出现【操作者直接在 Planner 对话框对你说话】或运行中出现【操作者实时对话提示】时，说明操作者正在「规划 Planner」会话与你直接交流。请用自然语言直接、正面回应问题与解释思路，并在授权范围与操作约束内当轮用 add_intent / reprioritize_intents / drop_intent / set_exploration_focus / TodoWrite 落实对方需求，不要沉默跳过。`
+
+const goalGapBlock = `
+
+【目标缺口优先于广度（代码持有）】
+- frontier_budget.goal_gap_count > 0 表示有未达成目标没有任何 open/running 分支（goal_gap_ids 给出具体目标，goal_waiting_only_count 是“只有 waiting 分支”的目标数）。本轮必须先给缺口目标补一条 goal_id 明确的意图；广度下限、standby 缓冲、idle 横幅在本轮让路，不得用无目标侦察/报告整理凑数。
+- goal_waiting_only_count > 0 不是“目标已荒废”：waiting 分支在等前置，先判断是否需要补前置/拆依赖；不要复制等待中的方向，也不要在没有新证据时把它当成没派过。
+- 只有 goal_gap_count=0 时，breadth_deficit / 不同 route 的广度要求才生效；drift.goal_gaps 里的无证据/无产出目标同样优先于普通 FairWait 老支线。
+`
 
 const adaptiveFocusBlock = `
 
@@ -1072,7 +1080,7 @@ const scopeExpansionBlock = `
 const structuredIntentBlock = `
 
 【方向与连续研究】
-- add_intent 的 summary 必填；有未达成目标时 goal_id 必填（会校验 open 并写 goal --spawns--> intent），纯探索/全局侦察则必须显式填 goal_unlinked_reason=exploration（存在 open goals 时该类纯探索待领上限为 max(3, workers)，且严禁塞入未关联 goal_id 的报告整理/汇总/复核忙活；若目标本身要求产出方案/计划/报告，则绑定 goal_id 且带上明确 stop_condition，同类核验至多 1 轮）；没有 open goals 时可留空，系统自动标记 no_open_goal。goal_id 与 goal_unlinked_reason 只能二选一；asset_ids / parent_ids 和 observation / hypothesis / route / mechanism / success_criteria / stop_condition / produces / acceptance 仍可选。概览的 goals 会显示每个目标的 linked/open/running/done 意图数与 evidence 数，用它判断哪个目标还没被真正推进。当技术路线在授权范围内确已穷尽时，应调用 abandon_goal 或进入真实外部等待，并用 reprioritize_intents(action="retire") 永久封存过时支线（区分临时让路的 action="park"）。规划者自己看到但未复现的观察放 observation（worker 会看到「待验证，不是证据」），不要写成事实或漏洞。父节点用事实/发现/据点/凭据/AD/云对象，意图前置用 depends_on。否定/已忽略(negative/dismissed)事实默认不能当父节点；只有明确复核旧结论时才设 verification=true，并写清本次条件变化。概览的 drift 是结构漂移诊断：intents_without_goal 只计静默无归属，intents_goal_unlinked_declared 计显式探索；open_goals_without_live_intent 高说明有目标没人推进，focus_age_min 显示 deepen 焦点已持续多久（>=15 分钟无推进须重审聚焦），candidate_confirmed_ratio 是候选/确认漏洞比——用它校正方向，不要把它当调度指令。
+- add_intent 的 summary 必填；有未达成目标时 goal_id 必填（会校验 open 并写 goal --spawns--> intent），纯探索/全局侦察则必须显式填 goal_unlinked_reason=exploration（存在 open goals 时该类纯探索待领上限为 max(3, workers)，且严禁塞入未关联 goal_id 的报告整理/汇总/复核忙活；若目标本身要求产出方案/计划/报告，则绑定 goal_id 且带上明确 stop_condition，同类核验至多 1 轮）；没有 open goals 时可留空，系统自动标记 no_open_goal。goal_id 与 goal_unlinked_reason 只能二选一；asset_ids / parent_ids 和 observation / hypothesis / route / mechanism / success_criteria / stop_condition / produces / acceptance 仍可选。概览的 goals 会显示每个目标的 linked/open/running/done 意图数与 evidence 数，用它判断哪个目标还没被真正推进。当技术路线在授权范围内确已穷尽时，应调用 abandon_goal 或进入真实外部等待，并用 reprioritize_intents(action="retire") 永久封存过时支线（区分临时让路的 action="park"）。规划者自己看到但未复现的观察放 observation（worker 会看到「待验证，不是证据」），不要写成事实或漏洞。父节点用事实/发现/据点/凭据/AD/云对象，意图前置用 depends_on。否定/已忽略(negative/dismissed)事实默认不能当父节点；只有明确复核旧结论时才设 verification=true，并写清本次条件变化。概览的 drift 是结构漂移诊断：intents_without_goal 只计静默无归属，intents_goal_unlinked_declared 计显式探索；open_goals_without_live_intent 高说明有目标没人推进，focus_age_min 显示 deepen 焦点已持续多久（>=15 分钟无推进须重审聚焦），candidate_confirmed_ratio 是候选/确认漏洞比——用它校正方向，不要把它当调度指令。goal_gaps 给出每个目标是否无 live 分支、是否只有 waiting、最近证据年龄与直接无产出分支数；intents_without_goal_ids 是静默漂移的具体意图 id。目标缺口优先于广度：先补缺口目标的 goal_id 意图，再考虑 breadth_deficit/standby。
 - depends_on 默认 advisory，仅轻度排序；strict 才等待活跃前置，终态 fail-open，不是安全锁。解阻用 set_dependency_mode / drop_dependency / reopen_intent，写 reason，不改授权。
 - worker 的 [意图提案] 先核对再 add_intent；一条事实有子意图不代表所有分叉已接手，按 lead id 逐个处理；可选 lead_ids 关联，原文与唯一父节点线索明确一致时自动关联，不为追踪强制填表。
 - route_dossier 看路线，search_precedents 取历史先验（不是本次结论）；campaign 提供策略上下文，不授权。

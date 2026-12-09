@@ -31,6 +31,10 @@ const (
 	// waitingSweepInterval 是休眠意图（waiting）对账的采样节奏：唤醒已满足条件的、
 	// 收回前置已失效的。与 blocked 看门狗同频，签名去重。
 	waitingSweepInterval = 30 * time.Second
+	// raceSweepInterval repairs the race crash window (a winner's evidence was
+	// committed but sibling cancellation did not run). Same cadence as the other
+	// task-owned sweeps.
+	raceSweepInterval = 30 * time.Second
 )
 
 // ---------- settling 状态 ----------
@@ -237,6 +241,7 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	var lastLeaseSweep time.Time   // 零值 → 首轮立即扫一次，之后按 leaseSweepInterval 节流
 	var lastWaitingSweep time.Time // 同上，waiting 对账
 	var lastBlockedSweep time.Time // 零值 → 首轮立即扫一次；签名变化才唤醒 planner
+	var lastRaceSweep time.Time    // 同上，赛马崩溃窗口修复
 	for {
 		select {
 		case <-ctx.Done():
@@ -282,6 +287,21 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if time.Since(lastWaitingSweep) >= waitingSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
 			lastWaitingSweep = time.Now()
 			e.sweepWaitingIntents(t)
+		}
+		// 赛马崩溃窗口修复：证据已提交但取消同组兄弟的事务没跑完时，这里补解析。
+		// 解析结果与正常路径一样通过 race_won 触发收敛，不新增第二套通知。
+		if time.Since(lastRaceSweep) >= raceSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
+			lastRaceSweep = time.Now()
+			if outcomes, rerr := t.Store.ResolveOrphanRaces(20); rerr != nil {
+				log.Printf("[race] task %s orphan sweep: %v", t.ID, rerr)
+			} else {
+				for _, o := range outcomes {
+					if o.Won {
+						log.Printf("[race] task %s orphan repaired: group=%s winner=%d losers=%v", t.ID, o.Group, o.WinnerIntentID, o.Losers)
+						t.NotifyRaceWon(o)
+					}
+				}
+			}
 		}
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；

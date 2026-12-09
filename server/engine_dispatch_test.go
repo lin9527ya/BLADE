@@ -239,3 +239,88 @@ func TestFocusLifecycleExpiresStalledAndStaleDeepen(t *testing.T) {
 		t.Fatalf("max-age expiry with parked=0 did not switch to explore: %s", focusMode())
 	}
 }
+
+// A serial deepen chain has a natural running==0 window between legs. The focus
+// must survive that window (90s grace), not be switched to explore by the 800ms
+// dispatcher ticker.
+func TestDeepenFocusSurvivesSerialHandoffGap(t *testing.T) {
+	m := openLifecycleTestManager(t)
+	e := NewEngine(m)
+	task, err := m.CreateTask(fmt.Sprintf("focus-handoff-%d", time.Now().UnixNano()), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	store := task.Store
+	var parked []int64
+	for i := 0; i < 3; i++ {
+		id, err := store.AddIntent(map[string]any{"summary": fmt.Sprintf("parked %d", i)}, 4+i, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parked = append(parked, id)
+	}
+	parkFocusBranches(t, store, parked)
+	if err := store.SetExplorationFocus(db.ExplorationFocus{Mode: db.ExploreModeDeepen, FocusRoutes: []string{"hot-chain"}, Reason: "serial chain"}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now()
+	if e.tryUnparkDeferredForFocusAt(task, 3, base) {
+		t.Fatal("first empty tick must arm the grace, not unpark")
+	}
+	if e.tryUnparkDeferredForFocusAt(task, 3, base.Add(30*time.Second)) {
+		t.Fatal("30s serial gap must not drop deepen focus")
+	}
+	focus, _ := store.GetExplorationFocus()
+	if focus.Mode != db.ExploreModeDeepen {
+		t.Fatalf("focus=%q, want deepen", focus.Mode)
+	}
+	if !e.tryUnparkDeferredForFocusAt(task, 3, base.Add(91*time.Second)) {
+		t.Fatal("after grace, deferred branches should be unparked")
+	}
+	focus, _ = store.GetExplorationFocus()
+	if focus.Mode != db.ExploreModeExplore {
+		t.Fatalf("after grace focus=%q, want explore", focus.Mode)
+	}
+}
+
+// A waiting-only focus route is dormant, not dry: keep deepen while filling idle
+// slots with deferred breadth.
+func TestWaitingOnlyFocusKeepsDeepen(t *testing.T) {
+	m := openLifecycleTestManager(t)
+	e := NewEngine(m)
+	task, err := m.CreateTask(fmt.Sprintf("focus-wait-%d", time.Now().UnixNano()), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	store := task.Store
+	waiting, err := store.AddIntent(map[string]any{"summary": "waiting focus leg", "risk_area": "hot-chain"}, 7, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetNodeState(waiting, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	var parked []int64
+	for i := 0; i < 2; i++ {
+		id, err := store.AddIntent(map[string]any{"summary": fmt.Sprintf("parked %d", i)}, 4+i, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parked = append(parked, id)
+	}
+	parkFocusBranches(t, store, parked)
+	if err := store.SetExplorationFocus(db.ExplorationFocus{Mode: db.ExploreModeDeepen, FocusRoutes: []string{"hot-chain"}, Reason: "waiting focus"}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now()
+	_ = e.tryUnparkDeferredForFocusAt(task, 3, base)
+	if !e.tryUnparkDeferredForFocusAt(task, 3, base.Add(91*time.Second)) {
+		t.Fatal("waiting-only focus should still unpark idle breadth")
+	}
+	focus, _ := store.GetExplorationFocus()
+	if focus.Mode != db.ExploreModeDeepen {
+		t.Fatalf("waiting-only focus dropped: %q", focus.Mode)
+	}
+}

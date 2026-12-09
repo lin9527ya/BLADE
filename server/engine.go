@@ -2940,7 +2940,7 @@ func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 		if werr != nil {
 			return false
 		}
-		if work.Open == 0 && work.Running == 0 && age >= focusStallGrace {
+		if work.Open == 0 && work.Running == 0 && work.Waiting == 0 && age >= focusStallGrace {
 			reason = fmt.Sprintf("deepen 焦点路线已 %s 没有 open/running 工作", age.Round(time.Minute))
 		}
 	}
@@ -3018,23 +3018,25 @@ func (e *Engine) tryUnparkDeferredForFocusAt(t *Task, limit int, now time.Time) 
 	}
 	focus, ferr := t.Store.GetExplorationFocus()
 	if ferr == nil && focus.Mode == db.ExploreModeDeepen {
-		if snap.Running > 0 {
-			// In deepen mode with active serial work leaving other workers idle, give
-			// Planner a brief grace window first, then unpark deferred breadth branches.
-			nowUnix := now.Unix()
-			if since := t.deepenIdleSince.Load(); since == 0 {
-				t.deepenIdleSince.CompareAndSwap(0, nowUnix)
-				return false
-			} else if now.Sub(time.Unix(since, 0)) < deepenIdleUnparkGrace {
-				return false
-			}
-			t.deepenIdleSince.Store(0)
-			return e.unparkFocusBranches(t, limit-snap.Running, fmt.Sprintf("deepen 串行聚焦存在空闲槽位超 %s", deepenIdleUnparkGrace))
+		// A serial deepen chain naturally has a short running==0 window between a
+		// worker settling and Planner's next round. Do not destroy the focus in that
+		// window: require the same idle grace before unparking/downgrading. Waiting
+		// branches are dormant, not dry — keep deepen and only fill idle slots.
+		nowUnix := now.Unix()
+		if since := t.deepenIdleSince.Load(); since == 0 {
+			t.deepenIdleSince.CompareAndSwap(0, nowUnix)
+			return false
+		} else if now.Sub(time.Unix(since, 0)) < deepenIdleUnparkGrace {
+			return false
 		}
-		_ = t.Store.SetExplorationFocus(db.ExplorationFocus{
-			Mode:   db.ExploreModeExplore,
-			Reason: "焦点路径暂无可执行工作，切回探索模式",
-		})
+		t.deepenIdleSince.Store(0)
+		if snap.Running == 0 && snap.Waiting == 0 {
+			_ = t.Store.SetExplorationFocus(db.ExplorationFocus{
+				Mode:   db.ExploreModeExplore,
+				Reason: "焦点路径持续无可执行工作，切回探索模式",
+			})
+		}
+		return e.unparkFocusBranches(t, limit-snap.Running, fmt.Sprintf("deepen 串行聚焦存在空闲槽位超 %s", deepenIdleUnparkGrace))
 	}
 	t.deepenIdleSince.Store(0)
 	return e.unparkFocusBranches(t, limit-snap.Running, "当前聚焦队列已排干")

@@ -152,3 +152,37 @@ func TestDispatchSnapshotCountsWaiting(t *testing.T) {
 		t.Fatalf("snapshot=%+v", snap)
 	}
 }
+
+// An inferred clue must not satisfy a dormant branch: only observed/proved
+// evidence can wake it. Otherwise a planner guess starts execution with an
+// unverified premise.
+func TestInferredFactDoesNotWakeWaitingIntent(t *testing.T) {
+	_, es, _ := newWaitingFixture(t)
+	pending, err := es.AddIntent(map[string]any{
+		"summary":  "等已证实的会话",
+		"requires": []IntentRequirement{{Type: "fact", Key: "proven_session"}},
+	}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := es.AddFactGraphWake(map[string]any{
+		"summary": "猜测会话存在", "confidence": "inferred",
+		"evidence_meta": map[string]any{"claim_key": "proven_session"},
+	}, "worker", nil, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := es.GetNode(pending)
+	if n == nil || n.State != StateIntentWaiting {
+		t.Fatalf("inferred fact woke a waiting intent: %+v", n)
+	}
+	if _, _, err := es.AddFactGraphWake(map[string]any{
+		"summary": "会话已证实", "confidence": "observed", "evidence": "sid=proven",
+		"evidence_meta": map[string]any{"claim_key": "proven_session"},
+	}, "worker", nil, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	n, _ = es.GetNode(pending)
+	if n == nil || n.State != "open" {
+		t.Fatalf("observed fact should wake: %+v", n)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -15,6 +16,7 @@ type ScheduleComponents struct {
 	Priority      float64 `json:"priority"`
 	Focus         float64 `json:"focus"`
 	Goal          float64 `json:"goal"`
+	GoalGap       float64 `json:"goal_gap"`
 	YieldMomentum float64 `json:"yield_momentum"`
 	Dependency    float64 `json:"dependency"`
 	Restart       float64 `json:"restart"`
@@ -115,11 +117,14 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 		if ta != tb {
 			return ta > tb
 		}
+		if (a.Schedule.Components.GoalGap > 0) != (b.Schedule.Components.GoalGap > 0) {
+			return a.Schedule.Components.GoalGap > 0
+		}
 		if a.Schedule.FairWait != b.Schedule.FairWait {
 			return a.Schedule.FairWait
 		}
-		if a.Schedule.FairWait && !a.CreatedAt.Equal(b.CreatedAt) {
-			return a.CreatedAt.Before(b.CreatedAt)
+		if a.Schedule.FairWait && !intentActiveSince(a).Equal(intentActiveSince(b)) {
+			return intentActiveSince(a).Before(intentActiveSince(b))
 		}
 		if a.Schedule.Score != b.Schedule.Score {
 			return a.Schedule.Score > b.Schedule.Score
@@ -185,6 +190,11 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 		if r == headRoute || signals.RouteMomentum[r] <= -40 {
 			continue
 		}
+		// When a goal has no live work, breadth must not steal the slot from the
+		// goal gap. Only a candidate linked to a gap goal may be promoted.
+		if signals.GoalGapCount > 0 && !signals.GoalDemand[cand.ID] {
+			continue
+		}
 		rc := signals.RunningByRoute[r]
 		if rc >= maxPerRoute {
 			continue
@@ -239,11 +249,31 @@ func payloadAssetIDs(p map[string]any) []int64 {
 	return out
 }
 
+// intentActiveSince is the timestamp used for fairness/aging. A parked branch
+// that was just resumed must not inherit its original age (and the fair-wait
+// promotion that comes with it); resumed_at restarts the clock.
+func intentActiveSince(n *Node) time.Time {
+	if n == nil {
+		return time.Time{}
+	}
+	at := n.CreatedAt
+	var p struct {
+		ResumedAt string `json:"resumed_at"`
+	}
+	if len(n.Payload) > 0 && json.Unmarshal(n.Payload, &p) == nil && strings.TrimSpace(p.ResumedAt) != "" {
+		if t, err := time.Parse(time.RFC3339, p.ResumedAt); err == nil && t.After(at) {
+			at = t
+		}
+	}
+	return at
+}
+
 func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest int, activeDependency bool, focus ExplorationFocus, signals IntentDispatchSignals) (*IntentScheduleExplanation, int) {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
-	age := now.Sub(n.CreatedAt).Minutes()
-	if n.CreatedAt.IsZero() || age < 0 {
+	activeSince := intentActiveSince(n)
+	age := now.Sub(activeSince).Minutes()
+	if activeSince.IsZero() || age < 0 {
 		age = 0
 	}
 	// Bounded aging caps at +80 so old low-priority breadth intents never outrank
@@ -261,6 +291,15 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		// Soft goal-relevance signal: enough to break same-tier ties, deliberately
 		// smaller than focus/momentum so it cannot override a real deep chain.
 		c.Goal = 40
+	}
+	if signals.GoalStale[n.ID] {
+		c.Goal += 40
+	}
+	if signals.GoalDemand[n.ID] {
+		// A goal with no live branch is an actual gap, not a tie-breaker. This
+		// bonus enters the tier so FairWait/breadth promotion of an unrelated old
+		// branch cannot push it down.
+		c.GoalGap = 100
 	}
 	if focus.HasTargets() {
 		if focus.Matches(route, assetIDs) {
@@ -292,7 +331,7 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if attempts, ok := p["attempts"].(float64); ok {
 		c.Retries = -attempts * 12
 	}
-	totalScore := c.Priority + c.Focus + c.Goal + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
+	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
 	// Quantize structural value into 100-pt tiers so same-tier FairWait imposes a
 	// strict weak order without ever allowing stale low-priority items to preempt
 	// focused or high-priority deep-exploitation steps. Excess per-route running
@@ -306,13 +345,15 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 {
 		fairPromotion = 100
 	}
-	tier := int(math.Floor((c.Priority + c.Focus + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion) / 100.0))
+	tier := int(math.Floor((c.Priority + c.Focus + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion) / 100.0))
 
 	fair := frontierOverdue(n, now)
 	reason := "score_then_id"
 	switch {
 	case fair:
 		reason = "same_tier_fair_wait"
+	case c.GoalGap > 0:
+		reason = "goal_gap"
 	case c.Focus > 0:
 		reason = "focus_deepen"
 	case c.Goal > 0:
