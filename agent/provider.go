@@ -202,13 +202,60 @@ const (
 	maxWindowK     = 1000 // cap at 1M tokens (user request)
 )
 
+// defaultWindowKForModel returns the conservative compaction window for a model
+// when the user did not configure ContextWindowK. The mapping mirrors Pojun's
+// model-aware caps: an unknown model keeps the safe 200K default, 1M-native
+// models get their real ceiling, and older 128K models are not over-allocated.
+func defaultWindowKForModel(model string) int {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case m == "":
+		return defaultWindowK
+	case strings.Contains(m, "minimax"):
+		return 1000
+	case strings.Contains(m, "deepseek"):
+		if strings.Contains(m, "v4") {
+			if strings.Contains(m, "flash") {
+				return 256
+			}
+			return 1000
+		}
+		return 128
+	case strings.Contains(m, "claude"):
+		return 200
+	case strings.Contains(m, "gemini"):
+		return 1000
+	case strings.Contains(m, "gpt-4o"), strings.Contains(m, "gpt-4-turbo"), strings.Contains(m, "gpt-4-"):
+		return 128
+	case strings.Contains(m, "gpt-4.1"), strings.Contains(m, "gpt-5"):
+		return 400
+	case strings.Contains(m, "gpt"), strings.Contains(m, "o1"), strings.Contains(m, "o3"), strings.Contains(m, "o4"):
+		return 200
+	default:
+		return defaultWindowK
+	}
+}
+
+// isDeepSeekV4Flash is the agentic long-context degradation tier: even when the
+// profile says 1M, compaction must start far earlier (~230K) because upstream
+// 524/timeouts and instruction-following degrade at long context.
+func isDeepSeekV4Flash(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(m, "deepseek") && strings.Contains(m, "v4") && strings.Contains(m, "flash")
+}
+
 // CompactionWindow returns the model context window in TOKENS for compaction
-// thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
-// a 200K default; otherwise clamped to [32K, 1M] so compaction stays effective.
+// thresholds: the user-configured ContextWindowK when set, otherwise a
+// model-aware default; DeepSeek V4 Flash is capped at 256K even when explicitly
+// configured higher. The result is clamped to [32K, 1M] so compaction stays
+// effective.
 func (c Config) CompactionWindow() int {
 	k := c.ContextWindowK
 	if k <= 0 {
-		k = defaultWindowK
+		k = defaultWindowKForModel(c.Model)
+	}
+	if k > 256 && isDeepSeekV4Flash(c.Model) {
+		k = 256
 	}
 	if k < minWindowK {
 		k = minWindowK
@@ -481,7 +528,12 @@ func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.Provider, e
 	// 限流只在 HTTP 层做（见 RequestLimiter）。SDK 自带的 token bucket 会与本层
 	// 叠加成双重限流，且它不统计 SDK 内部重试，留着一个「看起来生效」的假护栏
 	// 比没有更糟——所以这里不再设置 lc.RateLimit。
-	return llm.NewProvider(lc)
+	prov, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	prov = GuardRefusal(prov)
+	return WithStreamIdleWatchdog(prov, defaultStreamIdleTimeout), nil
 }
 
 // supportsPromptCacheKey reports whether sending OpenAI's "prompt_cache_key"

@@ -556,7 +556,7 @@ func workerSystem(proxyAddr, caCert, dataDir string) string {
 	// Per-intent content (intent payload/assets/runDir/start) deliberately lives
 	// outside this stable string so a reused slot can keep the same cached prefix.
 	return body + workerTrafficBlock(caCert != "") + workerExecSpec() + cveToolBlock + footprintWorkerBlock() + egressDisciplineBlock(true) +
-		writebackBaselineBlock + untrustedDataBlock()
+		writebackBaselineBlock + untrustedDataBlock() + authorizedTestingBlock
 }
 
 // renderWorkerIntentTurn is the per-run user message for the claimed intent. It is

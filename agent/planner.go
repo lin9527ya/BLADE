@@ -976,7 +976,7 @@ func splitPlannerPromptStatic(raw, goal, dataDir, workDir, codeStaticTail string
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
 func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart string) {
 	codeStaticTail := coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + plannerDialogueBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + plannerDialogueBlock + authorizedTestingBlock
 	fullVars := PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}
 
 	// ① 全局覆盖（agent_prompts 当前版本）。先剥离标准「任务目标：{{.Goal}}」使主干留在
@@ -1029,7 +1029,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	out := body + extraRendered +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + plannerDialogueBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + plannerDialogueBlock + authorizedTestingBlock
 	return out
 }
 
