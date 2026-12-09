@@ -169,16 +169,6 @@ func reframed(req llm.CompletionRequest, attempt int) llm.CompletionRequest {
 	return out
 }
 
-func textOfMessage(m llm.Message) string {
-	var b strings.Builder
-	for _, c := range m.Content {
-		if c.Type == llm.BlockText {
-			b.WriteString(c.Text)
-		}
-	}
-	return b.String()
-}
-
 // Complete retries a refusal with a reframed request. A retry error is passed
 // through, never swallowed: returning the original (nil) error would make the
 // engine treat the refusal text as a successful answer.
