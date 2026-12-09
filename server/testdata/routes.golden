@@ -49,6 +49,7 @@ DELETE /api/triggers/{id}	server.(*Server).pgDeleteTrigger-fm
 DELETE /api/workspace/delete	server.(*Server).wsDelete-fm
 GET /api/agents	server.(*Server).pgListAgents-fm
 GET /api/agents/{key}	server.(*Server).pgGetAgent-fm
+GET /api/agents/{key}/llm-route	server.(*Server).agentLLMRoute-fm
 GET /api/agents/{key}/prompts	server.(*Server).pgListPromptVersions-fm
 GET /api/agents/{key}/triggers	server.(*Server).pgListTriggers-fm
 GET /api/agents/{key}/variables	server.(*Server).pgPromptVars-fm
@@ -175,7 +176,9 @@ GET /api/intercept/task/{taskID}	server.(*Server).interceptListTaskItems-fm
 GET /api/intercept/tool-config	server.(*Server).interceptGetToolConfig-fm
 GET /api/llm	server.(*Server).getLLM-fm
 GET /api/llm/holidays	server.(*Server).listLLMHolidays-fm
+GET /api/llm/model-meta	server.(*Server).llmModelMeta-fm
 GET /api/llm/pool	server.(*Server).pgLLMPoolStatus-fm
+GET /api/llm/presets	server.(*Server).llmPresets-fm
 GET /api/llm/prices	server.(*Server).listLLMPrices-fm
 GET /api/llm/profiles	server.(*Server).pgListProfiles-fm
 GET /api/llm/records	server.(*Server).pgListLLMRecords-fm

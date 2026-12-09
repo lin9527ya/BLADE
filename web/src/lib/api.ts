@@ -128,6 +128,9 @@ import type {
   LLMPoolStatus,
   LLMPrice,
   LLMProfile,
+  LLMPreset,
+  LLMModelMeta,
+  AgentLLMRoute,
   LLMRecordDetail,
   LLMRecordItem,
   LLMRetryOverride,
@@ -2464,6 +2467,15 @@ export const api = {
       ...extra,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
+  // 只读厂商预设与模型元数据（仅用于新建配置时预填空字段）。
+  llmPresets: () => get<{ presets: LLMPreset[] }>("/llm/presets").then((r) => arr(r.presets)),
+  llmModelMeta: (model: string, format: string) =>
+    get<LLMModelMeta>(`/llm/model-meta?model=${encodeURIComponent(model)}&format=${encodeURIComponent(format)}`),
+  // 只读路由投影：哪一层选中了哪个配置、任务链、池健康、最近实际调用与转跳。
+  llmRoute: (agentKey: string, taskId?: string) =>
+    get<AgentLLMRoute>(
+      `/agents/${encodeURIComponent(agentKey)}/llm-route${taskId?.trim() ? `?task_id=${encodeURIComponent(taskId.trim())}` : ""}`,
+    ),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile
     name: string;

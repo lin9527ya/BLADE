@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import type { LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { LLMModelMeta, LLMProfile, LLMPreset, LLMRetryOverride } from "@/lib/types";
 
 import {
   CACHE_BREAKPOINT_MODES,
@@ -108,6 +108,9 @@ export function ProfileDialog({
   const [models, setModels] = React.useState<string[]>([]);
   const [loadingModels, setLoadingModels] = React.useState(false);
   const [modelsOpen, setModelsOpen] = React.useState(false);
+  // 厂商预设只在新建立时出现；选中后只预填字段，保存前用户仍可逐项修改。
+  const [presets, setPresets] = React.useState<LLMPreset[]>([]);
+  const [presetId, setPresetId] = React.useState("");
 
   // 每次打开时从传入的 profile 灌一遍表单（新建则重置为默认值）。抽屉关掉再打开
   // 就是一次干净的开始，不会留下上一个配置的残影。
@@ -141,7 +144,50 @@ export function ProfileDialog({
     setKeyHint(profile?.api_key_hint ?? "");
     setModels([]);
     setModelsOpen(false);
-  }, [open, profile]);
+    setPresetId("");
+    if (isNew) {
+      api.llmPresets().then(setPresets).catch(() => setPresets([]));
+    }
+  }, [open, profile, isNew]);
+
+  // 只填空字段：用户已经手填/手改过的值不会被模型元数据覆盖。
+  async function applyModelMeta(modelName: string, fmt = format) {
+    const m = modelName.trim();
+    if (!m) return;
+    try {
+      const meta: LLMModelMeta = await api.llmModelMeta(m, fmt);
+      if (meta.context_k && (!cw || cw === "0")) setCw(String(meta.context_k));
+      if (meta.max_tokens && (!maxTokens || maxTokens === "0")) setMaxTokens(String(meta.max_tokens));
+      if (meta.max_tokens_field && maxTokensField === NONE) setMaxTokensField(fromStore(meta.max_tokens_field));
+      if (meta.thinking_type && thinkingType === NONE) setThinkingType(fromStore(meta.thinking_type));
+      if (meta.reasoning_effort && effort === NONE) setEffort(fromStore(meta.reasoning_effort));
+    } catch {
+      // 元数据只是预填辅助：查询失败保持用户输入，不弹错。
+    }
+  }
+
+  function applyPreset(id: string) {
+    setPresetId(id);
+    const p = presets.find((x) => x.id === id);
+    if (!p || p.id === "custom") return;
+    if (!name.trim()) setName(p.name || p.id);
+    setFormat(p.format);
+    setBaseUrl(p.base_url || "");
+    setSessionHeaderKey(p.session_header_key || "");
+    setMaxTokens(String(p.max_tokens || 0));
+    setMaxTokensField(p.max_tokens_field ? fromStore(p.max_tokens_field) : NONE);
+    setThinkingType(p.thinking_type ? fromStore(p.thinking_type) : NONE);
+    setEffort(p.reasoning_effort ? fromStore(p.reasoning_effort) : NONE);
+    const first = p.models?.[0];
+    if (first) {
+      setModel(first.id);
+      setCw(String(first.context_k || 0));
+      if (first.max_tokens) setMaxTokens(String(first.max_tokens));
+      if (first.max_tokens_field) setMaxTokensField(fromStore(first.max_tokens_field));
+      if (first.thinking_type) setThinkingType(fromStore(first.thinking_type));
+      if (first.reasoning_effort) setEffort(fromStore(first.reasoning_effort));
+    }
+  }
 
   const profileId = profile ? Number(profile.id) : undefined;
 
@@ -294,6 +340,34 @@ export function ProfileDialog({
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4">
+          {isNew && presets.length > 0 && (
+            <div className="grid gap-2 rounded-md border bg-muted/30 p-3">
+              <Label>从厂商预设开始（可选）</Label>
+              <Select value={presetId || "none"} onValueChange={(v) => applyPreset(v === "none" ? "" : v)}>
+                <SelectTrigger>
+                  <SelectValue placeholder="选择厂商，自动填协议/地址/模型默认值" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">不使用预设（手工填写）</SelectItem>
+                  {presets.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {(() => {
+                const p = presets.find((x) => x.id === presetId);
+                if (!p) return null;
+                return (
+                  <div className="text-muted-foreground text-xs">
+                    {p.auth_note && <p>{p.auth_note}</p>}
+                    {p.note && <p className="mt-1">{p.note}</p>}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor="p-name">名称</Label>
@@ -369,6 +443,7 @@ export function ProfileDialog({
                 placeholder="claude-opus-4-8"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
+                onBlur={() => void applyModelMeta(model)}
               />
               {/* modal: 这个 Popover 的内容被 portal 到 <body>，在弹窗的滚动锁之外，
                   不加 modal 时列表能渲染却滚不动。modal 让它自己持有最上层滚动锁。 */}
@@ -396,6 +471,7 @@ export function ProfileDialog({
                         onClick={() => {
                           setModel(m);
                           setModelsOpen(false);
+                          void applyModelMeta(m);
                         }}
                       >
                         {m}

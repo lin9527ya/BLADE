@@ -29,6 +29,7 @@ import { api } from "@/lib/api";
 import type { AgentDetail, MCPServer, PromptVar, PromptVersion, Settings, SkillItem, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AgentLLMRoutePanel } from "./agent-llm-route";
 import { AgentTriggersTab, DiffView } from "./_parts/agent-triggers-tab";
 
 // Traffic tools are host tools gated by the global 流量捕获 switch: bindable, but
@@ -351,6 +352,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     <Tabs defaultValue="prompt" className="flex min-h-0 flex-1 flex-col">
       <TabsList className="mx-4 mt-2 w-fit">
         <TabsTrigger value="prompt">配置与提示词</TabsTrigger>
+        <TabsTrigger value="llm-route">LLM 路由</TabsTrigger>
         <TabsTrigger value="wrapup">收尾提示词</TabsTrigger>
         <TabsTrigger value="mcp">MCP</TabsTrigger>
         <TabsTrigger value="skill">Skill</TabsTrigger>
@@ -720,6 +722,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             </DialogContent>
           </Dialog>
         </div>
+      </TabsContent>
+
+      <TabsContent value="llm-route" className="min-h-0 flex-1 overflow-y-auto">
+        <AgentLLMRoutePanel agentKey={agentKey} />
       </TabsContent>
 
       {/* 收尾提示词 */}

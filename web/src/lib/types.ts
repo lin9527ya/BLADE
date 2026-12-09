@@ -2746,6 +2746,139 @@ export interface InboxPage {
 }
 
 // ---- LLM config ----
+// 厂商预设（只读知识层）：新建配置时预填协议/地址/会话头/思考参数。
+export interface LLMPresetModel {
+  id: string;
+  context_k?: number;
+  reasoning?: boolean;
+  max_tokens?: number;
+  max_tokens_field?: string;
+  thinking_type?: string;
+  reasoning_effort?: string;
+}
+
+export interface LLMPreset {
+  id: string;
+  name: string;
+  category: "official" | "aggregate" | "local" | "custom" | string;
+  format: "anthropic" | "openai" | "openai-responses";
+  base_url: string;
+  auth_note?: string;
+  note?: string;
+  models?: LLMPresetModel[];
+  session_header_key?: string;
+  user_agent?: string;
+  max_tokens_field?: string;
+  max_tokens?: number;
+  thinking_type?: string;
+  reasoning_effort?: string;
+}
+
+// 按模型名推断的保守元数据；只用于预填空白字段，不覆盖用户手改。
+export interface LLMModelMeta {
+  model: string;
+  source: "meta" | "preset" | "name" | "none" | string;
+  context_k?: number;
+  reasoning?: boolean;
+  max_tokens?: number;
+  max_tokens_field?: string;
+  thinking_type?: string;
+  reasoning_effort?: string;
+}
+
+// 只读 LLM 路由投影（不返回 Key/Base URL/代理）。
+export interface LLMRouteProfile {
+  id: string;
+  name: string;
+  format: string;
+  model: string;
+  priority: number;
+  pool_exclude: boolean;
+  has_key: boolean;
+  availability: "ok" | "missing_key" | "invalid_config" | string;
+  availability_reason?: string;
+  effort?: string;
+  effort_source?: string;
+}
+
+export interface LLMRouteLayer {
+  layer: "compactor_pin" | "agent_binding" | "task_chain" | "global_profile" | "environment" | string;
+  applies_to?: string;
+  hit: boolean;
+  profile?: LLMRouteProfile;
+  reason?: string;
+}
+
+export interface LLMRouteChainEntry {
+  profile_id: string;
+  position: number;
+  status: string;
+  is_cursor: boolean;
+  last_error?: string;
+  exhausted_at?: string;
+  profile?: LLMRouteProfile;
+}
+
+export interface LLMRouteRole {
+  agent_key: string;
+  name?: string;
+  role?: string;
+  enabled: boolean;
+  source: string;
+  available: boolean;
+  availability?: string;
+  reason?: string;
+  profile_id?: string;
+  profile_name?: string;
+  format?: string;
+  model?: string;
+  effort?: string;
+  effort_source?: string;
+}
+
+export interface LLMRouteLastUsed {
+  worker: string;
+  profile_name?: string;
+  model?: string;
+  status?: string;
+  at: string;
+}
+
+export interface LLMRouteTransition {
+  id: number;
+  kind: string;
+  worker?: string;
+  summary?: string;
+  created_at: string;
+}
+
+export interface AgentLLMRoute {
+  scope: "task" | "static";
+  agent_key: string;
+  task?: {
+    id: string;
+    name?: string;
+    status?: string;
+    created_at?: string;
+    failover_state?: string;
+    failover_reason?: string;
+  };
+  precedence: LLMRouteLayer[];
+  roles: LLMRouteRole[];
+  chain?: LLMRouteChainEntry[];
+  active_profile_id?: string;
+  last_used?: LLMRouteLastUsed;
+  transitions?: LLMRouteTransition[];
+  pool: LLMPoolStatus;
+  policy: {
+    advance_rule: string;
+    does_not_advance: string;
+    same_provider_retry: string;
+    pool_selection: string;
+  };
+  notes?: string[];
+}
+
 export interface LLMProfile {
   id: string;
   name: string;
