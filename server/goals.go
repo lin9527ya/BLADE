@@ -571,8 +571,13 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	// 否则 LLM 只拆出“拿权限/找漏洞”时，找到一条就会收官，资产面永远测不全。
 	// 这是确定性的补充，不依赖拆解模型是否听话；显式写了覆盖度百分比时沿用该值。
 	if shouldAutoAddCoverageGoal(t, specs) {
-		text := coverageGoalText(t.Goal + " " + t.Description)
-		if _, err := t.Store.AddGoal(map[string]any{"text": text}, "system"); err != nil {
+		if as := s.m.Assets(); as == nil || !as.CoverageEnabled(parseIntDefault(t.ID)) {
+			// Coverage is disabled or unavailable: a goal the planner cannot observe
+			// and prove would be pure noise.
+			return specs
+		}
+		text, pct := coverageGoalSpec(t.Goal + " " + t.Description)
+		if _, err := t.Store.AddGoal(map[string]any{"text": text, "kind": "coverage_acceptance", "target_pct": pct}, "system"); err != nil {
 			log.Printf("[goals] task %s: 写入覆盖目标失败: %v", t.ID, err)
 		} else {
 			specs = append(specs, goalSpec{Text: text})
@@ -614,12 +619,17 @@ func hasCoverageGoal(specs []goalSpec) bool {
 
 var coveragePercentPattern = regexp.MustCompile(`(\d{1,3})\s*%`)
 
-func coverageGoalText(text string) string {
+func coverageGoalSpec(text string) (string, int) {
 	pct := 100
 	if m := coveragePercentPattern.FindStringSubmatch(text); len(m) == 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n <= 100 {
 			pct = n
 		}
 	}
-	return fmt.Sprintf("完成目标所属资产的全面测试：范围内资产覆盖度达到 %d%%（以事实/发现锚点计；不足时继续补测）", pct)
+	return fmt.Sprintf("完成目标所属资产的全面测试：范围内资产覆盖度达到 %d%%（以事实/发现锚点计；不足时继续补测）", pct), pct
+}
+
+func coverageGoalText(text string) string {
+	s, _ := coverageGoalSpec(text)
+	return s
 }

@@ -46,3 +46,15 @@
 
 - 新增/扩展测试：`db/goal_progress_waiting_test.go`、`db/focus_work_test.go`、`db/focus_waiting_manage_test.go`、`db/intent_waiting_test.go`、`db/race_test.go`、`db/scheduling_goal_gap_test.go`、`db/resumed_aging_test.go`、`server/engine_dispatch_test.go`、`agent/goal_link_test.go`、`agent/portfolio_tools_test.go`。
 - `go test ./db ./agent ./server` 全量通过；`go vet ./...`、`gofmt -l` 通过；前端 `tsc`、`npm test`、静态构建通过。
+
+## 第二批：证明与验收硬化
+
+- **目标必须先有分支**：`prove_goal` 工具拒绝没有 `goal_id` 关联意图的目标，避免 DB 层 legacy「无意图自动 external」被 Planner 当成任意证据通道。
+- **external 收窄**：本任务证据不能声明 `external=true`；只有直接关联任务的证据可以使用。跨分支可达性校验不再是 Planner 可自由关闭的开关。
+- **能力型目标证据谓词**：目标文本命中 RCE/命令执行/控制权/管理员权限/域控/root/提权/立足点/敏感数据/越权等（排除“是否存在/排查”类）时，只接受 high/critical confirmed finding 或 active 据点/凭据；普通事实、medium/low 漏洞拒绝。
+- **通用证据谓词**：拒绝 negative 事实、`valid_until` 已过期、被 `contradicts` 标记的事实的证据；保留 supersedes 拒绝。
+- **覆盖目标可验收**：自动补的覆盖目标写入 `kind=coverage_acceptance` 与 `target_pct`；`prove_goal` 用实际 `TaskCoverageWithSources` 校验，未达标/分母为 0 拒绝。覆盖功能关闭时不再自动补目标。
+- **goal_met 同门槛**：legacy 无目标路径同样拒绝非 confirmed 事实、negative/过期事实、候选/已关闭 finding、被矛盾证据；能力型任务目标只接受 high/critical finding。
+- 新增测试：`db/goal_proof_predicates_test.go`、`agent/goalmet_test.go` 的 no-intent/external/capability/coverage 用例、`server/goals_test.go` 覆盖目标百分比。
+
+验证：`go test ./db ./agent ./server` 全量通过；`go vet ./...`、`gofmt -l` 通过。

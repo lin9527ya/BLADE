@@ -2,8 +2,10 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // GoalProofOutcome describes what ProveGoal committed. The goal counts are read
@@ -71,14 +73,15 @@ func (s *ExplorationStore) ProveGoalWithOptions(goalID, evidenceID int64, reason
 	var evidenceKind, evidenceState string
 	var sourceID, materialVersion int64
 	var findingID, findingVersion sql.NullInt64
-	var findingStatus sql.NullString
+	var findingStatus, findingSeverity sql.NullString
 	var evidenceConfidence string
+	var evidencePayload []byte
 	var showReason bool
 	err = tx.QueryRow(`SELECT n.kind,n.exploration_id,n.state,n.proof_material_version,f.id,f.evidence_version,f.status,
-    COALESCE(n.payload->>'confidence',''),
+    COALESCE(n.payload->>'confidence',''), n.payload, COALESCE(f.severity,''),
     goal_review_reason_visible(n.kind,$3,n.payload,f.evidence)
 FROM exploration_nodes n LEFT JOIN LATERAL (
-  SELECT id,evidence_version,status,evidence FROM findings WHERE n.kind='finding' AND node_id=n.id
+  SELECT id,evidence_version,status,severity,evidence FROM findings WHERE n.kind='finding' AND node_id=n.id
       AND exploration_id=n.exploration_id ORDER BY id DESC LIMIT 1
 ) f ON true
 WHERE n.id=$1 AND (
@@ -88,7 +91,7 @@ WHERE n.id=$1 AND (
     JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
     WHERE owner.exploration_id=$2 AND owner.deleted_at IS NULL
   )
-) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &evidenceState, &materialVersion, &findingID, &findingVersion, &findingStatus, &evidenceConfidence, &showReason)
+) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &evidenceState, &materialVersion, &findingID, &findingVersion, &findingStatus, &evidenceConfidence, &evidencePayload, &findingSeverity, &showReason)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞/据点/凭据节点")
 	}
@@ -114,8 +117,9 @@ WHERE node_id=$1 AND exploration_id=$2 ORDER BY id DESC LIMIT 1 FOR SHARE`, evid
 
 	var goalKind, goalState string
 	var goalVersion int64
-	if err := tx.QueryRow(`SELECT kind,state,content_version FROM exploration_nodes
-WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, &goalState, &goalVersion); err != nil {
+	var goalPayload []byte
+	if err := tx.QueryRow(`SELECT kind,state,content_version,payload FROM exploration_nodes
+WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, &goalState, &goalVersion, &goalPayload); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("目标 %d 必须是本任务的目标节点（关联任务目标只读）", goalID)
 		}
@@ -137,7 +141,11 @@ WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, 
 		return nil, err
 	}
 	effectiveExternal := opts.External || !hasIntents
-	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, evidenceConfidence, effectiveExternal, hasIntents); err != nil {
+	var goalMeta struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(goalPayload, &goalMeta)
+	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, findingSeverity.String, evidenceConfidence, evidencePayload, goalMeta.Text, effectiveExternal, hasIntents); err != nil {
 		return nil, err
 	}
 
@@ -212,7 +220,55 @@ func goalHasLinkedIntentsTx(tx *sql.Tx, explorationID, goalID int64) (bool, erro
 // inferred 事实只允许当线索，不允许当目标证明——"我推断拿到了凭据"不等于拿到了。
 // 空值保持放行：升级前写入的历史事实没有这个字段，批量拒绝会把存量 met 目标
 // 全部误重开（发布说明另行点名）。
-func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus, confidence string, external, hasIntents bool) error {
+// GoalRequiresCapabilityEvidence reports whether a goal text demands a concrete
+// capability/high-impact outcome (RCE、控制权、敏感数据、越权等) rather than a
+// yes/no existence check. Capability goals cannot be proved by ordinary facts or
+// medium/low findings.
+func GoalRequiresCapabilityEvidence(text string) bool {
+	t := strings.ToLower(strings.TrimSpace(text))
+	if t == "" {
+		return false
+	}
+	for _, neg := range []string{"是否存在", "是否可", "确认是否", "排查", "探测", "评估是否存在", "有无", "whether", "check if", "test if", "probe for"} {
+		if strings.Contains(t, neg) {
+			return false
+		}
+	}
+	for _, term := range []string{
+		"rce", "远程代码执行", "命令执行", "代码执行", "getshell", "webshell", "反弹shell", "反弹 shell", "reverse shell",
+		"控制权", "管理员权限", "管理员控制权", "域控", "domain admin", "root权限", "root 权限", "提权", "privilege escalation",
+		"立足点", "foothold", "敏感数据", "数据泄露", "高危数据", "越权访问", "越权泄露", "敏感信息泄露",
+	} {
+		if strings.Contains(t, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus, findingSeverity, confidence string, evidencePayload []byte, goalText string, external, hasIntents bool) error {
+	capabilityGoal := GoalRequiresCapabilityEvidence(goalText)
+	var payload struct {
+		Polarity     string `json:"polarity"`
+		Severity     string `json:"severity"`
+		EvidenceMeta struct {
+			ValidUntil string `json:"valid_until"`
+		} `json:"evidence_meta"`
+	}
+	_ = json.Unmarshal(evidencePayload, &payload)
+	if payload.EvidenceMeta.ValidUntil != "" {
+		if until, err := time.Parse(time.RFC3339, payload.EvidenceMeta.ValidUntil); err == nil && !until.After(time.Now()) {
+			return fmt.Errorf("证据 %d 的 evidence_meta.valid_until=%s 已过期：过期证据不能证明目标", evidenceID, payload.EvidenceMeta.ValidUntil)
+		}
+	}
+	var contradicted bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_edges
+WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, explorationID, evidenceID).Scan(&contradicted); err != nil {
+		return err
+	}
+	if contradicted {
+		return fmt.Errorf("证据 %d 已被 contradicts 边标记为矛盾：不能证明目标", evidenceID)
+	}
 	switch kind {
 	case KindFact:
 		if state != "confirmed" {
@@ -220,6 +276,12 @@ func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64
 		}
 		if strings.EqualFold(strings.TrimSpace(confidence), ConfidenceInferred) {
 			return fmt.Errorf("证据事实 %d 的 confidence 是 inferred（据现象推断，非直接观测）：推断不能证明目标——请补一条 observed 事实（带 evidence 或执行回执）再 prove_goal", evidenceID)
+		}
+		if strings.EqualFold(strings.TrimSpace(payload.Polarity), "negative") {
+			return fmt.Errorf("证据事实 %d 的 polarity 是 negative：否定结论不能证明目标达成", evidenceID)
+		}
+		if capabilityGoal {
+			return fmt.Errorf("目标要求实际能力/高危结果，但证据 %d 是普通事实：请改用 high/critical confirmed finding 或 active 据点/凭据证明", evidenceID)
 		}
 	case KindFoothold, KindCredential:
 		if state != "active" {
@@ -232,6 +294,15 @@ func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64
 			}
 		} else if !FindingConfirmedForDisplay(findingStatus) {
 			return fmt.Errorf("证据漏洞 %d 当前状态是 %q：候选/已排除/撤回/忽略的漏洞不能证明目标，请先补齐验证或改用已确认证据", evidenceID, findingStatus)
+		}
+		if capabilityGoal {
+			sev := strings.ToLower(strings.TrimSpace(findingSeverity))
+			if sev == "" {
+				sev = strings.ToLower(strings.TrimSpace(payload.Severity))
+			}
+			if sev != SeverityHigh && sev != SeverityCritical {
+				return fmt.Errorf("目标要求实际能力/高危结果，证据漏洞 %d 的严重度是 %q：必须用 high/critical confirmed finding 证明", evidenceID, sev)
+			}
 		}
 	}
 	var superseded bool
@@ -268,4 +339,21 @@ SELECT EXISTS(
 		return fmt.Errorf("证据 %d 无法追溯到目标 %d 的任何意图分支：请先用 add_intent(goal_id=%d) 建立目标关联，或对跨分支/跨任务证据显式传 external=true", evidenceID, goalID, goalID)
 	}
 	return nil
+}
+
+// TaskGoalText returns the task's original natural-language goal for legacy
+// goal_met checks (tasks without explicit goal nodes).
+func (s *ExplorationStore) TaskGoalText() (string, error) {
+	var text string
+	err := s.db.QueryRow(`SELECT COALESCE(goal,'') FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL`, s.expID).Scan(&text)
+	return text, err
+}
+
+// EvidenceContradicted reports whether an evidence node is on either side of a
+// contradicts edge in this exploration.
+func (s *ExplorationStore) EvidenceContradicted(evidenceID int64) (bool, error) {
+	var out bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_edges
+WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, s.expID, evidenceID).Scan(&out)
+	return out, err
 }

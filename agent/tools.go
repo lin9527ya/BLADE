@@ -3325,12 +3325,12 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
-	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。证据必须是本任务（或直接关联任务）的 confirmed 事实、confirmed/high/复测确认的漏洞、active 据点/凭据；有目标意图时还必须能追溯到该目标的分支，跨分支/跨任务证据需显式 external=true。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
+	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。目标必须已有 goal_id 关联的意图（证据要能沿目标分支追溯）；证据必须是 confirmed/observed 事实、confirmed 漏洞、active 据点/凭据。能力型目标（RCE/控制权/敏感数据/越权等）只能用 high/critical confirmed 漏洞或 active 战果证明；否定/过期/被矛盾的事实不能证明。本任务证据不能声明 external=true；只有直接关联任务的证据可用 external。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
 		obj(map[string]any{
 			"goal_id":     idp("目标节点 id"),
 			"evidence_id": idp("证明它的发现/事实/据点/凭据节点 id"),
 			"reason":      str("【必填】为什么这个证据满足该目标（随证据边与目标一起落库）"),
-			"external":    boolp("可选：证据不属于该目标的任何意图分支时显式设为 true，复核页会标记为外部证据"),
+			"external":    boolp("可选：仅用于直接关联任务的外部证据；本任务证据不能声明 external=true，必须从目标的意图分支产出"),
 		}, "goal_id", "evidence_id", "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -3343,6 +3343,27 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			goal, ev := pid(a.GoalID), pid(a.EvidenceID)
 			if goal == 0 || ev == 0 {
 				return actool.Errorf("goal_id 和 evidence_id 必填"), nil
+			}
+			goalNode, err := t.ts.GetNode(goal)
+			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
+				return actool.Errorf("goal_id 必须是本任务的目标节点"), nil
+			}
+			// A goal with no linked intent has no branch to audit. Do not let the DB
+			// layer's legacy "auto external" turn that into an arbitrary proof.
+			progress, _ := t.ts.GoalProgressFor([]int64{goal})
+			if progress[goal].IntentTotal == 0 {
+				return actool.Errorf(fmt.Sprintf("目标 %d 还没有关联意图：请先 add_intent(goal_id=%d) 让证据能沿目标分支追溯，再 prove_goal", goal, goal)), nil
+			}
+			if a.External {
+				// Planner may only mark evidence from a directly related task as
+				// external. Declaring local evidence external would bypass branch
+				// reachability with no audit boundary.
+				if local, _ := t.ts.GetNode(ev); local != nil {
+					return actool.Errorf("本任务证据不能声明 external=true：请让证据从该目标的意图分支产出；跨任务证据才使用 external"), nil
+				}
+			}
+			if msg := t.coverageGoalProofError(goalNode); msg != "" {
+				return actool.Errorf(msg), nil
 			}
 			out, err := t.ts.ProveGoalWithOptions(goal, ev, a.Reason, db.GoalProofOptions{External: a.External})
 			if err != nil {
@@ -3364,6 +3385,41 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			}
 			return actool.Text(fmt.Sprintf("%s；仍有 %d 个未达成目标", prefix, out.OpenGoals)), nil
 		})
+}
+
+// coverageGoalProofError makes the auto-added coverage goal machine-checkable:
+// a coverage target is met only when the task's actual coverage percentage
+// reaches target_pct. Ordinary evidence cannot prove a numeric acceptance goal.
+func (t *ToolSet) coverageGoalProofError(goal *db.Node) string {
+	if goal == nil {
+		return ""
+	}
+	var p struct {
+		Kind      string   `json:"kind"`
+		TargetPct *float64 `json:"target_pct"`
+	}
+	_ = json.Unmarshal(goal.Payload, &p)
+	if p.Kind != "coverage_acceptance" {
+		return ""
+	}
+	if t.as == nil || t.taskID <= 0 {
+		return "覆盖验收目标需要资产覆盖数据；当前任务没有可用的资产存储，不能证明该目标"
+	}
+	cov, err := t.as.TaskCoverageWithSources(t.taskID)
+	if err != nil || cov == nil {
+		return "覆盖验收目标读取覆盖度失败，不能标记达成"
+	}
+	if cov.Pct == nil {
+		return "覆盖验收目标的分母为 0（范围未锚定）：先登记任务资产范围并完成覆盖，再 prove_goal"
+	}
+	target := 100.0
+	if p.TargetPct != nil {
+		target = *p.TargetPct
+	}
+	if *cov.Pct+0.0001 < target {
+		return fmt.Sprintf("覆盖验收目标要求覆盖度 %.0f%%，当前仅 %.1f%%（已测 %d / 范围 %d）：先补测缺口，不能 prove_goal", target, *cov.Pct, cov.Tested, cov.Denominator)
+	}
+	return ""
 }
 
 func (t *ToolSet) goalMet() actool.CoreTool {
@@ -3398,16 +3454,51 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 			if err != nil || node == nil || (node.Kind != db.KindFact && node.Kind != db.KindFinding) {
 				return actool.Errorf("goal_met: evidence_id 必须是本任务（或直接关联任务）的事实/漏洞节点"), nil
 			}
+			if node.Kind == db.KindFact && node.State != "confirmed" {
+				return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 状态是 %q：只有 confirmed 事实可以证明任务达成", ev, node.State)), nil
+			}
 			if node.Kind == db.KindFact {
 				// 与 prove_goal 同一条纪律：推断不能冒充观测。goal_met 是 legacy 路径
 				// （只给无目标任务用），但证据门槛不能比 prove_goal 松。
 				var fp struct {
-					Confidence string `json:"confidence"`
+					Confidence   string `json:"confidence"`
+					Polarity     string `json:"polarity"`
+					EvidenceMeta struct {
+						ValidUntil string `json:"valid_until"`
+					} `json:"evidence_meta"`
 				}
 				_ = json.Unmarshal(node.Payload, &fp)
 				if strings.EqualFold(strings.TrimSpace(fp.Confidence), db.ConfidenceInferred) {
 					return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 的 confidence 是 inferred（据现象推断）：推断不能证明任务达成，请补充 observed 事实", ev)), nil
 				}
+				if strings.EqualFold(strings.TrimSpace(fp.Polarity), "negative") {
+					return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 是否定结论，不能证明任务达成", ev)), nil
+				}
+				if fp.EvidenceMeta.ValidUntil != "" {
+					if until, perr := time.Parse(time.RFC3339, fp.EvidenceMeta.ValidUntil); perr == nil && !until.After(time.Now()) {
+						return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 已过期（valid_until=%s），不能证明任务达成", ev, fp.EvidenceMeta.ValidUntil)), nil
+					}
+				}
+			}
+			if node.Kind == db.KindFinding {
+				status, severity, ferr := t.ts.FindingTriageByNodeID(node.ID)
+				if ferr != nil {
+					return actool.Errorf("goal_met: 读取漏洞状态失败: " + ferr.Error()), nil
+				}
+				if !db.FindingConfirmedForDisplay(status) {
+					return actool.Errorf(fmt.Sprintf("goal_met: 证据漏洞 #%d 当前状态是 %q：候选/已排除/撤回的漏洞不能证明任务达成", ev, status)), nil
+				}
+				if goalText, gerr := t.ts.TaskGoalText(); gerr == nil && db.GoalRequiresCapabilityEvidence(goalText) {
+					sev := strings.ToLower(strings.TrimSpace(severity))
+					if sev != db.SeverityHigh && sev != db.SeverityCritical {
+						return actool.Errorf(fmt.Sprintf("goal_met: 任务目标要求能力/高危结果，但证据漏洞 #%d 的严重度是 %q：必须用 high/critical confirmed finding 证明", ev, sev)), nil
+					}
+				}
+			}
+			if contradicted, cerr := t.ts.EvidenceContradicted(ev); cerr != nil {
+				return actool.Errorf("goal_met: 读取证据矛盾关系失败: " + cerr.Error()), nil
+			} else if contradicted {
+				return actool.Errorf(fmt.Sprintf("goal_met: 证据 #%d 已被 contradicts 标记为矛盾，不能证明任务达成", ev)), nil
 			}
 			t.GoalMet = true
 			t.Reason = a.Reason

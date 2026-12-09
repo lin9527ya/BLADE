@@ -10,6 +10,26 @@ import (
 	"github.com/lin9527ya/blade/db"
 )
 
+// linkGoalBranch adds one intent under a goal so prove_goal has an auditable
+// target branch, and yields the fact from it. The tool now rejects goals with no
+// linked intents instead of silently treating any local evidence as external.
+func linkGoalBranch(t *testing.T, ts *db.ExplorationStore, goal int64, summary string, fact int64) int64 {
+	t.Helper()
+	intent, err := ts.AddIntent(map[string]any{"summary": summary}, 6, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(goal, db.RelSpawns, intent); err != nil {
+		t.Fatal(err)
+	}
+	if fact > 0 {
+		if err := ts.Link(intent, db.RelYields, fact); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return intent
+}
+
 // goal_met 是"绕过逐个证明、直接全局收官"的手段：必须带证据，且在有显式目标时让位给
 // prove_goal（那里才有「证据→目标」的边）。
 func TestGoalMetRequiresEvidence(t *testing.T) {
@@ -83,6 +103,7 @@ func TestGoalStartsFromOriginAndProofConnectsEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	linkGoalBranch(t, ts, goalID, "获取后台会话", factID)
 	out := callTool(t, tools.PlannerTools(), "prove_goal",
 		fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"证据充分"}`, goalID, factID))
 	if !strings.Contains(out, "marked met") {
@@ -117,6 +138,7 @@ func TestProveGoalRequiresReasonAndDoesNotClaimSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	linkGoalBranch(t, ts, goal, "验证后台会话", fact)
 	out := callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
 		`{"goal_id":%d,"evidence_id":%d}`, goal, fact))
 	if !strings.Contains(out, "reason 必填") || strings.Contains(out, "marked met") {
@@ -162,6 +184,7 @@ func TestProveGoalDistinguishesSettledFromAllMet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	linkGoalBranch(t, ts, metGoal, "完成可达成目标", fact)
 	out := callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
 		`{"goal_id":%d,"evidence_id":%d,"reason":"证据充分"}`, metGoal, fact))
 	if !strings.Contains(out, "达成 1 / 放弃 1") || strings.Contains(out, "所有目标均已达成") {
@@ -169,5 +192,58 @@ func TestProveGoalDistinguishesSettledFromAllMet(t *testing.T) {
 	}
 	if !tools.GoalMet {
 		t.Fatal("已无 open 目标时应触发收官")
+	}
+}
+
+func TestProveGoalRejectsNoIntentAndLocalExternal(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	goal, err := ts.AddGoal(map[string]any{"text": "完成一个普通目标"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, err := ts.AddNode(db.KindFact, map[string]any{"summary": "目标物"}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
+		`{"goal_id":%d,"evidence_id":%d,"reason":"证据充分"}`, goal, fact))
+	if !strings.Contains(out, "还没有关联意图") {
+		t.Fatalf("no-intent goal must require a branch: %s", out)
+	}
+	linkGoalBranch(t, ts, goal, "建立目标分支", fact)
+	out = callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
+		`{"goal_id":%d,"evidence_id":%d,"reason":"绕过分支","external":true}`, goal, fact))
+	if !strings.Contains(out, "本任务证据不能声明 external") {
+		t.Fatalf("local evidence must not be declared external: %s", out)
+	}
+}
+
+func TestProveGoalCapabilityGateAndCoverageAcceptance(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	goal, err := ts.AddGoal(map[string]any{"text": "拿到域控管理员权限"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, err := ts.AddNode(db.KindFact, map[string]any{"summary": "成功登录后台"}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkGoalBranch(t, ts, goal, "尝试拿到域控", fact)
+	out := callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
+		`{"goal_id":%d,"evidence_id":%d,"reason":"已登录"}`, goal, fact))
+	if !strings.Contains(out, "能力/高危结果") {
+		t.Fatalf("capability goal must reject ordinary fact: %s", out)
+	}
+	// No asset store in this fixture: coverage acceptance fails closed.
+	covGoal, err := ts.AddGoal(map[string]any{"text": "覆盖度 100%", "kind": "coverage_acceptance", "target_pct": 100}, "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact2, _ := ts.AddNode(db.KindFact, map[string]any{"summary": "覆盖证据"}, 0, "confirmed", "worker", nil)
+	linkGoalBranch(t, ts, covGoal, "覆盖补测", fact2)
+	out = callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
+		`{"goal_id":%d,"evidence_id":%d,"reason":"覆盖完成"}`, covGoal, fact2))
+	if !strings.Contains(out, "覆盖") {
+		t.Fatalf("coverage goal must use coverage acceptance: %s", out)
 	}
 }

@@ -72,6 +72,11 @@ func TestIntentFromFootholdUsesAndProvesGoal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The foothold was yielded by the worker intent; link that intent to the goal
+	// so the evidence has an auditable target branch (prove_goal now requires it).
+	if err := ts.Link(goal, db.RelSpawns, intent); err != nil {
+		t.Fatal(err)
+	}
 	callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
 		`{"goal_id":%d,"evidence_id":%d,"reason":"foothold evidence"}`, goal, loot))
 	n, err := ts.GetNode(goal)

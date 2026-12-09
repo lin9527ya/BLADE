@@ -36,7 +36,7 @@ func (s *ExplorationStore) GoalProgressFor(goalIDs []int64) (map[int64]GoalProgr
   COUNT(*) FILTER (WHERE i.state NOT IN ('open','running','paused','waiting','deleted'))
 FROM exploration_edges e
 JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id AND i.kind='intent'
-WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
+WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=ANY($2::bigint[]) AND i.state <> 'deleted'
 GROUP BY e.src_id`, s.expID, goalIDs)
 	if err != nil {
 		return nil, err

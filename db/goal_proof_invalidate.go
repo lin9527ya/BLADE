@@ -84,15 +84,19 @@ WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[]) ORDER BY id FOR
 			kind       string
 			state      string
 			status     string
+			severity   string
 			confidence string
+			payload    []byte
 			external   bool
 		}
+		var goalText string
+		_ = tx.QueryRow(`SELECT COALESCE(payload->>'text','') FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, goalID, explorationID).Scan(&goalText)
 		proofs := []proof{}
-		rows, err := tx.Query(`SELECT p.src_id,n.kind,n.state,COALESCE(f.status,''),COALESCE(n.payload->>'confidence',''),COALESCE((p.attrs->>'external')::boolean,false)
+		rows, err := tx.Query(`SELECT p.src_id,n.kind,n.state,COALESCE(f.status,''),COALESCE(f.severity,''),COALESCE(n.payload->>'confidence',''),n.payload,COALESCE((p.attrs->>'external')::boolean,false)
 FROM exploration_edges p
 JOIN exploration_nodes n ON n.id=p.src_id AND n.exploration_id=p.exploration_id
 LEFT JOIN LATERAL (
-  SELECT status FROM findings WHERE node_id=n.id AND exploration_id=n.exploration_id ORDER BY id DESC LIMIT 1
+  SELECT status,severity FROM findings WHERE node_id=n.id AND exploration_id=n.exploration_id ORDER BY id DESC LIMIT 1
 ) f ON true
 WHERE p.exploration_id=$1 AND p.dst_id=$2 AND p.rel='proves'
 ORDER BY p.src_id`, explorationID, goalID)
@@ -101,7 +105,7 @@ ORDER BY p.src_id`, explorationID, goalID)
 		}
 		for rows.Next() {
 			var p proof
-			if err := rows.Scan(&p.evidenceID, &p.kind, &p.state, &p.status, &p.confidence, &p.external); err != nil {
+			if err := rows.Scan(&p.evidenceID, &p.kind, &p.state, &p.status, &p.severity, &p.confidence, &p.payload, &p.external); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -118,7 +122,7 @@ ORDER BY p.src_id`, explorationID, goalID)
 				invalid = append(invalid, p.evidenceID)
 				continue
 			}
-			if err := validateProofEvidenceTx(tx, explorationID, goalID, p.evidenceID, p.kind, p.state, p.status, p.confidence, p.external, hasIntents); err != nil {
+			if err := validateProofEvidenceTx(tx, explorationID, goalID, p.evidenceID, p.kind, p.state, p.status, p.severity, p.confidence, p.payload, goalText, p.external, hasIntents); err != nil {
 				invalid = append(invalid, p.evidenceID)
 				continue
 			}

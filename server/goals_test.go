@@ -29,3 +29,13 @@ func TestBroadCoverageGoalDetectionAndText(t *testing.T) {
 		t.Fatal("已有覆盖目标不应重复追加")
 	}
 }
+
+func TestCoverageGoalSpecCarriesTargetPct(t *testing.T) {
+	text, pct := coverageGoalSpec("全面测试，覆盖度达到 80%")
+	if pct != 80 || !strings.Contains(text, "80%") {
+		t.Fatalf("pct=%d text=%s", pct, text)
+	}
+	if text, pct = coverageGoalSpec("全面测试所有资产"); pct != 100 || !strings.Contains(text, "100%") {
+		t.Fatalf("default pct=%d text=%s", pct, text)
+	}
+}
