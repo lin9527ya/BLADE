@@ -2,6 +2,31 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+## [0.9.44] - 2026-12-10
+
+### LLM 调用稳定性、路由可视化与配置治理
+
+- **授权误拒答重试与流空闲看门狗**：执行角色提示注入代码内置授权口径；带标记的请求识别明确/条件式误拒答后按「授权+技术产出」重试，流式路径先缓冲开头文本、tool_use 即停止。新增 provider 流空闲看门狗，默认 180 秒无事件取消并转为可重试错误。
+- **按模型解析压缩窗口**：未配置 `ContextWindowK` 时按模型给保守默认，DeepSeek V4 Flash 即使显式配置 1M 也封顶 256K。
+- **只读 LLM 路由投影**：新增 `GET /api/agents/{key}/llm-route`，展示五层选路、各角色解析、任务链、provider 池健康、最近实际调用与 `llm_switch`/`llm_failover` 历史；不返回 Key/Base URL/代理。
+- **厂商预设与模型元数据**：新增 `llmpresets` 包与 `GET /api/llm/presets`、`GET /api/llm/model-meta`；新建配置弹窗支持厂商预设，按 meta → 预设 → 模型名启发预填空白字段。
+- **per-Agent 思考强度覆盖**：新增 `agent_profile_effort_overrides` 与 Agent 编辑器覆盖表；解析 override → profile → 未设置，provider 按 `(profile, effort)` 缓存。
+- **供应商额度卡片**：新增 `llmquota` 与额度页签，支持 DeepSeek/OpenRouter/SiliconFlow/阶跃余额、OpenCode Go/Zen 窗口与 CommandCode 尽力探测；本地 5h/7d token 用量兜底，查询失败只更新卡片。厂商预设加入 OpenDesign（暂无额度端点）。
+
+### 目标保真：waiting / race / goal gap 与证据验收
+
+- **waiting 语义修复**：目标进度将 waiting 单列、Done 排除 waiting；goals 与 drift 增加 waiting/waiting-only；焦点不再把 waiting 当空转；waiting 支持 keep/retire/drop，resume 不绕过 requires；inferred 事实不再唤醒休眠意图。
+- **race 边界修复**：孤儿解析校验 positive；取消 loser 按 winner goal 限定；跨 goal 组拒绝；pending finding 不获胜；30 秒协调器接入孤儿赛马修复。
+- **目标缺口调度**：新增 `GoalDemand/GoalStale/GoalGapCount`，目标缺口 +100 进入 tier 并优先于 FairWait；广度保留在缺口时让路；`frontier_budget` 暴露缺口 id 与 waiting-only；纯探索配额改为 live 计数；resume/unpark 写 `resumed_at` 重置 aging。
+- **deepen 换手宽限**：串行链 `running==0` 也等待 90 秒再用 explore/解冻；waiting-only 保持 deepen。
+- **证明与覆盖验收硬化**：`prove_goal` 要求目标已有 goal_id 关联意图、本任务证据禁止 external；能力型目标只接受 high/critical confirmed finding 或 active 战果；拒绝 negative/过期/矛盾事实；自动覆盖目标按实际覆盖度验收；`goal_met` 复用同一门槛。
+
+### 工程
+
+- 移除未使用的 refusal 辅助函数，修复 staticcheck U1000，恢复 GitHub Actions 工作流通过。
+
 ## [0.9.43] - 2026-12-09
 
 ### 黑板架构升级：赛马、休眠唤醒与证据分级
