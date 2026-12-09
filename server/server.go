@@ -129,9 +129,10 @@ type providerState struct {
 
 	// cacheMu 保护 byProfile / cacheGen：每个 profile 只建一个 provider，让绑定或
 	// pin 到同一 profile 的 agent 共享同一个实例——因而共享同一个限流器。
-	cacheMu   sync.Mutex
-	byProfile map[int64]*provEntry
-	cacheGen  uint64
+	cacheMu         sync.Mutex
+	byProfile       map[int64]*provEntry
+	byProfileEffort map[provKey]*provEntry
+	cacheGen        uint64
 	// limiters 是 profile → 限流器的稳定表：provider 每次重建（保存配置、
 	// 切换激活配置、invalidateProfileAgents）都复用同一个限流器，配额历史因此
 	// 不会因为改一次配置就从零开始。key 0 = 无 profile 的全局/环境配置。
@@ -239,6 +240,14 @@ type provEntry struct {
 	cfg  agent.Config
 }
 
+// provKey identifies a cached provider by profile and effective reasoning
+// effort. Agents with the same effective effort share one provider (and one
+// rate limiter), exactly like agents that share a profile.
+type provKey struct {
+	ID     int64
+	Effort string
+}
+
 // triggeredRun is one queued P3 trigger fire awaiting its turn for an agent.
 // taskID + mergeable let the drainer coalesce several event triggers (finding/goal)
 // from the SAME task into one conversation before it starts (interval fires don't merge).
@@ -274,10 +283,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		},
 		triggers: newTriggerQueue(),
 		providers: providerState{
-			chatAgents: map[int64]*agent.ChatAgent{},
-			byProfile:  map[int64]*provEntry{},
-			limiters:   map[int64]*agent.RequestLimiter{},
-			health:     newLLMHealthRegistry(m.pg, &m.bgWG),
+			chatAgents:      map[int64]*agent.ChatAgent{},
+			byProfile:       map[int64]*provEntry{},
+			byProfileEffort: map[provKey]*provEntry{},
+			limiters:        map[int64]*agent.RequestLimiter{},
+			health:          newLLMHealthRegistry(m.pg, &m.bgWG),
 		},
 		agents:       agentState{bundles: map[string]*taskAgentBundle{}},
 		agentCache:   newAgentRowCache(),

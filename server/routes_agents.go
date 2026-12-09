@@ -66,7 +66,12 @@ func (s *Server) registerAgentRoutes(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
 	mux.HandleFunc("GET /api/llm/presets", s.llmPresets)
 	mux.HandleFunc("GET /api/llm/model-meta", s.llmModelMeta)
+	mux.HandleFunc("GET /api/llm/quota", s.pgListLLMQuota)
+	mux.HandleFunc("POST /api/llm/quota/{id}/refresh", s.pgRefreshLLMQuota)
 	mux.HandleFunc("GET /api/agents/{key}/llm-route", s.agentLLMRoute)
+	mux.HandleFunc("GET /api/agents/{key}/llm-effort-overrides", s.pgAgentEffortOverrides)
+	mux.HandleFunc("PUT /api/agents/{key}/llm-effort-overrides/{profile_id}", s.pgSaveAgentEffortOverride)
+	mux.HandleFunc("DELETE /api/agents/{key}/llm-effort-overrides/{profile_id}", s.pgDeleteAgentEffortOverride)
 
 	// 拦截规则管理
 	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)

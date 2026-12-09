@@ -192,7 +192,7 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
 	if r.forcedProfileFn != nil {
 		if id := r.forcedProfileFn(); id > 0 {
-			if prov, cfg, ok := r.s.providerForProfile(id); ok {
+			if prov, cfg, ok := r.s.providerForAgent(id, r.agentKey); ok {
 				sel.provider, sel.retry = llmpool.WithStreamRetry(prov, toPoolStreamPolicy(cfg.Retry)), cfg.Retry
 				return sel, nil
 			}
@@ -208,14 +208,14 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
 		}
 		sel.profileID = *pt.ActiveLLMProfileID
-		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
+		prov, cfg, ok := r.s.providerForAgent(sel.profileID, r.agentKey)
 		if !ok {
 			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
 		}
 		sel.provider, sel.retry = llmpool.WithStreamRetry(prov, toPoolStreamPolicy(cfg.Retry)), cfg.Retry
 		return sel, nil
 	}
-	prov, cfg, ok := r.s.globalProvider()
+	prov, cfg, ok := r.s.globalProviderForAgent(r.agentKey)
 	if !ok {
 		return sel, fmt.Errorf("task %s has no available fallback LLM provider", r.taskID)
 	}
@@ -237,7 +237,7 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	}
 	if r.forcedProfileFn != nil {
 		if id := r.forcedProfileFn(); id > 0 {
-			if _, cfg, ok := r.s.providerForProfile(id); ok {
+			if _, cfg, ok := r.s.providerForAgent(id, r.agentKey); ok {
 				return cfg, true
 			}
 		}
@@ -249,7 +249,7 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 		health := r.s.healthRegistry()
 		curID := *pt.ActiveLLMProfileID
 		if health == nil || !health.IsOpen(curID) {
-			if _, cfg, ok := r.s.providerForProfile(curID); ok {
+			if _, cfg, ok := r.s.providerForAgent(curID, r.agentKey); ok {
 				return cfg, true
 			}
 		}
@@ -261,16 +261,16 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 				if health != nil && health.IsOpen(entry.ProfileID) {
 					continue
 				}
-				if _, cfg, ok := r.s.providerForProfile(entry.ProfileID); ok {
+				if _, cfg, ok := r.s.providerForAgent(entry.ProfileID, r.agentKey); ok {
 					return cfg, true
 				}
 			}
 		}
-		if _, cfg, ok := r.s.providerForProfile(curID); ok {
+		if _, cfg, ok := r.s.providerForAgent(curID, r.agentKey); ok {
 			return cfg, true
 		}
 	}
-	if prov, cfg, ok := r.s.globalProvider(); ok {
+	if prov, cfg, ok := r.s.globalProviderForAgent(r.agentKey); ok {
 		return r.resolvePoolConfig(prov, cfg), true
 	}
 	return agent.Config{}, false
@@ -327,7 +327,7 @@ func (r *taskLLMRuntime) compactionLLM() (agent.CompactionLLM, bool) {
 	if id <= 0 {
 		return agent.CompactionLLM{}, false
 	}
-	prov, cfg, ok := r.s.providerForProfile(id)
+	prov, cfg, ok := r.s.providerForAgent(id, r.agentKey)
 	if !ok {
 		return agent.CompactionLLM{}, false
 	}
@@ -385,7 +385,7 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 				if strings.EqualFold(e.Status, "exhausted") || strings.EqualFold(e.Status, "quota_exhausted") {
 					continue
 				}
-				prov, cfg, ok := r.s.providerForProfile(e.ProfileID)
+				prov, cfg, ok := r.s.providerForAgent(e.ProfileID, r.agentKey)
 				if !ok {
 					continue
 				}
@@ -1135,7 +1135,7 @@ func isRetryableStreamError(err error) bool {
 func (r *taskLLMRuntime) CompactionWindow() int {
 	if r.forcedProfileFn != nil {
 		if id := r.forcedProfileFn(); id > 0 {
-			if _, cfg, ok := r.s.providerForProfile(id); ok {
+			if _, cfg, ok := r.s.providerForAgent(id, r.agentKey); ok {
 				return cfg.CompactionWindow()
 			}
 		}
@@ -1151,7 +1151,7 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 		health := r.s.healthRegistry()
 		curID := *pt.ActiveLLMProfileID
 		if health == nil || !health.IsOpen(curID) {
-			if _, cfg, ok := r.s.providerForProfile(curID); ok {
+			if _, cfg, ok := r.s.providerForAgent(curID, r.agentKey); ok {
 				return cfg.CompactionWindow()
 			}
 		}
@@ -1163,12 +1163,12 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 				if health != nil && health.IsOpen(entry.ProfileID) {
 					continue
 				}
-				if _, cfg, ok := r.s.providerForProfile(entry.ProfileID); ok {
+				if _, cfg, ok := r.s.providerForAgent(entry.ProfileID, r.agentKey); ok {
 					return cfg.CompactionWindow()
 				}
 			}
 		}
-		if _, cfg, ok := r.s.providerForProfile(curID); ok {
+		if _, cfg, ok := r.s.providerForAgent(curID, r.agentKey); ok {
 			return cfg.CompactionWindow()
 		}
 	}
@@ -1177,7 +1177,7 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 		return (agent.Config{}).CompactionWindow()
 	}
 	if len(chain) == 0 {
-		if prov, cfg, ok := r.s.globalProvider(); ok {
+		if prov, cfg, ok := r.s.globalProviderForAgent(r.agentKey); ok {
 			return r.resolvePoolConfig(prov, cfg).CompactionWindow()
 		}
 		return (agent.Config{}).CompactionWindow()
@@ -1210,7 +1210,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 	if id == nil {
 		return nil, agent.Config{}, false
 	}
-	prov, cfg, ok := s.providerForProfile(*id)
+	prov, cfg, ok := s.providerForAgent(*id, agentKey)
 	if !ok {
 		return nil, agent.Config{}, false
 	}
@@ -1227,6 +1227,24 @@ func (s *Server) globalProvider() (llm.Provider, agent.Config, bool) {
 		return nil, agent.Config{}, false
 	}
 	return s.llm.prov, s.llm.cfg, true
+}
+
+// globalProviderForAgent applies the agent's effort override to the global
+// active profile and keeps the global failover pool. Environment-only configs
+// (no profile row) fall back to the shared provider with no override.
+func (s *Server) globalProviderForAgent(agentKey string) (llm.Provider, agent.Config, bool) {
+	if s != nil && s.m != nil && s.m.pg != nil {
+		if active, err := s.m.pg.ActiveProfile(); err == nil && active != nil {
+			// Only build a per-agent provider when an override actually changes
+			// the request. Otherwise keep the prebuilt global provider (and its
+			// failover pool) — rebuilding the pool on every model call would be
+			// correct but wasteful.
+			if prov, cfg, ok := s.providerForAgent(active.ID, agentKey); ok && cfg.ReasoningEffort != active.ReasoningEffort {
+				return prov, cfg, true
+			}
+		}
+	}
+	return s.globalProvider()
 }
 
 // taskRuntimeAvailable reports whether every listed role can resolve a provider

@@ -129,8 +129,11 @@ import type {
   LLMPrice,
   LLMProfile,
   LLMPreset,
+  LLMQuotaTemplateMeta,
+  LLMQuotaView,
   LLMModelMeta,
   AgentLLMRoute,
+  AgentEffortOverrides,
   LLMRecordDetail,
   LLMRecordItem,
   LLMRetryOverride,
@@ -2471,7 +2474,22 @@ export const api = {
   llmPresets: () => get<{ presets: LLMPreset[] }>("/llm/presets").then((r) => arr(r.presets)),
   llmModelMeta: (model: string, format: string) =>
     get<LLMModelMeta>(`/llm/model-meta?model=${encodeURIComponent(model)}&format=${encodeURIComponent(format)}`),
+  // 供应商余额快照（只读展示，不参与路由）。
+  llmQuota: () =>
+    get<{ quotas: LLMQuotaView[]; templates: LLMQuotaTemplateMeta[] }>("/llm/quota"),
+  refreshLLMQuota: (id: string) => post<LLMQuotaView>(`/llm/quota/${encodeURIComponent(id)}/refresh`, {}),
   // 只读路由投影：哪一层选中了哪个配置、任务链、池健康、最近实际调用与转跳。
+  agentEffortOverrides: (agentKey: string) =>
+    get<AgentEffortOverrides>(`/agents/${encodeURIComponent(agentKey)}/llm-effort-overrides`),
+  saveAgentEffortOverride: (agentKey: string, profileId: string, reasoningEffort: string) =>
+    put<{ ok: boolean }>(
+      `/agents/${encodeURIComponent(agentKey)}/llm-effort-overrides/${encodeURIComponent(profileId)}`,
+      { reasoning_effort: reasoningEffort },
+    ),
+  deleteAgentEffortOverride: (agentKey: string, profileId: string) =>
+    del<{ ok: boolean; deleted: boolean }>(
+      `/agents/${encodeURIComponent(agentKey)}/llm-effort-overrides/${encodeURIComponent(profileId)}`,
+    ),
   llmRoute: (agentKey: string, taskId?: string) =>
     get<AgentLLMRoute>(
       `/agents/${encodeURIComponent(agentKey)}/llm-route${taskId?.trim() ? `?task_id=${encodeURIComponent(taskId.trim())}` : ""}`,

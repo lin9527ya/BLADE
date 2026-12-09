@@ -2746,6 +2746,67 @@ export interface InboxPage {
 }
 
 // ---- LLM config ----
+// 供应商额度快照（只读展示；不参与路由）。
+export interface LLMQuotaWindow {
+  key: string;
+  label: string;
+  utilization: number;
+  resets_at?: string;
+}
+
+export interface LLMQuotaBalance {
+  remaining?: number;
+  used?: number;
+  total?: number;
+  unit?: string;
+}
+
+export interface LLMQuotaSnapshot {
+  plan?: string;
+  windows?: LLMQuotaWindow[];
+  balance?: LLMQuotaBalance;
+}
+
+export interface LLMQuotaView {
+  profile_id: string;
+  name: string;
+  template?: string;
+  template_label?: string;
+  supported: boolean;
+  snapshot?: LLMQuotaSnapshot;
+  checked_at?: string;
+  last_error?: string;
+  local_5h_tokens: number;
+  local_7d_tokens: number;
+}
+
+export interface LLMQuotaTemplateMeta {
+  id: string;
+  label: string;
+  auto_detect: boolean;
+  show_balance: boolean;
+}
+
+// per-(Agent, LLM 配置) 思考强度覆盖：override → profile → 未设置。
+export interface AgentEffortProfile {
+  profile_id: string;
+  name: string;
+  format: string;
+  model: string;
+  is_default: boolean;
+  has_key: boolean;
+  profile_effort: string;
+  effort: string;
+  source: "override" | "profile" | "unset" | string;
+  updated_at?: string;
+}
+
+export interface AgentEffortOverrides {
+  agent_key: string;
+  overrides: { profile_id: string; reasoning_effort: string; updated_at?: string }[];
+  profiles: AgentEffortProfile[];
+}
+
 // 厂商预设（只读知识层）：新建配置时预填协议/地址/会话头/思考参数。
 export interface LLMPresetModel {
   id: string;

@@ -1204,6 +1204,28 @@ DROP TRIGGER IF EXISTS trg_agents_upd ON agents;
 CREATE TRIGGER trg_agents_upd BEFORE UPDATE ON agents
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- Per-(agent, LLM profile) reasoning-effort overrides. The effort itself stays a
+-- property of the profile; this table only changes the request parameter for one
+-- agent on that profile. Empty values are deletions, not rows.
+-- Provider-side balance snapshots are display-only; routing never reads them.
+CREATE TABLE IF NOT EXISTS llm_quota_snapshots (
+    profile_id  BIGINT PRIMARY KEY REFERENCES llm_profiles(id) ON DELETE CASCADE,
+    template    TEXT NOT NULL DEFAULT '',
+    snapshot    JSONB,
+    checked_at  TIMESTAMPTZ,
+    last_error  TEXT NOT NULL DEFAULT '',
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS agent_profile_effort_overrides (
+    agent_key        TEXT NOT NULL REFERENCES agents(key) ON DELETE CASCADE,
+    profile_id       BIGINT NOT NULL REFERENCES llm_profiles(id) ON DELETE CASCADE,
+    reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low','medium','high','xhigh','max')),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (agent_key, profile_id)
+);
+CREATE INDEX IF NOT EXISTS idx_apeo_profile ON agent_profile_effort_overrides(profile_id);
+
 CREATE TABLE IF NOT EXISTS agent_prompts (
     id            BIGSERIAL PRIMARY KEY,
     agent_id      BIGINT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,

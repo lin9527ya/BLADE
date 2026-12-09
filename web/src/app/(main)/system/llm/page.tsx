@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { PlusIcon, StarIcon, Trash2Icon, ZapIcon } from "lucide-react";
+import { Loader2Icon, PlusIcon, RefreshCwIcon, StarIcon, Trash2Icon, ZapIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -11,7 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
+import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMQuotaView } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { cooldownText, formatThinkingSummary } from "./_components/llm-helpers";
@@ -64,6 +64,14 @@ function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
   return { label: "正常", cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400" };
 }
 
+function compactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 轮询配置抽屉
 // ─────────────────────────────────────────────────────────────────────────────
@@ -72,6 +80,8 @@ export default function LLMPage() {
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [pool, setPool] = React.useState<LLMPoolStatus | null>(null);
   const [poolOpen, setPoolOpen] = React.useState(false);
+  const [quotas, setQuotas] = React.useState<Map<string, LLMQuotaView>>(new Map());
+  const [quotaRefreshing, setQuotaRefreshing] = React.useState<string>("");
   // 抽屉的开关和内容分开存：关闭时 editing 保持不变，否则关闭动画期间标题会从
   // 「编辑 X」闪成「新建」。editing = null 表示新建。
   const [editOpen, setEditOpen] = React.useState(false);
@@ -89,14 +99,40 @@ export default function LLMPage() {
     }
   }, []);
 
+  const loadQuotas = React.useCallback(async () => {
+    try {
+      const r = await api.llmQuota();
+      setQuotas(new Map(r.quotas.map((q) => [String(q.profile_id), q])));
+    } catch {
+      /* 额度只是辅助信息：查询失败不阻塞配置页 */
+    }
+  }, []);
+
   const load = React.useCallback(async () => {
     try {
       setProfiles(await api.llmProfiles());
     } catch {
       /* ignore */
     }
-    await loadPool();
-  }, [loadPool]);
+    await Promise.all([loadPool(), loadQuotas()]);
+  }, [loadPool, loadQuotas]);
+
+  async function refreshQuota(id: string) {
+    setQuotaRefreshing(id);
+    try {
+      const q = await api.refreshLLMQuota(id);
+      setQuotas((prev) => {
+        const next = new Map(prev);
+        next.set(String(q.profile_id), q);
+        return next;
+      });
+      if (q.last_error) toast.error(`额度查询失败：${q.last_error}`);
+    } catch (e) {
+      toast.error(`额度查询失败：${(e as Error).message}`);
+    } finally {
+      setQuotaRefreshing("");
+    }
+  }
 
   React.useEffect(() => {
     void load();
@@ -251,6 +287,61 @@ export default function LLMPage() {
                         ) : null;
                       })()}
                     </div>
+
+                    {(() => {
+                      const q = quotas.get(String(p.id));
+                      if (!q && !p.api_key_hint) return null;
+                      const snap = q?.snapshot;
+                      const bal = snap?.balance;
+                      const firstWindow = snap?.windows?.[0];
+                      const balanceText =
+                        bal && typeof bal.remaining === "number"
+                          ? `余额 ${bal.unit === "CNY" ? "¥" : bal.unit === "USD" ? "$" : ""}${bal.remaining.toFixed(2)}${bal.unit && bal.unit !== "CNY" && bal.unit !== "USD" ? ` ${bal.unit}` : ""}`
+                          : "";
+                      const windowText = firstWindow
+                        ? `${firstWindow.label} 剩余 ${Math.max(0, Math.min(100, 100 - firstWindow.utilization)).toFixed(1)}%`
+                        : "";
+                      const local =
+                        q && (q.local_5h_tokens > 0 || q.local_7d_tokens > 0)
+                          ? `本机 5h ${compactTokens(q.local_5h_tokens)} · 7d ${compactTokens(q.local_7d_tokens)}`
+                          : "";
+                      if (!q) return null;
+                      if (!balanceText && !windowText && !local && !q.last_error && !q.supported) return null;
+                      return (
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                          {balanceText && <Badge variant="secondary">{balanceText}</Badge>}
+                          {windowText && <Badge variant="outline">{windowText}</Badge>}
+                          {local && <span className="text-muted-foreground">{local}</span>}
+                          {q.last_error && (
+                            <span className="text-destructive truncate" title={q.last_error}>
+                              额度查询失败
+                            </span>
+                          )}
+                          {q.supported && !balanceText && !windowText && !q.last_error && (
+                            <span className="text-muted-foreground">额度未查询</span>
+                          )}
+                          {q.supported && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-1.5"
+                              disabled={quotaRefreshing === String(p.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void refreshQuota(String(p.id));
+                              }}
+                              title="刷新供应商余额（只读展示，不影响路由）"
+                            >
+                              {quotaRefreshing === String(p.id) ? (
+                                <Loader2Icon className="size-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCwIcon className="size-3.5" />
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div className="mt-1 flex gap-2">
                       <Button

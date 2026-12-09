@@ -374,6 +374,63 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	return prov, cfg, true
 }
 
+// providerForAgent returns the provider for one agent on one profile, applying
+// the agent's reasoning-effort override. When there is no override (or it equals
+// the profile's own value) this delegates to providerForProfile, so existing
+// agents keep sharing one provider/limiter. Overrides are cached by
+// (profile, effective effort): two agents asking for the same effort share one
+// instance.
+func (s *Server) providerForAgent(id int64, agentKey string) (llm.Provider, agent.Config, bool) {
+	if s == nil || s.m == nil || s.m.pg == nil || agentKey == "" {
+		return s.providerForProfile(id)
+	}
+	p, err := s.m.pg.ProfileByID(id)
+	if err != nil || p == nil {
+		return s.providerForProfile(id)
+	}
+	effort, source := s.resolveEffort(agentKey, p)
+	if source != effortSourceOverride || effort == "" || effort == p.ReasoningEffort {
+		return s.providerForProfile(id)
+	}
+	key := provKey{ID: id, Effort: effort}
+	s.providers.cacheMu.Lock()
+	if e := s.providers.byProfileEffort[key]; e != nil {
+		s.providers.cacheMu.Unlock()
+		return e.prov, e.cfg, true
+	}
+	generation := s.providers.cacheGen
+	s.providers.cacheMu.Unlock()
+
+	cfg, ok := s.loadProfileConfig(id)
+	if !ok {
+		return nil, agent.Config{}, false
+	}
+	cfg = applyEffortToConfig(cfg, effort)
+	prov, err := cfg.NewProviderWithLimiter(s.requestLimiterForProfile(id))
+	if err != nil {
+		log.Printf("[engine] build provider for LLM profile %d effort %s failed: %v", id, effort, err)
+		return nil, agent.Config{}, false
+	}
+	// The recorder is tagged with the effective effort so the LLM record shows
+	// what was actually sent (profile value or agent override).
+	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled, BuildVersion).WithBodyMode(s.m.LLMRecordMode)
+	prov = bindSideProvider(prov, cfg, id, p.Name)
+
+	s.providers.cacheMu.Lock()
+	if generation != s.providers.cacheGen {
+		s.providers.cacheMu.Unlock()
+		return s.providerForAgent(id, agentKey)
+	}
+	if e := s.providers.byProfileEffort[key]; e != nil {
+		prov, cfg = e.prov, e.cfg
+	} else {
+		s.providers.byProfileEffort[key] = &provEntry{prov: prov, cfg: cfg}
+		log.Printf("[engine] built provider for LLM profile %d (%s / %s) effort=%s", id, cfg.Provider(), cfg.Model, effort)
+	}
+	s.providers.cacheMu.Unlock()
+	return prov, cfg, true
+}
+
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
 // per profile id. Returns nil if the profile is missing or has no API key.
 func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
@@ -426,6 +483,7 @@ func (s *Server) invalidateProfileAgents() {
 	s.providers.cacheMu.Lock()
 	s.providers.cacheGen++
 	s.providers.byProfile = map[int64]*provEntry{}
+	s.providers.byProfileEffort = map[provKey]*provEntry{}
 	s.providers.cacheMu.Unlock()
 	s.invalidateTaskAgents()
 }

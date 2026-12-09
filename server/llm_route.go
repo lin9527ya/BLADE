@@ -114,6 +114,19 @@ func routeProfileOf(p *db.LLMProfile) *llmRouteProfile {
 	}
 }
 
+// routeProfileForAgent applies the agent's effort override to the profile
+// summary. The profile-level helper stays pure for paths that have no agent
+// (global/env) and for tests.
+func (s *Server) routeProfileForAgent(p *db.LLMProfile, agentKey string) *llmRouteProfile {
+	r := routeProfileOf(p)
+	if r == nil {
+		return nil
+	}
+	effort, source := s.resolveEffort(agentKey, p)
+	r.Effort, r.EffortSource = effort, string(source)
+	return r
+}
+
 func routeEffortSource(p *db.LLMProfile) string {
 	if p == nil || strings.TrimSpace(p.ReasoningEffort) == "" {
 		return "unset"
@@ -225,7 +238,7 @@ func (s *Server) agentLLMRoute(w http.ResponseWriter, r *http.Request) {
 	var pinProfile *llmRouteProfile
 	if id := s.compactorLLMProfileID(); id > 0 {
 		if p := profiles[id]; p != nil {
-			pinProfile = routeProfileOf(p)
+			pinProfile = s.routeProfileForAgent(p, "compactor")
 			pinReason = "压缩器独立配置"
 		}
 	}
@@ -242,7 +255,7 @@ func (s *Server) agentLLMRoute(w http.ResponseWriter, r *http.Request) {
 	layers = append(layers, llmRouteLayer{
 		Layer: "agent_binding", Profile: func() *llmRouteProfile {
 			if a.LLMProfileID != nil {
-				return routeProfileOf(profiles[*a.LLMProfileID])
+				return s.routeProfileForAgent(profiles[*a.LLMProfileID], a.Key)
 			}
 			return nil
 		}(), Hit: layer == "agent_binding", Reason: bindingReason,
@@ -260,7 +273,7 @@ func (s *Server) agentLLMRoute(w http.ResponseWriter, r *http.Request) {
 	layers = append(layers, llmRouteLayer{
 		Layer: "task_chain", Profile: func() *llmRouteProfile {
 			if task != nil && task.ActiveLLMProfileID != nil {
-				return routeProfileOf(profiles[*task.ActiveLLMProfileID])
+				return s.routeProfileForAgent(profiles[*task.ActiveLLMProfileID], a.Key)
 			}
 			return nil
 		}(), Hit: layer == "task_chain", Reason: chainReason,
@@ -270,7 +283,7 @@ func (s *Server) agentLLMRoute(w http.ResponseWriter, r *http.Request) {
 		globalReason = "激活 " + globalActive.Name
 	}
 	layers = append(layers, llmRouteLayer{
-		Layer: "global_profile", Profile: routeProfileOf(globalActive), Hit: layer == "global_profile", Reason: globalReason,
+		Layer: "global_profile", Profile: s.routeProfileForAgent(globalActive, a.Key), Hit: layer == "global_profile", Reason: globalReason,
 	})
 	envReason := "未启用环境变量/内置配置"
 	if s.llmOn() {
@@ -294,7 +307,7 @@ func (s *Server) agentLLMRoute(w http.ResponseWriter, r *http.Request) {
 			entry := llmRouteChainEntry{
 				ProfileID: e.ProfileID, Position: e.Position, Status: e.Status,
 				IsCursor:  task.ActiveLLMProfileID != nil && *task.ActiveLLMProfileID == e.ProfileID,
-				LastError: e.LastError, Profile: routeProfileOf(profiles[e.ProfileID]),
+				LastError: e.LastError, Profile: s.routeProfileForAgent(profiles[e.ProfileID], a.Key),
 			}
 			if e.ExhaustedAt != nil {
 				entry.ExhaustedAt = rfc3339(*e.ExhaustedAt)
@@ -324,15 +337,16 @@ func (s *Server) agentLLMRoute(w http.ResponseWriter, r *http.Request) {
 		role := llmRouteRole{AgentKey: ag.Key, Name: ag.Name, Role: ag.Role, Enabled: ag.Enabled, Source: src, Reason: why}
 		if rid != nil {
 			if p := profiles[*rid]; p != nil {
-				rp := routeProfileOf(p)
+				rp := s.routeProfileForAgent(p, ag.Key)
 				role.Available = rp.Availability == "ok"
 				role.Availability = rp.Availability
 				role.ProfileID = rid
 				role.ProfileName = p.Name
 				role.Format = p.Format
 				role.Model = p.Model
-				role.Effort = p.ReasoningEffort
-				role.EffortSource = routeEffortSource(p)
+				effort, source := s.resolveEffort(ag.Key, p)
+				role.Effort = effort
+				role.EffortSource = string(source)
 			}
 		} else if src == "environment" {
 			role.Available = true
@@ -347,15 +361,16 @@ func (s *Server) agentLLMRoute(w http.ResponseWriter, r *http.Request) {
 		role := llmRouteRole{AgentKey: "compactor", Name: "压缩器", Role: "system", Enabled: true, Source: src, Reason: why}
 		if rid != nil {
 			if p := profiles[*rid]; p != nil {
-				rp := routeProfileOf(p)
+				rp := s.routeProfileForAgent(p, "compactor")
 				role.Available = rp.Availability == "ok"
 				role.Availability = rp.Availability
 				role.ProfileID = rid
 				role.ProfileName = p.Name
 				role.Format = p.Format
 				role.Model = p.Model
-				role.Effort = p.ReasoningEffort
-				role.EffortSource = routeEffortSource(p)
+				effort, source := s.resolveEffort("compactor", p)
+				role.Effort = effort
+				role.EffortSource = string(source)
 			}
 		}
 		out.Roles = append(out.Roles, role)

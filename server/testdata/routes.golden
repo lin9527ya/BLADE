@@ -1,4 +1,5 @@
 DELETE /api/agents/{key}	server.(*Server).pgDeleteAgent-fm
+DELETE /api/agents/{key}/llm-effort-overrides/{profile_id}	server.(*Server).pgDeleteAgentEffortOverride-fm
 DELETE /api/api-tokens/{id}	server.(*Server).revokeAPIToken-fm
 DELETE /api/asset-intercept/rules/{id}	server.(*Server).assetInterceptDeleteRule-fm
 DELETE /api/assets	server.(*Server).deleteAssets-fm
@@ -49,6 +50,7 @@ DELETE /api/triggers/{id}	server.(*Server).pgDeleteTrigger-fm
 DELETE /api/workspace/delete	server.(*Server).wsDelete-fm
 GET /api/agents	server.(*Server).pgListAgents-fm
 GET /api/agents/{key}	server.(*Server).pgGetAgent-fm
+GET /api/agents/{key}/llm-effort-overrides	server.(*Server).pgAgentEffortOverrides-fm
 GET /api/agents/{key}/llm-route	server.(*Server).agentLLMRoute-fm
 GET /api/agents/{key}/prompts	server.(*Server).pgListPromptVersions-fm
 GET /api/agents/{key}/triggers	server.(*Server).pgListTriggers-fm
@@ -181,6 +183,7 @@ GET /api/llm/pool	server.(*Server).pgLLMPoolStatus-fm
 GET /api/llm/presets	server.(*Server).llmPresets-fm
 GET /api/llm/prices	server.(*Server).listLLMPrices-fm
 GET /api/llm/profiles	server.(*Server).pgListProfiles-fm
+GET /api/llm/quota	server.(*Server).pgListLLMQuota-fm
 GET /api/llm/records	server.(*Server).pgListLLMRecords-fm
 GET /api/llm/records/by-model	server.(*Server).pgTokenByModel-fm
 GET /api/llm/records/tasks	server.(*Server).pgLLMTasks-fm
@@ -414,6 +417,7 @@ POST /api/llm/pool/reset	server.(*Server).pgLLMPoolReset-fm
 POST /api/llm/pool/test-chain	server.(*Server).pgLLMPoolTestChain-fm
 POST /api/llm/profiles	server.(*Server).pgSaveProfile-fm
 POST /api/llm/profiles/active	server.(*Server).pgActivateProfile-fm
+POST /api/llm/quota/{id}/refresh	server.(*Server).pgRefreshLLMQuota-fm
 POST /api/llm/retry-policy	server.(*Server).pgSaveLLMRetryPolicy-fm
 POST /api/llm/test	server.(*Server).testLLM-fm
 POST /api/mcp	server.(*Server).pgSaveMCP-fm
@@ -535,6 +539,7 @@ POST /api/workspace/upload	server.(*Server).wsUpload-fm
 POST /api/workspace/upload-check	server.(*Server).wsUploadCheck-fm
 POST /api/workspace/write	server.(*Server).wsWrite-fm
 PUT /api/agents/{key}/config	server.(*Server).pgSaveAgentConfig-fm
+PUT /api/agents/{key}/llm-effort-overrides/{profile_id}	server.(*Server).pgSaveAgentEffortOverride-fm
 PUT /api/agents/{key}/prompt	server.(*Server).pgSavePrompt-fm
 PUT /api/agents/{key}/visibility	server.(*Server).pgSetAgentVisibility-fm
 PUT /api/agents/{key}/wrapup	server.(*Server).pgSaveWrapup-fm

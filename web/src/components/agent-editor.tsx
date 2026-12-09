@@ -29,6 +29,7 @@ import { api } from "@/lib/api";
 import type { AgentDetail, MCPServer, PromptVar, PromptVersion, Settings, SkillItem, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AgentEffortOverrides } from "./agent-effort-overrides";
 import { AgentLLMRoutePanel } from "./agent-llm-route";
 import { AgentTriggersTab, DiffView } from "./_parts/agent-triggers-tab";
 
@@ -392,6 +393,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                       全局激活。
                     </span>
                   </div>
+                  <AgentEffortOverrides agentKey={agentKey} />
                 </div>
               )}
               <div className="flex flex-wrap items-end gap-3">
