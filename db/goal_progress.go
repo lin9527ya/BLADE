@@ -80,7 +80,7 @@ GROUP BY dst_id`, s.expID, goalIDs)
 func (s *ExplorationStore) CountIntentsWithoutGoal() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes i
-WHERE i.exploration_id=$1 AND i.kind='intent' AND i.state IN ('open','running','paused')
+WHERE i.exploration_id=$1 AND i.kind='intent' AND i.state IN ('open','running','paused','waiting')
   AND COALESCE(i.payload->>'goal_unlinked_reason','')=''
   AND NOT EXISTS (
     SELECT 1 FROM exploration_edges e
@@ -95,7 +95,7 @@ WHERE i.exploration_id=$1 AND i.kind='intent' AND i.state IN ('open','running','
 func (s *ExplorationStore) CountDeclaredGoalUnlinked() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes i
-WHERE i.exploration_id=$1 AND i.kind='intent' AND i.state IN ('open','running','paused')
+WHERE i.exploration_id=$1 AND i.kind='intent' AND i.state IN ('open','running','paused','waiting')
   AND COALESCE(i.payload->>'goal_unlinked_reason','')<>''
   AND NOT EXISTS (
     SELECT 1 FROM exploration_edges e

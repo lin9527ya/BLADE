@@ -99,6 +99,8 @@ type Worker struct {
 	// the worker's graph write-back tools.
 	extraTools  []actool.CoreTool
 	notifyFact  func(kind string, intentID, factID int64, summary string, assetIDs []int64)
+	notifyWake  func(wokenIntentIDs []int64, causeNodeID int64)
+	notifyRace  func(outcome db.RaceOutcome)
 	notifyAsset func(summary string)
 	// injectConstraints resolves whether this task's operation constraints get
 	// injected into the worker system prompt. Read per run so the settings toggle
@@ -345,7 +347,15 @@ func defaultToolsExcept(exclude ...string) []actool.CoreTool {
 func (w *Worker) SetNotifyFact(fn func(kind string, intentID, factID int64, summary string, assetIDs []int64)) {
 	w.notifyFact = fn
 }
-func (w *Worker) SetNotifyAsset(fn func(summary string)) { w.notifyAsset = fn }
+
+// SetNotifyWake wires the waiting-intent wake callback (see ToolSet.notifyWake).
+func (w *Worker) SetNotifyWake(fn func(wokenIntentIDs []int64, causeNodeID int64)) {
+	w.notifyWake = fn
+}
+
+// SetNotifyRace wires the race-resolution callback (see ToolSet.notifyRace).
+func (w *Worker) SetNotifyRace(fn func(outcome db.RaceOutcome)) { w.notifyRace = fn }
+func (w *Worker) SetNotifyAsset(fn func(summary string))        { w.notifyAsset = fn }
 
 func (w *Worker) SetCompactionWindowResolver(fn func() int) { w.windowFn = fn }
 
@@ -767,6 +777,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetEnrich(enr)                  // async DNS/HTTP auto-completion for assets this worker writes
 	tsx.SetNotifyFinding(notifyFinding) // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
 	tsx.SetNotifyFact(w.notifyFact)     // 事实/矛盾/否定写回 → 语义触发
+	tsx.SetNotifyWake(w.notifyWake)     // 前置事实满足 → 唤醒休眠意图
+	tsx.SetNotifyRace(w.notifyRace)     // 先证者胜 → 取消同组兄弟
 	tsx.SetNotifyAsset(w.notifyAsset)   // 新资产登记 → 语义触发
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement

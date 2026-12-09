@@ -107,8 +107,9 @@ func TestAddIntentARTEXMinimalPayload(t *testing.T) {
 	}
 }
 
-// 旧 requires 只保留为审计数据；显式 depends_on 默认 advisory，不挡领取。
-// 只有 strict 才在活跃前置期间暂缓，且前置进入死状态后 fail-open。
+// requires 自 v0.9.43 起是真门控（HoloCell 休眠孢子）：未满足的意图以 waiting 落库、
+// 不进 frontier；满足后由宿主自动唤醒。本测试同时覆盖 strict depends_on 的
+// fail-open 语义与 overview 不再暴露旧的阻塞信号。
 func TestOverviewDoesNotExposeLegacyBlockingSignals(t *testing.T) {
 	tools, ts, upstream := newToolWorker(t)
 	downstream, err := ts.AddIntent(map[string]any{"summary": "下游：提权", "depends_on_mode": "strict"}, 5, nil, "planner")
@@ -132,7 +133,7 @@ func TestOverviewDoesNotExposeLegacyBlockingSignals(t *testing.T) {
 		t.Fatal(err)
 	}
 	required, err := ts.AddIntent(map[string]any{
-		"summary":  "旧 requires 数据",
+		"summary":  "requires 未满足的意图",
 		"requires": []map[string]any{{"type": "capability", "key": "missing"}},
 	}, 5, nil, "planner")
 	if err != nil {
@@ -162,8 +163,14 @@ func TestOverviewDoesNotExposeLegacyBlockingSignals(t *testing.T) {
 	if !seen[downstream] {
 		t.Fatalf("前置 blocked 后 strict 下游应 fail-open 可领: %+v", seen)
 	}
-	if !seen[required] {
-		t.Fatalf("无依赖意图应可领取: %+v", seen)
+	// requires 未满足的意图现在以 waiting 落库：它不能出现在 frontier 里——
+	// 这是有意收紧（旧行为只把它当审计数据，会让 worker 拿着死前提开跑）。
+	// 唤醒路径见 db/intent_waiting_test.go。
+	if seen[required] {
+		t.Fatalf("requires 未满足的意图不应进入 frontier: %+v", seen)
+	}
+	if n, gerr := ts.GetNode(required); gerr != nil || n == nil || n.State != db.StateIntentWaiting {
+		t.Fatalf("requires 未满足的意图应以 waiting 落库，got %+v err=%v", n, gerr)
 	}
 }
 

@@ -50,7 +50,8 @@ const OUTCOME_NODE_KINDS = new Set<ExploreKind>([
   "artifact",
   "footprint",
 ]);
-const DEAD_INTENT_STATES = new Set(["negative", "out-of-scope", "no_output", "exhausted", "deleted", "stopped"]);
+// race_lost 是死状态（被先证者取代，不再推进）；waiting 不是死状态——它在等前置，必须留在图上。
+const DEAD_INTENT_STATES = new Set(["negative", "out-of-scope", "no_output", "exhausted", "deleted", "stopped", "race_lost"]);
 
 // 正向推进关系（src → dst）：决定左→右时间与因果分层顺序。
 const FORWARD_CAUSAL_RELS = new Set([

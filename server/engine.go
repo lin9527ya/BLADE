@@ -2207,6 +2207,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// work would be wrongly marked stopped.
 	workCause := context.Cause(workCtx)
 	killed := workCtx.Err() != nil && ectx.Err() == nil
+	// 赛马落败：DB 已由解析器落成 race_lost（终态），这里只需停止运行、不写状态。
+	// 必须放在 killed 分支之前——killed 会尝试 running→stopped 的 CAS，而行已
+	// 不是 running，那条 CAS 必然失败并打出误导性的"落库失败"日志。
+	if errors.Is(workCause, agent.AbortRaceLost) {
+		e.detachWork(intent.ID, runHandle)
+		log.Printf("[worker %s] task %s 意图 #%d 赛马落败，运行已停止", name, t.ID, intent.ID)
+		e.touch(t.ID)
+		return true
+	}
 	action, completeWork := e.detachWork(intent.ID, runHandle)
 	// A caller may stop waiting and release its in-memory reservation before the
 	// agent honors cancellation. The named context cause remains authoritative and
@@ -2798,7 +2807,7 @@ func (e *Engine) settleGoallessIfDrained(t *Task) {
 			snap = db.IntentDispatch{Open: 1}
 		}
 	}
-	if snap.Open == 0 && snap.Running == 0 && snap.Paused == 0 {
+	if snap.Open == 0 && snap.Running == 0 && snap.Paused == 0 && snap.Waiting == 0 {
 		goals, gerr := t.Store.ListByKind(db.KindGoal, 10000)
 		if gerr != nil {
 			return

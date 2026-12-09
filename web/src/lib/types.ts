@@ -676,6 +676,7 @@ export type IntentState =
   | "open"
   | "running"
   | "paused"
+  | "waiting" // 休眠等前置：前置满足后由宿主自动转回 open
   | "done"
   | "negative"
   | "out-of-scope"
@@ -683,6 +684,7 @@ export type IntentState =
   | "exhausted"
   | "no_output"
   | "stopped"
+  | "race_lost" // 同 race_group 中先证者胜出，本条被宿主取消
   | "deleted"
   | "idle"; // 固定槽位空闲：等待下一个意图
 export type FindingState = "confirmed" | "dismissed";
@@ -1923,7 +1925,9 @@ export type SessionStatus =
   | "exhausted"
   | "no_output" // 跑完了却什么都没写回：按未覆盖处理，可重派
   | "pending"
+  | "waiting" // 休眠等前置：不可领，前置满足后自动转 open
   | "stopped"
+  | "race_lost" // 同组先证者胜出，本条被取消（有产出、有结论）
   | "deleted"
   | "idle"; // 固定槽位空闲：等待下一个意图
 
@@ -3289,6 +3293,8 @@ export interface Stats {
   intent_states?: Record<string, number>;
   /** 当前可被 worker 领取（前置已满足）的意图数。 */
   claimable_intents?: number;
+  /** 休眠等前置（waiting）的意图数：不可领取、不占槽位，前置满足后自动唤醒。 */
+  waiting_intents?: number;
   /** open 但被 strict 活跃前置挡住的意图数；与 state=blocked 不同。 */
   blocked_open_intents?: number;
   strict_blocked_intents?: number;

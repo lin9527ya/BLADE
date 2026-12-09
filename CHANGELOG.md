@@ -2,6 +2,19 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.9.43] - 2026-12-09
+
+### 黑板架构升级：赛马、休眠唤醒与证据分级
+
+借鉴 Cairn/HoloCell 的多智能体探索范式与 Gatyusha 的证据准入门槛，在现有 PG 黑板上增量补齐三块（不重建黑板、不引入第二套图）。
+
+- **赛马（race_group）**：`add_intent` 新增可选 `race_group`。同一障碍的多条互斥假设并行执行，首个产出 `observed`+`positive` 事实或 confirmed 中/高危 finding 的意图获胜；其余活态成员（含 waiting）被取消为新终态 `race_lost`，已有产出全部保留。解析在证据事务提交后按组 advisory 锁进行、winner marker 只写一次——不在同一事务里取消兄弟，因为 `BeginTx` 的写权威校验已持本意图行锁，同事务跨行更新会形成确定性死锁。运行中的落败 worker 走既有 `cancelWork`/`CancelForIntent` 停止；崩溃窗口由 30s 扫描的 `ResolveOrphanRaces` 以最小产出节点 id 补解析。`SettleIntent` 现在检查 RowsAffected，赛马先落终态时不再产生静默假成功。
+- **休眠与跨分支唤醒（waiting）**：`payload.requires` 从展示性审计数据升级为真门控（HoloCell 孢子）。未满足的意图以新状态 `waiting` 落库，不可领取、不占槽位、不进 frontier；`ClaimNode` 作为权威入口再校验一次（覆盖前置在创建后被 supersede/dismiss 的情况）。新事实/凭据/据点写入时在同一事务内唤醒已满足条件的休眠意图并发 mid 优先级 `wake` 触发 + 立即唤醒 worker 调度；30s 对账兜底，前置长时间满足不了时 `waiting-only` 看门狗按签名退避唤醒 planner 复核。`add_intent` 首次暴露 `requires` 字段（此前只能直写 DB/API）。
+- **事实证据分级**：`record_fact` 的 `confidence` 由宿主强制语义——缺省按有无 evidence/执行回执自动标 `observed`/`inferred`；显式 `observed` 必须带 evidence 或 `evidence_meta.source_refs`；新增 `observed` 证据也可来自执行回执。`inferred` 事实可写入图并作线索，但**不能证明目标**（`prove_goal`/`goal_met` 拒绝）、**不能计入覆盖率已测**（tested CTE 排除）、**不能赢得赛马**。历史空 confidence 视为未标定并保持放行，避免升级即把存量 met 目标批量重开。
+- **独立复核证据新鲜度**：漏洞复测提交 `reproduced`/`fixed` 结论时，必须有本次复测会话开始后产生的工具执行记录；引用快照里的旧观察不能证明"仍然存在"或"已经修复"。`inconclusive` 不受限制（如实说明阻塞是被鼓励的诚实结果）。
+- **状态机与前端同步**：`waiting`（等待前置，amber）与 `race_lost`（赛马落选，slate）纳入意图状态 CHECK（DO 块重建用全词 `%race_lost%`，避免与 foothold/credential 的 `lost` 混淆）、`IntentTerminalStates`/`IntentDeadStates`、依赖活跃集合（waiting 仍是活前置）、覆盖率矩阵（race_lost 跳过）、任务抽干判定（waiting 阻塞 done）与全部前端状态标签/图标/筛选；播报页补上此前缺失的 intent 状态中文映射。`frontier_budget` 与 `graph_overview` 新增 `waiting_intents` 与休眠意图明细。
+- **提示词纪律（代码持有）**：Planner 新增"休眠意图不是没方向"（不要复制等待中的方向，应补前置）、"赛马是期权不是重复"（组内成员必须互斥且先证者胜出后其余确实无价值）与 `wake`/`race_won` 触发渲染。
+
 ## [0.9.42] - 2026-12-07
 
 ### Clash 出口指定节点与跨区域轮换

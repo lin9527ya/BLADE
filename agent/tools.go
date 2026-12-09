@@ -277,6 +277,12 @@ type ToolSet struct {
 	// notifyUserAsset, if set, wakes the planner immediately with an "asset" trigger
 	// after mainagent/orchestrator widens task/company scope.
 	notifyUserAsset func(string)
+	// notifyWake, if set, reports intent ids whose payload.requires were just
+	// satisfied by a fact/loot write (HoloCell 孢子唤醒). causeNodeID is the
+	// evidence node that satisfied the last missing requirement.
+	notifyWake func(wokenIntentIDs []int64, causeNodeID int64)
+	// notifyRace, if set, reports a resolved race (HoloCell 赛马：先证者胜).
+	notifyRace func(outcome db.RaceOutcome)
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -311,6 +317,16 @@ func (t *ToolSet) SetNotifyFinding(fn func(int64, string)) { t.notifyFinding = f
 // supersede). Set by the worker host; nil = no semantic wakeup.
 func (t *ToolSet) SetNotifyFact(fn func(kind string, intentID, factID int64, summary string, assetIDs []int64)) {
 	t.notifyFact = fn
+}
+
+// SetNotifyRace wires the race-resolution callback (see ToolSet.notifyRace).
+func (t *ToolSet) SetNotifyRace(fn func(outcome db.RaceOutcome)) {
+	t.notifyRace = fn
+}
+
+// SetNotifyWake wires the waiting-intent wake callback (see ToolSet.notifyWake).
+func (t *ToolSet) SetNotifyWake(fn func(wokenIntentIDs []int64, causeNodeID int64)) {
+	t.notifyWake = fn
 }
 
 // SetNotifyAsset wires a wakeup after insert_assets registers new assets.
@@ -1387,6 +1403,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	// blocked_open_intents 只在 strict 活跃前置/环/暂停时非零，是显性的"有 open 但领不了"信号。
 	if snap, err := t.ts.IntentDispatchSnapshot(); err == nil {
 		out["claimable_intents"] = snap.Claimable
+		out["waiting_intents"] = snap.Waiting // 休眠等前置：不可领但未结束，明细见 waiting_intent_list
 		out["blocked_open_intents"] = snap.Blocked
 		out["strict_blocked_intents"] = snap.Blocked
 		if snap.Blocked > 0 {
@@ -2680,7 +2697,14 @@ type intentItem struct {
 	// prerequisite reaches any terminal state, so a failed upstream step cannot
 	// permanently starve the downstream chain.
 	DependsOnMode string `json:"depends_on_mode,omitempty"`
-	Priority      int    `json:"priority"`
+	// Requires 是 HoloCell 式休眠条件：列出的 fact/capability/credential 全部满足前，
+	// 意图以 state='waiting' 落库，不占槽位、不进 frontier；任一新事实/战果满足后
+	// 由宿主自动转回 open。语义与校验复用 db.IntentRequirement（blackboard_intent_ready）。
+	Requires []db.IntentRequirement `json:"requires,omitempty"`
+	// RaceGroup 把同一障碍的多条互斥假设编成一组：组内首个产出有效证据的意图获胜，
+	// 其余活态成员被宿主取消为 race_lost。组名只是规划注解，不做合法性之外的解释。
+	RaceGroup string `json:"race_group,omitempty"`
+	Priority  int    `json:"priority"`
 	// Verification marks an intent that deliberately re-tests an earlier
 	// negative/dismissed conclusion. Only those intents may anchor on a
 	// negative or dismissed fact; ordinary exploration may not build on a
@@ -2989,6 +3013,21 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		payload["depends_on"] = dependsUnique
 		payload["depends_on_mode"] = depMode
 	}
+	if len(it.Requires) > 0 {
+		// 格式在 db.validateStoredRequires 里还会再校验一次（AddIntentGraph 入口）；
+		// 这里先给模型一个可读错误，避免整条意图因为一个笔误被丢。
+		if err := t.ts.ValidateRequirements(it.Requires); err != nil {
+			return 0, warnings, false, false, "", fmt.Errorf("requires 无效：%w", err)
+		}
+		payload["requires"] = it.Requires
+	}
+	if rg := strings.TrimSpace(it.RaceGroup); rg != "" {
+		if !db.ValidRaceGroup(rg) {
+			warnings = append(warnings, fmt.Sprintf("race_group %q 需要匹配 ^[a-zA-Z0-9._-]{1,64}$，已忽略", rg))
+		} else {
+			payload["race_group"] = rg
+		}
+	}
 	edges := make([]db.IntentEdge, 0, len(parents)+len(dependsUnique)+2)
 	if goalID > 0 {
 		edges = append(edges, db.IntentEdge{From: goalID, Rel: db.RelSpawns})
@@ -3148,6 +3187,8 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"risk_area":            str("可选：漏洞类别（sqli/xss/rce/ssrf/idor/authz/auth/logic/upload/traversal/disclosure/other）。"),
 			"techniques":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：ATT&CK 技术 ID（T1190 等）。"},
 			"priority":             intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),
+			"requires":             map[string]any{"type": "array", "description": "可选：本方向执行前必须已具备的前提（HoloCell 休眠）。列出的 fact/capability/credential 全部满足前，意图以 waiting 落库、不占槽位、不进 frontier；新事实/战果满足后系统自动唤醒并转回待领。元素：{type: fact|capability|credential, node_id 或 key, polarity?, max_age_seconds?, verification?, target?}。用于：需要先拿到某条凭据/某台机器会话才能继续的方向。", "items": map[string]any{"type": "object"}},
+			"race_group":           str("可选：赛马组名（^[a-zA-Z0-9._-]{1,64}$）。同一障碍的多条互斥假设共用一组：并行执行，首个产出 observed+positive 事实或 confirmed 中/高危 finding 的意图获胜，其余活态成员被取消为 race_lost（已有产出保留）。只把\"先验者胜出后其余确实没有继续价值\"的假设编成一组；不同 URL 的同类测试不要硬编成一组。"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -3347,6 +3388,17 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 			if err != nil || node == nil || (node.Kind != db.KindFact && node.Kind != db.KindFinding) {
 				return actool.Errorf("goal_met: evidence_id 必须是本任务（或直接关联任务）的事实/漏洞节点"), nil
 			}
+			if node.Kind == db.KindFact {
+				// 与 prove_goal 同一条纪律：推断不能冒充观测。goal_met 是 legacy 路径
+				// （只给无目标任务用），但证据门槛不能比 prove_goal 松。
+				var fp struct {
+					Confidence string `json:"confidence"`
+				}
+				_ = json.Unmarshal(node.Payload, &fp)
+				if strings.EqualFold(strings.TrimSpace(fp.Confidence), db.ConfidenceInferred) {
+					return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 的 confidence 是 inferred（据现象推断）：推断不能证明任务达成，请补充 observed 事实", ev)), nil
+				}
+			}
 			t.GoalMet = true
 			t.Reason = a.Reason
 			return actool.Text(fmt.Sprintf("acknowledged: goal marked met (evidence #%d)", ev)), nil
@@ -3490,6 +3542,11 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// Pending candidates go through the low-priority fact/event stream so they
 		// remain visible but cannot divert the planner from the goal.
 		confirmed := db.FindingConfirmedForDisplay(recorded.Status) || recorded.Confidence == db.ConfidenceHigh
+		// finding 也能赢赛马：同组兄弟里谁先产出可展示的高/中危证据，谁就是先证者。
+		// 只在 confirmed 时尝试——pending 候选不是结论，不应取消别人。
+		if confirmed && recorded.NodeID > 0 {
+			t.resolveFindingRace(recorded.NodeID)
+		}
 		if confirmed && t.notifyFinding != nil {
 			t.notifyFinding(iid, a.Summary)
 		} else if t.notifyFact != nil {
@@ -3826,12 +3883,29 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	if it.Detail != "" {
 		payload["detail"] = it.Detail
 	}
-	if e := strings.TrimSpace(it.Evidence); e != "" {
-		payload["evidence"] = e
+	evidenceText := strings.TrimSpace(it.Evidence)
+	if evidenceText != "" {
+		payload["evidence"] = evidenceText
 	}
-	if c := strings.TrimSpace(it.Confidence); c != "" {
-		payload["confidence"] = c
+	// 宿主强制标定：模型常漏 confidence。缺省时按"有没有可核对的东西"推断，
+	// 而不是留空——空值会同时躲过证明门与覆盖率门，等于默许把推断当观测。
+	// 显式 observed 必须带证据（工具层先拒，db.AddFactGraph 是第二道防线）。
+	confidence := strings.ToLower(strings.TrimSpace(it.Confidence))
+	switch {
+	case confidence == "":
+		if evidenceText != "" || (it.EvidenceMeta != nil && len(it.EvidenceMeta.Sources) > 0) {
+			confidence = db.ConfidenceObserved
+		} else {
+			confidence = db.ConfidenceInferred
+		}
+	case confidence == db.ConfidenceObserved:
+		if evidenceText == "" && (it.EvidenceMeta == nil || len(it.EvidenceMeta.Sources) == 0) {
+			return 0, nil, fmt.Errorf("confidence=observed 必须带 evidence（一行关键证据）或 evidence_meta.source_refs；只有推断请标 inferred")
+		}
+	case confidence != db.ConfidenceInferred:
+		return 0, nil, fmt.Errorf("confidence 只能是 observed 或 inferred（收到 %q）", it.Confidence)
 	}
+	payload["confidence"] = confidence
 	// 事实语义：polarity 决定这条事实还能不能开出下文（否定收尾不催办），
 	// enables 是「这条事实给了什么能力」，leads 是本意图之外的线索。
 	payload["polarity"] = normalizeFactPolarity(it.Polarity, it.Summary, it.Confidence, enables, leads)
@@ -3866,10 +3940,16 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	for _, id := range it.SupersedesIDs {
 		relations = append(relations, db.IntentEdge{To: id, Rel: db.RelSupersedes})
 	}
-	id, err := t.ts.AddFactGraph(payload, t.worker, pidList(it.AssetIDs), intent, relations)
+	id, woken, err := t.ts.AddFactGraphWake(payload, t.worker, pidList(it.AssetIDs), intent, relations)
 	if err != nil {
 		return 0, nil, err
 	}
+	if len(woken) > 0 && t.notifyWake != nil {
+		t.notifyWake(woken, id)
+	}
+	// 赛马：这条 observed+positive 事实可能终结同组兄弟。放在事实事务提交之后
+	// 单独解析（同事务取消会与其它 worker 的意图行锁互锁，见 db/race.go 注释）。
+	t.resolveRace(id)
 	var notify *pendingFactNotify
 	if t.notifyFact != nil {
 		kind := strings.TrimSpace(it.NotifyKind)
@@ -4284,11 +4364,41 @@ func (t *ToolSet) recordLoot(kind string, base lootBase, extra map[string]any) (
 	if kind == db.KindFootprint {
 		rel = db.RelLeaves
 	}
-	id, err := t.ts.AddLinkedNode(kind, payload, 8, state, t.worker, pidList(base.AssetIDs), intent, rel)
+	id, woken, err := t.ts.AddLinkedNodeWake(kind, payload, 8, state, t.worker, pidList(base.AssetIDs), intent, rel)
 	if err != nil {
 		return 0, err
 	}
+	if len(woken) > 0 && t.notifyWake != nil {
+		t.notifyWake(woken, id)
+	}
 	return id, nil
+}
+
+// resolveFindingRace is the finding analogue of resolveRace: a confirmed
+// high/medium finding produced by a racing intent ends its group the same way.
+func (t *ToolSet) resolveFindingRace(nodeID int64) {
+	if t.notifyRace == nil || t.ts == nil {
+		return
+	}
+	out, err := t.ts.ResolveRaceForFinding(nodeID)
+	if err != nil || out == nil || !out.Won {
+		return
+	}
+	t.notifyRace(*out)
+}
+
+// resolveRace asks the host to resolve this fact's race group. No-op when the
+// fact's intent carries no race_group (the common case, and cheap: one indexed
+// lookup). A nil callback is fine in unit contexts.
+func (t *ToolSet) resolveRace(nodeID int64) {
+	if t.notifyRace == nil || t.ts == nil {
+		return
+	}
+	out, err := t.ts.ResolveRaceForWinner(nodeID)
+	if err != nil || out == nil || !out.Won {
+		return
+	}
+	t.notifyRace(*out)
 }
 
 // notifyLoot wakes the planner immediately for a new foothold/credential. These

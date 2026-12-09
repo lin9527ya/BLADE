@@ -84,10 +84,11 @@ WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[]) ORDER BY id FOR
 			kind       string
 			state      string
 			status     string
+			confidence string
 			external   bool
 		}
 		proofs := []proof{}
-		rows, err := tx.Query(`SELECT p.src_id,n.kind,n.state,COALESCE(f.status,''),COALESCE((p.attrs->>'external')::boolean,false)
+		rows, err := tx.Query(`SELECT p.src_id,n.kind,n.state,COALESCE(f.status,''),COALESCE(n.payload->>'confidence',''),COALESCE((p.attrs->>'external')::boolean,false)
 FROM exploration_edges p
 JOIN exploration_nodes n ON n.id=p.src_id AND n.exploration_id=p.exploration_id
 LEFT JOIN LATERAL (
@@ -100,7 +101,7 @@ ORDER BY p.src_id`, explorationID, goalID)
 		}
 		for rows.Next() {
 			var p proof
-			if err := rows.Scan(&p.evidenceID, &p.kind, &p.state, &p.status, &p.external); err != nil {
+			if err := rows.Scan(&p.evidenceID, &p.kind, &p.state, &p.status, &p.confidence, &p.external); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -117,7 +118,7 @@ ORDER BY p.src_id`, explorationID, goalID)
 				invalid = append(invalid, p.evidenceID)
 				continue
 			}
-			if err := validateProofEvidenceTx(tx, explorationID, goalID, p.evidenceID, p.kind, p.state, p.status, p.external, hasIntents); err != nil {
+			if err := validateProofEvidenceTx(tx, explorationID, goalID, p.evidenceID, p.kind, p.state, p.status, p.confidence, p.external, hasIntents); err != nil {
 				invalid = append(invalid, p.evidenceID)
 				continue
 			}

@@ -190,7 +190,7 @@ func (s *ExplorationStore) InReadSnapshot() bool   { return s.db.InReadSnapshot(
 func (v BlackboardVersion) RevisionString() string { return strconv.FormatInt(v.Revision, 10) }
 func (s *ExplorationStore) CountProjectionNodes(kind, state string, terminal bool) (int64, error) {
 	var n int64
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND ($3='' OR state=$3) AND (NOT $4 OR state IN ('done','negative','no_output','blocked','exhausted','stopped','out-of-scope'))`, s.expID, kind, state, terminal).Scan(&n)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND ($3='' OR state=$3) AND (NOT $4 OR state IN ('done','negative','no_output','blocked','exhausted','stopped','out-of-scope','race_lost'))`, s.expID, kind, state, terminal).Scan(&n)
 	return n, err
 }
 
@@ -208,7 +208,7 @@ func (s *ExplorationStore) CountAllProjectionNodes() (map[string]int64, error) {
   COUNT(*) FILTER (WHERE kind=$10 AND state='open'),
   COUNT(*) FILTER (WHERE kind=$10 AND state='running'),
   COUNT(*) FILTER (WHERE kind=$10 AND state='paused'),
-  COUNT(*) FILTER (WHERE kind=$10 AND state IN ('done','negative','no_output','blocked','exhausted','stopped','out-of-scope'))
+  COUNT(*) FILTER (WHERE kind=$10 AND state IN ('done','negative','no_output','blocked','exhausted','stopped','out-of-scope','race_lost'))
 FROM exploration_nodes
 WHERE exploration_id=$1`,
 		s.expID, KindGoal, KindHint, StateHintActive, KindFact, KindFinding,

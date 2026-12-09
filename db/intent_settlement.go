@@ -24,9 +24,14 @@ func (s *ExplorationStore) SettleIntent(id int64, state string, validated []int6
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE exploration_nodes SET state=$1,blocked_reason=NULLIF($2,''),content_version=content_version+1,lease_expires_at=NULL,completed_at=now(),payload=CASE WHEN jsonb_typeof($3::jsonb)='array' AND jsonb_array_length($3::jsonb)>0 THEN payload||jsonb_build_object('validated_asset_ids',$3::jsonb) ELSE payload END ||jsonb_build_object('last_outcome',$1::text) WHERE id=$4 AND exploration_id=$5 AND kind='intent' AND state='running'`, state, reason, string(raw), id, s.expID)
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state=$1,blocked_reason=NULLIF($2,''),content_version=content_version+1,lease_expires_at=NULL,completed_at=now(),payload=CASE WHEN jsonb_typeof($3::jsonb)='array' AND jsonb_array_length($3::jsonb)>0 THEN payload||jsonb_build_object('validated_asset_ids',$3::jsonb) ELSE payload END ||jsonb_build_object('last_outcome',$1::text) WHERE id=$4 AND exploration_id=$5 AND kind='intent' AND state='running'`, state, reason, string(raw), id, s.expID)
 	if err != nil {
 		return err
+	}
+	// 行已不是 running（典型：race 解析器刚把它落成 race_lost）时 UPDATE 命中 0 行。
+	// 必须如实报告，否则调用方会以为收尾成功——静默假成功正是本仓一贯要防的。
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return ErrIntentStateConflict
 	}
 	return tx.Commit()
 }

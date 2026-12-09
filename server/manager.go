@@ -3443,7 +3443,7 @@ func isCriticalTriggerKind(kind string) bool {
 	switch kind {
 	case "goal", "goal_deleted", "goal_abandoned", "goal_edited",
 		"hint", "finding", "contradiction", "foothold", "credential", "scope_request",
-		"reconcile", "requeued", "cancelled":
+		"reconcile", "requeued", "cancelled", "race_won":
 		return true
 	default:
 		return false
@@ -3791,6 +3791,40 @@ func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, a
 		return
 	}
 	t.notifyMidPriorityTrigger(ev)
+}
+
+// NotifyRaceWon records the single race resolution event and kicks both loops:
+// the planner should refocus (one sibling hypothesis just proved itself), and the
+// worker dispatcher should recycle the cancelled slots immediately.
+func (t *Task) NotifyRaceWon(o pgdb.RaceOutcome) {
+	if t == nil || o.WinnerIntentID <= 0 {
+		return
+	}
+	detail := fmt.Sprintf("赛马组 %q 已决出：意图 #%d 先产出证据，取消同组 %d 条分支",
+		o.Group, o.WinnerIntentID, len(o.Losers))
+	t.notifyImmediateTrigger(agent.TriggerEvent{
+		Kind: "race_won", IntentID: o.WinnerIntentID, FactID: o.WinnerNodeID,
+		Detail: detail, Summary: detail,
+	})
+	t.NotifyWorkers()
+}
+
+// NotifyWake reports intents whose payload.requires were just satisfied by a
+// fact/loot write (HoloCell 孢子唤醒). The intents are already back in state
+// 'open' (the flip committed with the evidence); this queues one mid-priority
+// trigger per wake so the planner sees the reactivated branches, and kicks the
+// worker dispatcher so they can be claimed without waiting for the next tick.
+func (t *Task) NotifyWake(wokenIntentIDs []int64, causeNodeID int64) {
+	if t == nil || len(wokenIntentIDs) == 0 {
+		return
+	}
+	for _, id := range wokenIntentIDs {
+		t.notifyMidPriorityTrigger(agent.TriggerEvent{
+			Kind: "wake", IntentID: id, FactID: causeNodeID,
+			Summary: fmt.Sprintf("休眠意图 #%d 的前置已满足，已转回待领", id),
+		})
+	}
+	t.NotifyWorkers()
 }
 
 // NotifyAsset records newly registered/updated assets without arming wall-clock timers.

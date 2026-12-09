@@ -145,6 +145,11 @@ func TestRetestActiveStatusLifecycle(t *testing.T) {
 		}
 		check("running", c.ID)
 		if terminal == "completed" {
+			// 复核结论必须有本次会话产生的观察：造一条工具执行活动模拟真实复核
+			// （db.verifyRetestEvidencePostsTx 会拒绝"零观察的 fixed/reproduced"）。
+			if _, err := s.m.pg.AppendConvActivity(c.ID, db.Activity{Kind: "tool_result", Tool: "Bash", Summary: "复测触发请求返回 200"}); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.m.pg.RecordFindingRetestResult(t.Context(), c.ID, "fixed", "summary", "proof"); err != nil {
 				t.Fatal(err)
 			}

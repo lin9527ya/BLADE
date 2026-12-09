@@ -72,8 +72,10 @@ func (s *ExplorationStore) ProveGoalWithOptions(goalID, evidenceID int64, reason
 	var sourceID, materialVersion int64
 	var findingID, findingVersion sql.NullInt64
 	var findingStatus sql.NullString
+	var evidenceConfidence string
 	var showReason bool
 	err = tx.QueryRow(`SELECT n.kind,n.exploration_id,n.state,n.proof_material_version,f.id,f.evidence_version,f.status,
+    COALESCE(n.payload->>'confidence',''),
     goal_review_reason_visible(n.kind,$3,n.payload,f.evidence)
 FROM exploration_nodes n LEFT JOIN LATERAL (
   SELECT id,evidence_version,status,evidence FROM findings WHERE n.kind='finding' AND node_id=n.id
@@ -86,7 +88,7 @@ WHERE n.id=$1 AND (
     JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
     WHERE owner.exploration_id=$2 AND owner.deleted_at IS NULL
   )
-) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &evidenceState, &materialVersion, &findingID, &findingVersion, &findingStatus, &showReason)
+) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &evidenceState, &materialVersion, &findingID, &findingVersion, &findingStatus, &evidenceConfidence, &showReason)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞/据点/凭据节点")
 	}
@@ -135,7 +137,7 @@ WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, 
 		return nil, err
 	}
 	effectiveExternal := opts.External || !hasIntents
-	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, effectiveExternal, hasIntents); err != nil {
+	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, evidenceConfidence, effectiveExternal, hasIntents); err != nil {
 		return nil, err
 	}
 
@@ -205,11 +207,19 @@ func goalHasLinkedIntentsTx(tx *sql.Tx, explorationID, goalID int64) (bool, erro
 // (up to 16 hops) unless the caller explicitly marks it external. A goal with no
 // linked intents has no branch to compare, so its proof is recorded as external
 // for review rather than rejected (legacy tasks remain provable).
-func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus string, external, hasIntents bool) error {
+//
+// confidence 是 fact 节点的 payload.confidence（observed/inferred/空=历史未标定）。
+// inferred 事实只允许当线索，不允许当目标证明——"我推断拿到了凭据"不等于拿到了。
+// 空值保持放行：升级前写入的历史事实没有这个字段，批量拒绝会把存量 met 目标
+// 全部误重开（发布说明另行点名）。
+func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus, confidence string, external, hasIntents bool) error {
 	switch kind {
 	case KindFact:
 		if state != "confirmed" {
 			return fmt.Errorf("证据事实 %d 状态是 %q：只有 confirmed 事实可以证明目标", evidenceID, state)
+		}
+		if strings.EqualFold(strings.TrimSpace(confidence), ConfidenceInferred) {
+			return fmt.Errorf("证据事实 %d 的 confidence 是 inferred（据现象推断，非直接观测）：推断不能证明目标——请补一条 observed 事实（带 evidence 或执行回执）再 prove_goal", evidenceID)
 		}
 	case KindFoothold, KindCredential:
 		if state != "active" {

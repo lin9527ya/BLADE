@@ -254,7 +254,63 @@ func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, ancho
 		return s.AddIntentGraph(payload, priority, anchors, origin, nil)
 	}
 	ensureIntentGoalDisposition(payload, origin)
-	return s.AddNode("intent", payload, priority, "open", origin, anchors)
+	// requires 未满足的意图直接以 waiting 落库：让它以 open 创建再等下一轮
+	// 收回，会给 frontier 一个可领取的窗口（见 HoloCell 休眠孢子）。
+	state, err := s.initialIntentState(payload)
+	if err != nil {
+		return 0, err
+	}
+	if state == StateIntentWaiting {
+		return s.addWaitingNode(payload, priority, origin, anchors)
+	}
+	return s.AddNode("intent", payload, priority, state, origin, anchors)
+}
+
+// addWaitingNode creates a waiting intent with a real time stamp in one
+// transaction (AddNode cannot express payload mutation, and writing a boolean
+// placeholder for waiting_since would make every downstream age calculation
+// read nonsense).
+func (s *ExplorationStore) addWaitingNode(payload map[string]any, priority int, origin string, anchors []int64) (int64, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1,'intent', jsonb_set($2::jsonb,'{waiting_since}',to_jsonb(now())), $3,$4,$5) RETURNING id`,
+		s.expID, string(raw), priority, StateIntentWaiting, origin).Scan(&id); err != nil {
+		return 0, err
+	}
+	for _, a := range anchors {
+		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
+}
+
+// initialIntentState 在事务外判定新意图的初始状态（AddIntent 的无 goal 分支用）。
+func (s *ExplorationStore) initialIntentState(payload map[string]any) (string, error) {
+	if _, ok := payload["requires"]; !ok {
+		return "open", nil
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	ready, err := s.intentReady(raw)
+	if err != nil {
+		return "", err
+	}
+	if ready {
+		return "open", nil
+	}
+	return StateIntentWaiting, nil
 }
 
 // IntentEdge is one lineage edge written atomically with a new intent. A zero
@@ -406,9 +462,18 @@ func (s *ExplorationStore) AddIntentGraph(payload map[string]any, priority int, 
 	}
 	defer tx.Rollback()
 	var id int64
+	// 初始状态由权威谓词在 SQL 里判定：requires 全部满足=open，否则=waiting。
+	// 与 AddIntent 的无 goal 分支共用同一 predicate，避免两处口径漂移。
 	if err := tx.QueryRow(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
-VALUES ($1,'intent',$2,$3,'open',$4) RETURNING id`,
+SELECT $1,'intent',
+       CASE WHEN ready THEN $2::jsonb
+            ELSE jsonb_set($2::jsonb,'{waiting_since}',to_jsonb(now())) END,
+       $3,
+       CASE WHEN ready THEN 'open' ELSE 'waiting' END,
+       $4
+FROM (SELECT blackboard_intent_ready($2::jsonb,$1) AS ready) r
+RETURNING id`,
 		s.expID, string(raw), priority, origin).Scan(&id); err != nil {
 		return 0, err
 	}
@@ -1286,7 +1351,7 @@ func (s *ExplorationStore) SoftDeleteIntent(id int64, reason string) (string, []
 // 显式提交，不在此自动清理范围内。
 func (s *ExplorationStore) softDeletePendingNonCleanupIntentsTx(tx *sql.Tx, reason string) ([]int64, error) {
 	rows, err := tx.Query(`SELECT id FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','paused')
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','paused','waiting')
   AND COALESCE(payload->>'cleanup','') <> 'true'
 ORDER BY id FOR UPDATE`, s.expID)
 	if err != nil {
@@ -1921,8 +1986,10 @@ func (s *ExplorationStore) countByKindFiltered(kind, q string) (int, error) {
 // stopped 也算：被终止的方向必须能被看见，否则会被当成「没派过」重派。
 func (s *ExplorationStore) CountFinishedIntents() (int, error) {
 	var n int
+	// 用常量而不是字面量：这份清单过去被抄成多处 SQL，加终态时漏改会让意图在某些
+	// 查询里继续显示为"进行中"（见 IntentTerminalStates 的注释）。
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','negative','out-of-scope','blocked','exhausted','stopped','no_output')`, s.expID).Scan(&n)
+WHERE exploration_id=$1 AND kind='intent' AND state IN `+IntentTerminalStatesSQL, s.expID).Scan(&n)
 	return n, err
 }
 
@@ -1956,7 +2023,7 @@ const intentClaimableSQL = `(
     JOIN exploration_nodes prerequisite
       ON prerequisite.id=e.dst_id AND prerequisite.exploration_id=e.exploration_id
     WHERE e.exploration_id=n.exploration_id AND e.src_id=n.id AND e.rel='depends_on'
-      AND prerequisite.state IN ('open','running','paused')
+      AND prerequisite.state IN ('open','running','paused','waiting')
   )
 )`
 
@@ -1966,6 +2033,7 @@ type IntentDispatch struct {
 	Open      int
 	Running   int
 	Paused    int
+	Waiting   int // 休眠等前置（HoloCell 孢子）：不可领、不占槽位，唤醒后转 open
 	Claimable int
 	Blocked   int
 }
@@ -1978,9 +2046,10 @@ func (s *ExplorationStore) IntentDispatchSnapshot() (IntentDispatch, error) {
   COUNT(*) FILTER (WHERE n.state='open'),
   COUNT(*) FILTER (WHERE n.state='running'),
   COUNT(*) FILTER (WHERE n.state='paused'),
+  COUNT(*) FILTER (WHERE n.state='waiting'),
   COUNT(*) FILTER (WHERE n.state='open' AND `+intentClaimableSQL+`)
 FROM exploration_nodes n
-WHERE n.exploration_id=$1 AND n.kind='intent'`, s.expID).Scan(&out.Open, &out.Running, &out.Paused, &out.Claimable)
+WHERE n.exploration_id=$1 AND n.kind='intent'`, s.expID).Scan(&out.Open, &out.Running, &out.Paused, &out.Waiting, &out.Claimable)
 	if err != nil {
 		return out, err
 	}
@@ -2028,7 +2097,7 @@ func (s *ExplorationStore) ListBlockedOpenIntents(limit int) ([]BlockedOpenInten
       SELECT 1 FROM exploration_edges e
       JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
       WHERE e.exploration_id=n.exploration_id AND e.src_id=n.id AND e.rel='depends_on'
-        AND d.state IN ('open','running','paused')
+        AND d.state IN ('open','running','paused','waiting')
     )
   ORDER BY n.priority DESC, n.id ASC
   LIMIT $2
@@ -2039,7 +2108,7 @@ JOIN exploration_edges e
   ON e.exploration_id=$1 AND e.src_id=b.id AND e.rel='depends_on'
 JOIN exploration_nodes d
   ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
-WHERE d.state IN ('open','running','paused')
+WHERE d.state IN ('open','running','paused','waiting')
 ORDER BY b.id, d.id`, s.expID, limit)
 	if err != nil {
 		return nil, err
@@ -2095,7 +2164,7 @@ JOIN exploration_nodes d
   ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
   AND COALESCE(n.payload->>'depends_on_mode','advisory')='strict'
-  AND d.state IN ('open','running','paused')
+  AND d.state IN ('open','running','paused','waiting')
 GROUP BY n.id
 ORDER BY n.id`, s.expID)
 	if err != nil {
@@ -2142,7 +2211,7 @@ func (s *ExplorationStore) DependencyActiveSources(sourceIDs []int64) (map[int64
 FROM exploration_edges e
 JOIN exploration_nodes p ON p.id=e.dst_id AND p.exploration_id=e.exploration_id
 WHERE e.exploration_id=$1 AND e.rel='depends_on' AND e.src_id = ANY($2)
-  AND p.state IN ('open','running','paused')`, s.expID, sourceIDs)
+  AND p.state IN ('open','running','paused','waiting')`, s.expID, sourceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -2806,9 +2875,9 @@ func (s *ExplorationStore) RouteDistribution(limit int) ([]RouteStat, error) {
 )
 SELECT `+intentRouteSQL+` AS route,
   COUNT(*) AS intents,
-  COUNT(*) FILTER (WHERE n.state IN ('open','paused')) AS open,
+  COUNT(*) FILTER (WHERE n.state IN ('open','paused','waiting')) AS open,
   COUNT(*) FILTER (WHERE n.state='running') AS running,
-  COUNT(*) FILTER (WHERE n.state NOT IN ('open','running','paused','deleted')) AS done
+  COUNT(*) FILTER (WHERE n.state NOT IN ('open','running','paused','waiting','deleted')) AS done
 FROM exploration_nodes n LEFT JOIN parents p ON p.dst_id=n.id
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state<>'deleted'
 GROUP BY route
@@ -2985,14 +3054,16 @@ func (s *ExplorationStore) ClaimPausedIntent(id int64, fromState, slot string, t
 }
 
 // HasActiveIntent reports whether this exploration has any intent still in play
-// (state open OR running). It is a liveness/terminal check, not the first-round
-// kick signal: with strict dependencies, "open" can exist while nothing is
-// claimable. Use HasDispatchableIntent for "worker has something to do"; this
-// method remains the fallback when the dispatch snapshot cannot be read.
+// (state open, running, or waiting). waiting counts: an intent waiting on unmet
+// prerequisites is not finished — treating it as drained would let the task be
+// declared done while a scheduled branch has yet to wake. It is a liveness check,
+// not the first-round kick signal: with strict dependencies, "open" can exist
+// while nothing is claimable. Use HasDispatchableIntent for "worker has something
+// to do"; this method remains the fallback when the dispatch snapshot cannot be read.
 func (s *ExplorationStore) HasActiveIntent() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running'))`, s.expID).Scan(&exists)
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','waiting'))`, s.expID).Scan(&exists)
 	return exists, err
 }
 
@@ -4112,7 +4183,7 @@ func (s *ExplorationStore) HasActiveCleanupIntent() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(
 SELECT 1 FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused')
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused','waiting')
   AND payload->>'cleanup' = 'true')`, s.expID).Scan(&exists)
 	return exists, err
 }

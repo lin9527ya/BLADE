@@ -51,6 +51,8 @@ const STATE_OPTIONS = [
   { value: "open_proof_gap", label: "待补证" },
   { value: "negative", label: "已测（未发现）" },
   { value: "no_output", label: "无产出" },
+  { value: "waiting", label: "等待前置" },
+  { value: "race_lost", label: "赛马落选" },
   { value: "deleted", label: "已删除" },
   { value: "active", label: "在手" },
   { value: "lost", label: "已丢失" },

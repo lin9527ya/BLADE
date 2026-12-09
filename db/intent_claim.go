@@ -91,6 +91,34 @@ func (s *ExplorationStore) ClaimNode(ctx context.Context, id int64, owner, expec
 	if n.State != expected {
 		return nil, nil
 	}
+	// requires 兜底门控：前置在意图创建后被 supersede/dismiss 掉时，意图可能仍是
+	// open（例如它创建时前置就满足了）。Frontier 只是提示，ClaimNode 是权威——
+	// 这里再问一次权威谓词，未就绪就转 waiting 并返回 nil（不占槽位，等唤醒）。
+	// 只在 expected='open' 时生效：暂停/恢复等其它 CAS 目标不该被前置条件拦截。
+	if expected == "open" {
+		var hasRequires bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(payload ? 'requires',false) FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, id, s.expID).Scan(&hasRequires); err != nil {
+			return nil, err
+		}
+		if hasRequires {
+			var ready bool
+			if err := tx.QueryRowContext(ctx, `SELECT blackboard_intent_ready(payload,$2) FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, id, s.expID).Scan(&ready); err != nil {
+				return nil, err
+			}
+			if !ready {
+				if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+SET state='waiting', payload = payload || jsonb_build_object('waiting_since', to_jsonb(now())),
+    content_version=content_version+1
+WHERE id=$1 AND exploration_id=$2 AND state='open'`, id, s.expID); err != nil {
+					return nil, err
+				}
+				if err := tx.Commit(); err != nil {
+					return nil, err
+				}
+				return nil, nil
+			}
+		}
+	}
 	session := logicalSessionForClaim(n, s.expID, owner)
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "blade.logical-session:"+session); err != nil {
 		return nil, err

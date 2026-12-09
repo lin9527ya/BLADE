@@ -91,6 +91,7 @@ func TestRetestAtomicDeduplicationAndHistory(t *testing.T) {
 	if err := d.RecordFindingRetestResult(ctx, 0, "fixed", "summary", "proof"); !errors.Is(err, ErrRetestNotRunning) {
 		t.Fatal("unscoped write accepted", err)
 	}
+	appendRetestObservation(t, d, *r.ConversationID, "复测触发请求返回 400")
 	for range 2 {
 		if err := d.RecordFindingRetestResult(ctx, *r.ConversationID, "fixed", "修复验证通过", "正常对照可用，原触发条件失效"); err != nil {
 			t.Fatal(err)
@@ -211,6 +212,9 @@ func TestRetestFixedTriageOnlyAfterSuccessfulCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.verdict != "" {
+				if tc.verdict == "fixed" || tc.verdict == "reproduced" {
+					appendRetestObservation(t, d, c.ID, "复测请求回显")
+				}
 				if err := d.RecordFindingRetestResult(t.Context(), c.ID, tc.verdict, "summary", "proof"); err != nil {
 					t.Fatal(err)
 				}
@@ -238,5 +242,16 @@ func TestRetestFixedTriageOnlyAfterSuccessfulCompletion(t *testing.T) {
 				t.Fatal("replayed completion overwrote triage", err, f)
 			}
 		})
+	}
+}
+
+// appendRetestObservation fabricates one tool result inside the retest
+// conversation. Since v0.9.43 a fixed/reproduced verdict requires evidence
+// produced by the review itself (see verifyRetestEvidencePostsTx), so tests
+// that stage such a verdict without a live agent must record one observation.
+func appendRetestObservation(t *testing.T, d *DB, convID int64, summary string) {
+	t.Helper()
+	if _, err := d.AppendConvActivity(convID, Activity{Kind: "tool_result", Tool: "Bash", Summary: summary}); err != nil {
+		t.Fatal(err)
 	}
 }

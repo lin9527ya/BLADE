@@ -614,7 +614,7 @@ SELECT r.route,
   COUNT(*) FILTER (WHERE r.state='open') AS open,
   COUNT(*) FILTER (WHERE r.state='running') AS running,
   COUNT(*) FILTER (WHERE r.state='paused' AND r.park_reason=$3) AS paused_deferred,
-  COUNT(*) FILTER (WHERE r.state NOT IN ('open','running','paused','deleted')) AS done,
+  COUNT(*) FILTER (WHERE r.state NOT IN ('open','running','paused','waiting','deleted')) AS done,
   COUNT(*) FILTER (WHERE r.state='no_output') AS no_output,
   COUNT(*) FILTER (WHERE r.state='negative') AS negative,
   COALESCE(SUM(y.findings),0)::int AS findings,
@@ -834,7 +834,7 @@ recent_settled AS (
     ROW_NUMBER() OVER (PARTITION BY r.route ORDER BY r.id DESC) AS rn
   FROM routed r
   LEFT JOIN yields y ON y.intent_id=r.id
-  WHERE r.state NOT IN ('open','running','paused','deleted')
+  WHERE r.state NOT IN ('open','running','paused','waiting','deleted')
 ),
 streaks AS (
   SELECT route,

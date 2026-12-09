@@ -215,17 +215,55 @@ func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
+		n, err := res.RowsAffected()
+		if err != nil {
 			return err
-		} else if n == 0 {
+		}
+		if n == 0 {
+			// 状态校验优先：会话不在跑时，调用方要的答案是 ErrRetestNotRunning，
+			// 不该被证据新鲜度错误盖掉。
 			return ErrRetestNotRunning
 		}
-		return nil
+		// 证据新鲜度：UPDATE 已成功；校验失败时事务整体回滚，结论不会半写。
+		var retestID int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM finding_retests WHERE conversation_id=$1`, conversationID).Scan(&retestID); err != nil {
+			return err
+		}
+		return verifyRetestEvidencePostsTx(tx, retestID, conversationID, verdict)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRetestNotRunning
 	}
 	return err
+}
+
+// verifyRetestEvidencePostsTx enforces the review's evidence-freshness rule:
+// a "reproduced" or "fixed" verdict must be backed by at least one tool result
+// recorded in THIS retest conversation AFTER it started. Old material quoted
+// from the snapshot cannot prove "still broken" or "now fixed" — it only proves
+// what the original report said, which is exactly what the review is supposed
+// to check for itself.
+//
+// inconclusive is exempt: its contract is "I looked and could not confirm", and
+// an empty-evidence inconclusive is the honest outcome when the environment
+// blocks the test entirely (the evidence text still has to explain why, which
+// RecordFindingRetestResult already enforces).
+func verifyRetestEvidencePostsTx(tx *sql.Tx, retestID int64, conversationID int64, verdict string) error {
+	if verdict != "reproduced" && verdict != "fixed" {
+		return nil
+	}
+	var posts int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM conversation_activities ca
+JOIN finding_retests r ON r.conversation_id=ca.conversation_id AND r.id=$1
+WHERE ca.conversation_id=$2 AND ca.kind IN ('tool_use','tool_result')
+  AND ca.created_at >= COALESCE(r.started_at, r.created_at)`, retestID, conversationID).Scan(&posts)
+	if err != nil {
+		return err
+	}
+	if posts == 0 {
+		return errors.New("复测结论缺乏本次复核产生的观察：reproduced/fixed 至少需要一条本次会话开始后的工具执行记录；没有就如实写 inconclusive 并说明阻塞")
+	}
+	return nil
 }
 
 // FinishFindingRetest seals the result. Cancellation/failure takes precedence

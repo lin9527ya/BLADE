@@ -773,7 +773,7 @@ UPDATE tasks
  WHERE id = $1 AND status NOT IN `+TerminalStatusSQL()+`
    AND NOT paused AND NOT queued AND deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM exploration_nodes g WHERE g.exploration_id=tasks.exploration_id AND g.kind='goal' AND g.state='open')
-   AND NOT EXISTS (SELECT 1 FROM exploration_nodes i WHERE i.exploration_id=tasks.exploration_id AND i.kind='intent' AND i.state IN ('open','running','paused'))
+   AND NOT EXISTS (SELECT 1 FROM exploration_nodes i WHERE i.exploration_id=tasks.exploration_id AND i.kind='intent' AND i.state IN ('open','running','paused','waiting'))
 RETURNING COALESCE(exploration_id, 0)`, id).Scan(&expID)
 	if err == sql.ErrNoRows {
 		return false, nil

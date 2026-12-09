@@ -1331,6 +1331,8 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
 	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
 	wk.SetNotifyFact(t.NotifyFact)
+	wk.SetNotifyWake(t.NotifyWake)
+	wk.SetNotifyRace(s.wireNotifyRace(t))
 	wk.SetNotifyAsset(t.NotifyAsset)
 	wk.SetProxyFunc(func() (string, string) { return s.m.ProxySnapshotForTask(t.ID) })
 	wk.SetCompactionLLM(compactorRuntime.compactionLLM)
@@ -1550,4 +1552,27 @@ func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *int64) db.
 		Mode: "manual", Reason: "用户手动切换任务 LLM", Previous: previous, Next: next,
 	}})
 	return s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "llm_switch", Summary: summary, Detail: summary, Metadata: metadata})
+}
+
+// wireNotifyRace binds a race resolution to this task: record the single race_won
+// trigger and cancel the losing worker runs. Cancellation reuses the engine's
+// named-cause path (cancelWork) plus the long-task cancel, exactly like the
+// planner's kill_work — the DB rows are already race_lost, so runIntent's
+// AbortRaceLost short-circuit keeps the settlement from writing a second state.
+func (s *Server) wireNotifyRace(t *Task) func(o db.RaceOutcome) {
+	return func(o db.RaceOutcome) {
+		if !o.Won || len(o.Losers) == 0 {
+			return
+		}
+		t.NotifyRaceWon(o)
+		if s.engine == nil {
+			return
+		}
+		for _, id := range o.Losers {
+			s.engine.cancelWork(id, agent.AbortRaceLost)
+			if ex := s.m.Executions(); ex != nil {
+				ex.CancelForIntent(context.Background(), id, fmt.Sprintf("赛马落选：同组意图 #%d 已先产出证据", o.WinnerIntentID))
+			}
+		}
+	}
 }

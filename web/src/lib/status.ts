@@ -50,6 +50,12 @@ const intent: Record<string, StatusMeta> = {
   stopped: { label: "已停止", tone: "slate" },
   // deleted = 用户假删除了该意图（保留节点与血缘，删除原因见 delete_reason 字段）。
   deleted: { label: "已删除", tone: "slate" },
+  // waiting = 休眠等前置（HoloCell 孢子）：前置事实/凭据满足后由宿主自动转回待领。
+  // 等待不是故障，也不是结论——amber 表示"还欠条件"。
+  waiting: { label: "等待前置", tone: "amber" },
+  // race_lost = 同 race_group 的兄弟分支先产出获胜证据，本条被宿主取消。
+  // 已有产出全部保留；它不是"没测成"，而是"这条假设被先验者取代"。
+  race_lost: { label: "赛马落选", tone: "slate" },
 };
 
 const task: Record<string, StatusMeta> = {

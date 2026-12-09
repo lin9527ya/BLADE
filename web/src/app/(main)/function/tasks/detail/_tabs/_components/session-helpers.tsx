@@ -156,6 +156,10 @@ export function statusIcon(status: SessionStatus) {
       return <CircleDashedIcon className="size-3.5 text-muted-foreground" />;
     case "deleted": // 用户假删除
       return <CircleSlashIcon className="size-3.5 text-muted-foreground" />;
+    case "waiting": // 休眠等前置：不是故障，等条件满足后自动唤醒
+      return <ClockIcon className="size-3.5 text-amber-500 dark:text-amber-400" />;
+    case "race_lost": // 赛马落选：被同组先证者取代，已有产出保留
+      return <CircleSlashIcon className="size-3.5 text-slate-500 dark:text-slate-400" />;
     case "idle": // 固定槽位空闲
       return <CircleDashedIcon className="size-3.5 text-muted-foreground/60" />;
     default: {
@@ -330,6 +334,10 @@ export function intentStatus(state: string): SessionStatus {
       return "negative";
     case "out-of-scope": // 范围外
       return "out-of-scope";
+    case "waiting": // 休眠等前置（不可领，但也不是在执行）
+      return "waiting";
+    case "race_lost": // 同组先证者胜出，本条已被取消
+      return "race_lost";
     default: // running
       return "running";
   }

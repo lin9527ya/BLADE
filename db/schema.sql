@@ -280,7 +280,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     CONSTRAINT ck_node_kind CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest','foothold','credential','detection','artifact','footprint','ad_object','cloud_object')),
     CONSTRAINT ck_node_state CHECK (
         (kind='begin'   AND state IN ('open')) OR
-        (kind='intent'  AND state IN ('open','running','paused','done','negative','out-of-scope','blocked','exhausted','stopped','no_output','deleted')) OR
+        (kind='intent'  AND state IN ('open','running','paused','waiting','done','negative','out-of-scope','blocked','exhausted','stopped','no_output','deleted','race_lost')) OR
         (kind='goal'    AND state IN ('open','met','abandoned')) OR
         (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
         (kind='finding' AND state IN ('confirmed','dismissed','ruled_out','open_proof_gap')) OR
@@ -347,7 +347,8 @@ END $$;
 -- 'deleted' (intent soft-delete rev), 'negative' (intent semantic-outcome rev),
 -- 'ruled_out' (finding candidate-closure rev), 'foothold' (战果 rev), 'not_triggered' (检测 rev),
 -- 'ad_object' (AD rev), 'removed' (遗留物 rev), 'cloud_object' (云对象 rev) branches,
--- or 'no_output' (跑完但什么都没写回的意图 rev).
+-- 'no_output' (跑完但什么都没写回的意图 rev), 'waiting' (休眠等前置 rev),
+-- or 'race_lost' (赛马落败 rev).
 DO $$
 BEGIN
     IF EXISTS (
@@ -365,12 +366,16 @@ BEGIN
                OR pg_get_constraintdef(oid) NOT LIKE '%ad_object%'
                OR pg_get_constraintdef(oid) NOT LIKE '%cloud_object%'
                OR pg_get_constraintdef(oid) NOT LIKE '%no_output%'
-               OR pg_get_constraintdef(oid) NOT LIKE '%footprint%')
+               OR pg_get_constraintdef(oid) NOT LIKE '%footprint%'
+               -- waiting（休眠等前置）/ race_lost（赛马落败）是本轮新增的意图状态。
+               -- race_lost 必须用全词匹配：foothold/credential 已有 'lost' 状态，'%lost%' 会误判为已包含。
+               OR pg_get_constraintdef(oid) NOT LIKE '%waiting%'
+               OR pg_get_constraintdef(oid) NOT LIKE '%race_lost%')
     ) THEN
         ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_state;
         ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_state CHECK (
             (kind='begin'   AND state IN ('open')) OR
-            (kind='intent'  AND state IN ('open','running','paused','done','negative','out-of-scope','blocked','exhausted','stopped','no_output','deleted')) OR
+            (kind='intent'  AND state IN ('open','running','paused','waiting','done','negative','out-of-scope','blocked','exhausted','stopped','no_output','deleted','race_lost')) OR
             (kind='goal'    AND state IN ('open','met','abandoned')) OR
             (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
             (kind='finding' AND state IN ('confirmed','dismissed','ruled_out','open_proof_gap')) OR
@@ -397,6 +402,14 @@ CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploratio
     WHERE kind='intent' AND state='open';
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier_order ON exploration_nodes(exploration_id, priority DESC, id ASC)
     WHERE kind='intent' AND state='open';
+-- 休眠意图（等前置）：唤醒扫描按探索过滤，通常 0-2 条。
+CREATE INDEX IF NOT EXISTS idx_expnodes_waiting
+    ON exploration_nodes(exploration_id)
+    WHERE kind='intent' AND state='waiting';
+-- 赛马反查：同探索同组的活跃意图。组由 planner 显式标注，单任务基数很小。
+CREATE INDEX IF NOT EXISTS idx_expnodes_race_group
+    ON exploration_nodes(exploration_id, (payload->>'race_group'))
+    WHERE kind='intent' AND payload ? 'race_group';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

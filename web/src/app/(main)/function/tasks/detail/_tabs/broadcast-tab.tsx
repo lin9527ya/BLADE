@@ -204,6 +204,8 @@ const STATE_FILTER_OPTIONS = [
   { value: "blocked", label: "执行出错" },
   { value: "exhausted", label: "预算耗尽" },
   { value: "no_output", label: "无产出" },
+  { value: "waiting", label: "等待前置" },
+  { value: "race_lost", label: "赛马落选" },
   { value: "deleted", label: "已删除" },
   { value: "active", label: "在手/生效中" },
   { value: "lost", label: "已丢失" },

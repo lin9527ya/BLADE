@@ -670,6 +670,18 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）提交了意图提案 fact #%d：%s。提案只是候选方向，不会自动成为意图；先核对依据，再决定是否 add_intent。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
 		case "candidate_finding":
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）报告了候选 finding（节点 #%d）：%s。候选未经确认，不得据此 prove_goal、判定路线高产或立即加深；先验证/补证，覆盖判断以 confirmed/high/复测 reproduced 为准。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
+		case "race_won":
+			// 赛马已决出：这是"结论级"事件，同一障碍的其余假设已被宿主取消。
+			// 这里的要点是让 planner 知道不要再重派被取消的分支，也不要
+			// 把落败者已有的观察当废料——它们仍然在图上、仍然可以支撑后续。
+			detail := strings.TrimSpace(ev.Detail)
+			if detail == "" {
+				detail = fmt.Sprintf("意图 #%d 赢得赛马组", ev.IntentID)
+			}
+			b.WriteString(fmt.Sprintf("\n- 【赛马已决出】%s。获胜意图 #%d（%s）先产出了通过证据门的证据；同组其它活态分支已被宿主标记为 race_lost（不是失败：它们已写入的事实/发现全部保留，只是不再继续）。请据此收敛焦点、不要再重派被取消的假设；如需复核落败方向，新建意图并说明条件变化。", detail, ev.IntentID, intentSummary(ts, ev.IntentID)))
+		case "wake":
+			// 休眠意图被唤醒：它一直挂在图上，只是此前前置未满足。不要把它当成新派的方向。
+			b.WriteString(fmt.Sprintf("\n- 【休眠意图已唤醒】意图 #%d（%s）：%s。这是此前就存在的方向，前置条件刚被新事实/战果满足，现已转回待领；请直接让它被领取，不要重复 add_intent。", ev.IntentID, intentSummary(ts, ev.IntentID), clipLine(ev.Summary, 200)))
 		case "finding":
 			if ev.IntentID > 0 {
 				b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 报告了一个已确认 finding：%s。确认成果才可作为收敛/加深依据。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.Detail))
@@ -1033,7 +1045,9 @@ const adaptiveFocusBlock = `
 - 一旦出现 confirmed high/critical 漏洞、foothold、凭据或高价值能力突破，立即调用 set_exploration_focus(mode="deepen", ...) 锁定热链，并用 reprioritize_intents 将深挖链提到 priority=8-10、将暂不紧急的备选侦察暂缓(action="park")或将已过时低效旧支线永久封存(action="retire")，把主力并发集中打穿最优链路（confirmed low/info 仅作线索旁证，不构成 deepen 突破）。**但 deepen 只是优先级聚焦，不是让剩余 Worker 空转或单路线独占全盘的理由**：多并发（workers>=3）时调度器会强制为非主链保留广度槽位，且当主链当前可执行腿少于 workers（` + "`idle_workers > 0`" + `）且目标未达成时（系统在空闲超 90 秒后也会自动解冻 ` + "`paused_deferred`" + ` 支线），应主动通过补派独立高价值次优分支（priority=5-7）或 ` + "`resume`" + ` 维持双轨探索；并发满载后在事实自然分叉且未过载时保留 1–standby_target（deepen 为 ` + "`clamp(workers/2,1,2)`" + `）条高信号下一跳作待领缓冲，可消除换手空泡。但严禁在无新路径时虚构无目标关联的报告整理/复核凑数填充闲置槽。
 - **探索期广度下限（代码持有）**：先看 frontier_budget.breadth_deficit / breadth_live_routes / breadth_dominant_route。breadth_deficit > 0 表示当前有并发容量（或主导路线已接近占满）但只有一条活跃路线，调度器的广度槽位没有可提升的候选。除非本轮确实在等外部条件、被授权范围/操作约束阻塞，或所有未覆盖方向都被前置依赖封死，否则本轮新增意图中**至少 1 条**必须是不同 route/mechanism/risk_area 的独立方向（priority 5–7，尽量带 asset_ids），不得用报告整理、复核、空泛“侦察一下”凑数；若无法补出合法方向，必须写清具体阻塞依据。deepen 下仍保留这条下限；只有刚出现 confirmed high/critical/foothold/credential 且主链确有可执行腿时，可先打主链，但仍保留调度器的广度槽位。
 - 若 drift.focus_age_min >= 15 且近期仍无新突破或目标进展（或主路线因连续 5 次无产出触发动量冷却），必须主动审视当前 deepen 是否陷入空转：要么补充新分叉，要么切回 mode="explore" 恢复高信号 paused_deferred 支线，并将长期无产出的旧支线设为 action="retire"（连续深挖达 40 分钟系统也会自动切回 explore 复盘）。
-- 若 frontier_budget.overloaded=true（或达到硬上限），严禁继续堆叠常规泛侦察：仅挑选能直接成链的 Top-K 突破入队，其余边缘线索留在 leads；本轮只做 reprioritize_intents / focus 收敛不调用 add_intent 是标准正确做法。焦点链路耗尽且目标未达成时，切回 mode="explore" 并恢复备份支线。`
+- 若 frontier_budget.overloaded=true（或达到硬上限），严禁继续堆叠常规泛侦察：仅挑选能直接成链的 Top-K 突破入队，其余边缘线索留在 leads；本轮只做 reprioritize_intents / focus 收敛不调用 add_intent 是标准正确做法。焦点链路耗尽且目标未达成时，切回 mode="explore" 并恢复备份支线。
+- **休眠意图不是没方向（代码持有）**：frontier_budget.waiting_intents / waiting_intent_list 是"方向已写好、在等前置"的意图。它们不可领取是设计如此；不要在 frontier 变空时把同一条方向再加一遍（新意图会再次进入 waiting，白烧一轮）。要推进的是**前置**：补一条能产出该前置事实/凭据的意图，或用 add_intent.requires 明确表达依赖；如果等了很久前置都不来，考虑放弃该方向而不是复制它。唤醒后你会收到 kind=wake 的触发。
+- **赛马是期权，不是重复（代码持有）**：当同一障碍存在 2–4 个**互斥且都可独立验证**的假设时，把它们作为同一批意图提交、共用一个 add_intent.race_group（组名自定，建议含对象与机理，如 sqli:login-endpoint），每条假设一条意图并写清"什么观察能判别我"。它们并行跑，**首个产出 observed+positive 事实或 confirmed 中/高危 finding 的意图获胜**，其余活态成员被宿主取消为 race_lost（已有产出保留）。因此：不要把同一条方向拆成多条塞进一个组，也不要把不同 URL 的同类测试硬编成一组（那只是复制劳动）；组内成员必须是"先验者胜出后其余确实没有继续价值"的关系。落败分支会被触发告知，不要重派；条件变了再新建意图并说明变化。`
 
 // blackboardViewBlock is code-owned: the editable body predates the bounded view
 // and still says the situation is the complete graph. Keep the distinction in
@@ -1791,10 +1805,14 @@ func TriggerPriority(kind string) int {
 	switch kind {
 	case "human_chat":
 		return 4
-	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "hint", "finding", "contradiction", "scope_request":
+	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "hint", "finding", "contradiction", "scope_request", "race_won":
 		return 3
-	case "capability_fact", "lead_fact", "proposal", "foothold", "credential", "supersede":
+	// race_won：赛马已决出，同组兄弟被取消——这是结论级事件（等同 finding 的信息量），
+	// 立即可唤醒并入档，不必等下一批。
+	case "capability_fact", "lead_fact", "proposal", "foothold", "credential", "supersede", "wake":
 		return 2
+	// wake：休眠意图的前置刚被满足、已转回 open。比普通 fact 重要（它解锁了
+	// 一条已经写好的方向），但不必立即打断——mid 去抖即可，worker 侧另有 NotifyWorkers。
 	case "facts_batch", "assets_batch", "fact", "asset":
 		return 0
 	case "candidate_finding", "surface_fact", "candidate_closed", "open_proof_gap", "attack_chain_hint":

@@ -28,9 +28,11 @@ const STATE_LABEL: Record<string, string> = {
   done: "完成",
   running: "进行中",
   open: "未领取",
+  waiting: "等待前置",
   blocked: "阻塞",
   exhausted: "穷尽",
   no_output: "无产出",
+  race_lost: "赛马落选",
 };
 
 const MATRIX_LABEL: Record<string, string> = {

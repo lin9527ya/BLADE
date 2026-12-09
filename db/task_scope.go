@@ -581,6 +581,10 @@ tested AS (
   FROM exploration_anchors ea
   JOIN exploration_nodes en ON en.id = ea.node_id
   WHERE en.exploration_id = $2 AND en.kind = 'fact'
+    -- inferred 事实只是"据现象推断"，不是真的测过：让它把资产标成已测
+    -- 会把"没验过的东西"从待测清单里抹掉。历史为空（未标定）的保持计入，
+    -- 否则升级会让所有老任务的覆盖度一次性倒退回 0。
+    AND COALESCE(en.payload->>'confidence','') <> 'inferred'
 )`
 
 // CoverageMatrixCell is one (in-scope asset × risk area) cell of the coverage matrix.
@@ -671,7 +675,8 @@ ORDER BY ea.asset_id, area, en.id`, taskID, s.expID)
 		}
 		// 已删除（drop_intent/UI 取消）与已停止（kill/stop）的意图既不是"进行中"、也不是"测过"：
 		// 落进 default 会让那一格永远显示"在跑"，既误导人也不反映真实覆盖。直接不参与矩阵。
-		if state == "deleted" || state == "stopped" {
+		// race_lost（被同组先证者取代）同理：它没有跑完这条假设，也不该显示为在跑。
+		if state == "deleted" || state == "stopped" || state == "race_lost" {
 			continue
 		}
 		ai, ok := index[assetID]

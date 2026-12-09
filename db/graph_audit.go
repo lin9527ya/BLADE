@@ -84,9 +84,9 @@ var allowedStatesByKind = map[string]map[string]bool{
 }
 
 var intentStates = map[string]bool{
-	"open": true, "running": true, "paused": true, "done": true, "negative": true,
+	"open": true, "running": true, "paused": true, "waiting": true, "done": true, "negative": true,
 	"out-of-scope": true, "blocked": true, "exhausted": true, "stopped": true,
-	"no_output": true, "deleted": true,
+	"no_output": true, "deleted": true, "race_lost": true,
 }
 
 // AuditGraph 对当前 exploration 做一次只读体检。
@@ -308,7 +308,7 @@ WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open' AND coalesce(n.
   AND NOT EXISTS (
       SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
       WHERE e.exploration_id=n.exploration_id AND e.src_id=n.id AND e.rel='depends_on'
-        AND d.state IN ('open','running','paused'))
+        AND d.state IN ('open','running','paused','waiting'))
 ORDER BY n.id`
 	rows, err := s.db.Query(q, s.expID, int64((2 * IntentLeaseTTL).Seconds()))
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *ExplorationStore) auditDeadDependencies(add func(GraphIssue)) error {
 JOIN exploration_edges e ON e.exploration_id=n.exploration_id AND e.src_id=n.id AND e.rel='depends_on'
 JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=n.exploration_id
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
-  AND d.state IN ('out-of-scope','blocked','exhausted','stopped','no_output','deleted')
+  AND d.state IN ('out-of-scope','blocked','exhausted','stopped','no_output','deleted','race_lost')
 ORDER BY n.id, d.id`
 	rows, err := s.db.Query(q, s.expID)
 	if err != nil {

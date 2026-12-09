@@ -579,11 +579,18 @@ func (t *ToolSet) requestScopeExpansion() actool.CoreTool {
 			if strings.TrimSpace(a.Evidence) != "" {
 				detail += "\n原始证据：" + strings.TrimSpace(a.Evidence)
 			}
+			// 扩面请求的 evidence 可以留空（planner 只拿"疑似越界"这一观察去复核）。
+			// 没有证据就不能声称 observed——否则它会成为目标证明/覆盖率的合法依据。
+			evidence := strings.TrimSpace(a.Evidence)
+			confidence := "inferred"
+			if evidence != "" {
+				confidence = "observed"
+			}
 			id, err := t.recordOneFact(factItem{
 				Summary:    summary,
 				Detail:     detail,
-				Evidence:   strings.TrimSpace(a.Evidence),
-				Confidence: "observed",
+				Evidence:   evidence,
+				Confidence: confidence,
 				Polarity:   "inconclusive",
 				Enables:    []string{"info"},
 				NotifyKind: "scope_request",

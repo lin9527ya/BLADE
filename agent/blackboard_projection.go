@@ -523,6 +523,11 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	if len(pausedNodes) > 0 {
 		out["paused_intents"] = slimIntentNodes(pausedNodes, parents)
 	}
+	// 休眠意图也要给明细：只有计数的话，planner 看不出它在等哪条前置，
+	// 也就无法判断是该补前置、改写 requires，还是放弃这条方向。
+	if waitingNodes, _ := t.ts.ListByKindState(db.KindIntent, db.StateIntentWaiting, 8); len(waitingNodes) > 0 {
+		out["waiting_intent_list"] = slimIntentNodes(waitingNodes, parents)
+	}
 	// Delta rounds used to omit finished intents entirely; a direction that just
 	// ended then looked "never dispatched" and was re-issued. Keep a bounded
 	// newest window of terminal intents (same lineage shape as the full view).
@@ -548,6 +553,11 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 			}
 		}
 		out["frontier_open"] = snap.Open
+		// waiting_intents 是休眠等前置的方向：不可领、不占槽位，但也不是已覆盖。
+		// 计数必须出现，否则 planner 看见 frontier 空了会以为"没方向了"而重派
+		// 一条一模一样的意图（它会再次进入 waiting，纯浪费一轮）。
+		out["waiting_intents"] = snap.Waiting
+		totals["waiting_intents"] = snap.Waiting
 		totals["open_intents"] = snap.Open
 		totals["claimable"] = snap.Claimable
 	}

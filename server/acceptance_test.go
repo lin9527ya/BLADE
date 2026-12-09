@@ -345,6 +345,10 @@ func accP3(t *testing.T, e *accEnv) {
 	if ok, err := e.m.pg.StartFindingRetest(context.Background(), rt.ID); err != nil || !ok {
 		t.Fatalf("start retest: %v ok=%v", err, ok)
 	}
+	// 复核结论必须有本次会话产生的观察（见 db.verifyRetestEvidencePostsTx）。
+	if _, err := e.m.pg.AppendConvActivity(conv.ID, db.Activity{Kind: "tool_result", Tool: "Bash", Summary: "复测触发请求返回 400"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.m.pg.RecordFindingRetestResult(context.Background(), conv.ID, "fixed", "复测确认修复", "同一 payload 返回 400，控制点已生效"); err != nil {
 		t.Fatal(err)
 	}

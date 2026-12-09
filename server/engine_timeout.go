@@ -28,6 +28,9 @@ const (
 	// blockedSweepInterval 是 blocked-only 看门狗的采样节奏。签名不变不唤醒，
 	// 变化才唤醒 planner，避免 strict 环/暂停把任务拖成 5 分钟静默。
 	blockedSweepInterval = 30 * time.Second
+	// waitingSweepInterval 是休眠意图（waiting）对账的采样节奏：唤醒已满足条件的、
+	// 收回前置已失效的。与 blocked 看门狗同频，签名去重。
+	waitingSweepInterval = 30 * time.Second
 )
 
 // ---------- settling 状态 ----------
@@ -232,6 +235,7 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 // sequence. Absolute wall-clock: it keeps counting through pauses.
 func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	var lastLeaseSweep time.Time   // 零值 → 首轮立即扫一次，之后按 leaseSweepInterval 节流
+	var lastWaitingSweep time.Time // 同上，waiting 对账
 	var lastBlockedSweep time.Time // 零值 → 首轮立即扫一次；签名变化才唤醒 planner
 	for {
 		select {
@@ -270,6 +274,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if time.Since(lastBlockedSweep) >= blockedSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
 			lastBlockedSweep = time.Now()
 			e.sweepBlockedIntents(t)
+		}
+		// waiting 对账：把已满足的前置唤醒、把前置失效但仍是 open 的收回休眠。
+		// 这是唤醒的兜底——进程在"写入事实"与"通知"之间崩溃、或带外写库时，
+		// 只有这一层能发现。同时覆盖相反方向的漂移（前置被 supersede 后 open 意图
+		// 仍可被 ClaimNode 拦下，但它会一直被 Frontier 反复排到前面，白白占注意力）。
+		if time.Since(lastWaitingSweep) >= waitingSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
+			lastWaitingSweep = time.Now()
+			e.sweepWaitingIntents(t)
 		}
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；
@@ -405,6 +417,13 @@ func (e *Engine) sweepBlockedIntents(t *Task) {
 	}
 	if snap.Open == 0 || snap.Running > 0 || snap.Claimable > 0 {
 		e.blockedSignature.Delete(t.ID)
+		// waiting-only：没有可领的 open、没有在跑，但还有休眠意图。这不该
+		// 静默——可能是 fact 永远不来（key 型 requires 依赖 claim_key，worker
+		// 很少写），也可能是前置条件设计错了。用同一套签名+退避让 planner
+		// 看见一次（它能看到 waiting_total 与 missing 明细），而不是永远沉默。
+		if snap.Open == 0 && snap.Running == 0 && snap.Claimable == 0 && snap.Waiting > 0 {
+			e.wakeOnWaitingOnly(t)
+		}
 		return
 	}
 	sig, err := t.Store.BlockedIntentSignature()
@@ -592,4 +611,77 @@ func (e *Engine) warnFindingsMissingReport(t *Task) {
 		Kind:    "report_gap",
 		Summary: msg,
 	})
+}
+
+// sweepWaitingIntents reconciles the sleeping (waiting) intent set:
+//
+//  1. woken := intents whose requirements just became satisfied → back to 'open'
+//     (usually already done by the write-path hook; this catches crash windows
+//     and out-of-band writers);
+//  2. parked := open intents whose requirements reverted to unsatisfied → back
+//     to 'waiting' (a prerequisite fact was superseded); ClaimNode would refuse
+//     them anyway, but leaving them open keeps them at the head of the frontier
+//     and burns planner attention for nothing.
+//
+// A wake also kicks the worker dispatcher so the intent is claimable immediately
+// rather than on the next 800ms tick after the planner round.
+func (e *Engine) sweepWaitingIntents(t *Task) {
+	if e == nil || t == nil {
+		return
+	}
+	parked, err := t.Store.ParkUnreadyOpenIntents(200)
+	if err != nil {
+		return
+	}
+	woken, err := t.Store.AwakenWaitingIntents()
+	if err != nil {
+		return
+	}
+	if len(woken) > 0 {
+		log.Printf("[waiting] task %s: %d 条休眠意图前置已满足，转回待领", t.ID, len(woken))
+		t.NotifyWake(woken, 0)
+		return
+	}
+	if parked > 0 {
+		// 收回休眠不直接唤醒 planner（那只是清理，不是进展），但要把
+		// waiting-only 的情况交给 blocked 看门狗统一处理。
+		log.Printf("[waiting] task %s: %d 条 open 意图前置已失效，收回休眠", t.ID, parked)
+	}
+}
+
+// wakeOnWaitingOnly wakes the planner (with the same signature + backoff
+// discipline as the blocked watchdog) when the task has only sleeping intents
+// left and nothing claimable. A sleeping intent can be legitimate (the branch
+// genuinely waits for a prerequisite that an in-flight worker will produce), so
+// this is not an error path — but it must never be silent forever, because a
+// key-based requirement has no timeout and a typo in requires would otherwise
+// park the direction for the rest of the task.
+func (e *Engine) wakeOnWaitingOnly(t *Task) {
+	sig, err := t.Store.WaitingIntentSignature()
+	if err != nil || sig == "" {
+		return
+	}
+	sig = "waiting:" + sig
+	now := time.Now()
+	if last, ok := e.blockedSignature.Load(t.ID); ok {
+		if prev, ok := last.(blockedWatchState); ok && prev.sig == sig {
+			if prev.retries >= len(blockedWatchBackoffs) || e.ActiveLLMCalls(t.ID) > 0 {
+				return
+			}
+			if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+				return
+			}
+			wait := blockedWatchBackoffs[prev.retries]
+			if now.Sub(prev.lastWake) < wait {
+				return
+			}
+			e.blockedSignature.Store(t.ID, blockedWatchState{sig: sig, lastWake: now, retries: prev.retries + 1})
+			log.Printf("[waiting] task %s 仅有休眠意图且等待未变化（第 %d 次退避补唤），唤醒 planner 复核 requirements", t.ID, prev.retries+1)
+			t.Notify()
+			return
+		}
+	}
+	e.blockedSignature.Store(t.ID, blockedWatchState{sig: sig, lastWake: now})
+	log.Printf("[waiting] task %s 仅有休眠意图且无可派任务，唤醒 planner 复核 requirements", t.ID)
+	t.Notify()
 }

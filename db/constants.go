@@ -212,7 +212,7 @@ func NodeTechniques(n *Node) []string {
 // 各说各话，而且没有任何测试会红。no_output（跑完了却什么都没写回）就是这次新加的
 // 一个，正好用来把清单收敛掉。
 var IntentTerminalStates = []string{
-	"done", "negative", "out-of-scope", "blocked", "exhausted", "stopped", "no_output",
+	"done", "negative", "out-of-scope", "blocked", "exhausted", "stopped", "no_output", "race_lost",
 }
 
 // IntentTerminalStatesSQL 是上面那份清单的 SQL IN 字面量，如 ('done','negative',…)。
@@ -230,7 +230,7 @@ var IntentTerminalStatesSQL = func() string {
 // 注意：死状态不再永久阻塞下游。新版 frontier 只在 strict 依赖的前置仍处于
 // open/running/paused 时阻塞；前置一旦进入这里的任一状态即 fail-open，下游可领，
 // 图体检仍会把这条死依赖作为 warn 报出来供 planner 重排。
-var IntentDeadStates = []string{"out-of-scope", "blocked", "exhausted", "stopped", "no_output", "deleted"}
+var IntentDeadStates = []string{"out-of-scope", "blocked", "exhausted", "stopped", "no_output", "deleted", "race_lost"}
 
 // DependencyMode 控制一条意图的 depends_on 如何参与调度。
 //
@@ -290,7 +290,7 @@ func IntentStateRecoverable(state string) bool {
 // 同一条判定分两处写，迟早会漂移成两套口径。
 func LootConsumingIntentState(state string) bool {
 	switch state {
-	case "blocked", "exhausted", "no_output", "stopped", StateIntentDeleted:
+	case "blocked", "exhausted", "no_output", "stopped", StateIntentRaceLost, StateIntentDeleted:
 		// no_output = 跑完了却什么都没写回：它声明过要动用这条战果，但没有任何产出证明
 		// 真的用上了——按"没动用"算，否则到手的凭据会被一条空跑悄悄标成已接手。
 		return false
@@ -316,6 +316,43 @@ const StateOrigin = "origin"
 // the frontier and graph_overview like other terminal states, but keeps its node
 // and full lineage. The delete reason lives in exploration_nodes.delete_reason.
 const StateIntentDeleted = "deleted"
+
+// StateIntentWaiting marks an intent whose payload.requires are not all satisfied
+// yet (HoloCell-style dormant spore). It is NOT a terminal state: when a newly
+// written fact/credential/foothold satisfies the remaining requirements, the host
+// flips it back to 'open' and queues a mid-priority wake. Sleeping intents are
+// excluded from the frontier and from claimable counts, so they consume neither a
+// worker slot nor planner attention.
+const StateIntentWaiting = "waiting"
+
+// Fact confidence levels (payload.confidence on kind='fact').
+//
+// observed = 直接在工具输出里看到；inferred = 据现象推断。这是与 findings 的
+// high/medium/low（漏洞置信度）**完全不同的一条轴**，词表不能互相复用。
+//
+// 宿主语义：只有 observed（以及历史遗留的空值"未标定"）可以作为目标证明、
+// 覆盖率的"已测"证据与赛马获胜依据；inferred 事实仍然可以写进图、可以给
+// planner 当线索，但不得冒充观测结果。
+const (
+	ConfidenceObserved = "observed"
+	ConfidenceInferred = "inferred"
+)
+
+// ValidFactConfidence 校验 record_fact 的 confidence 枚举（空 = 历史遗留未标定）。
+func ValidFactConfidence(c string) bool {
+	switch c {
+	case "", ConfidenceObserved, ConfidenceInferred:
+		return true
+	}
+	return false
+}
+
+// StateIntentRaceLost marks a losing branch of a race_group (HoloCell-style race):
+// a sibling intent produced a winning observation first, so this one is cancelled
+// in a separate post-commit transaction. Terminal and dead (downstream strict
+// dependencies fail open on it), but NOT recoverable — reopening a lost hypothesis
+// is a new intent, not a resume.
+const StateIntentRaceLost = "race_lost"
 
 // GoalDoneIntentDeleteReason records the delete_reason when queued open intents
 // are automatically soft-deleted upon goal completion.

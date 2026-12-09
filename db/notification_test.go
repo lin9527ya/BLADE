@@ -841,6 +841,10 @@ func TestFinishFindingRetestEmitsStatusChange(t *testing.T) {
 	if ok, err := d.StartFindingRetest(ctx, rt.ID); err != nil || !ok {
 		t.Fatalf("启动复测失败: ok=%v err=%v", ok, err)
 	}
+	// 复核结论需要本次会话产生的观察（见 verifyRetestEvidencePostsTx）。
+	if _, err := d.AppendConvActivity(*rt.ConversationID, Activity{Kind: "tool_result", Tool: "Bash", Summary: "复测请求返回 400"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.RecordFindingRetestResult(ctx, *rt.ConversationID, "fixed", "已修复", "证据"); err != nil {
 		t.Fatal(err)
 	}
