@@ -9,6 +9,16 @@
     "note": "不确定厂商时选这个，所有字段手工填写。"
   },
   {
+    "id": "opendesign",
+    "name": "OpenDesign",
+    "category": "aggregate",
+    "format": "openai",
+    "base_url": "",
+    "auth_note": "按 OpenDesign 控制台提供的 Base URL 与 API Key 填写",
+    "note": "OpenDesign 暂无公开额度端点；额度页只展示本地 token 用量，不发起供应商余额查询。",
+    "models": []
+  },
+  {
     "id": "anthropic",
     "name": "Anthropic",
     "category": "official",
@@ -18,9 +28,24 @@
     "note": "Claude 官方端点；max_tokens 必填，平台会自动补默认值。",
     "max_tokens": 8192,
     "models": [
-      {"id": "claude-opus-4-8", "context_k": 200, "reasoning": true, "max_tokens": 8192},
-      {"id": "claude-sonnet-5-5", "context_k": 200, "reasoning": true, "max_tokens": 8192},
-      {"id": "claude-haiku-4-5", "context_k": 200, "reasoning": true, "max_tokens": 8192}
+      {
+        "id": "claude-opus-4-8",
+        "context_k": 200,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "context_k": 200,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "claude-haiku-4-5",
+        "context_k": 200,
+        "reasoning": true,
+        "max_tokens": 8192
+      }
     ]
   },
   {
@@ -32,9 +57,22 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（platform.openai.com）",
     "note": "GPT-5 系推理模型通常要求 max_completion_tokens；保存后在高级设置里切换。",
     "models": [
-      {"id": "gpt-5.2", "context_k": 400, "reasoning": true, "max_tokens_field": "max_completion_tokens"},
-      {"id": "gpt-4.1", "context_k": 400, "reasoning": false},
-      {"id": "gpt-4o", "context_k": 128, "reasoning": false}
+      {
+        "id": "gpt-5.2",
+        "context_k": 400,
+        "reasoning": true,
+        "max_tokens_field": "max_completion_tokens"
+      },
+      {
+        "id": "gpt-4.1",
+        "context_k": 400,
+        "reasoning": false
+      },
+      {
+        "id": "gpt-4o",
+        "context_k": 128,
+        "reasoning": false
+      }
     ]
   },
   {
@@ -46,8 +84,16 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（platform.openai.com）",
     "note": "用于 Codex / Responses 协议端点；与 Chat Completions 共用同一个 Key。",
     "models": [
-      {"id": "gpt-5.2", "context_k": 400, "reasoning": true},
-      {"id": "gpt-4.1", "context_k": 400, "reasoning": false}
+      {
+        "id": "gpt-5.2",
+        "context_k": 400,
+        "reasoning": true
+      },
+      {
+        "id": "gpt-4.1",
+        "context_k": 400,
+        "reasoning": false
+      }
     ]
   },
   {
@@ -59,10 +105,26 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（platform.deepseek.com）",
     "note": "V4 Flash 在 agenic 长上下文下表现退化，BLADE 会把压缩窗口封顶 256K；需要更长上下文请用非 flash 模型。",
     "models": [
-      {"id": "deepseek-v4.1-flash", "context_k": 256, "reasoning": true},
-      {"id": "deepseek-v4.1", "context_k": 1024, "reasoning": true},
-      {"id": "deepseek-chat", "context_k": 128, "reasoning": false},
-      {"id": "deepseek-reasoner", "context_k": 128, "reasoning": true}
+      {
+        "id": "deepseek-v4.1-flash",
+        "context_k": 256,
+        "reasoning": true
+      },
+      {
+        "id": "deepseek-v4.1",
+        "context_k": 1024,
+        "reasoning": true
+      },
+      {
+        "id": "deepseek-chat",
+        "context_k": 128,
+        "reasoning": false
+      },
+      {
+        "id": "deepseek-reasoner",
+        "context_k": 128,
+        "reasoning": true
+      }
     ]
   },
   {
@@ -74,9 +136,22 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（openrouter.ai/keys）",
     "note": "聚合网关，模型名通常带厂商前缀（如 anthropic/claude-sonnet-4.5）。",
     "models": [
-      {"id": "anthropic/claude-sonnet-4.5", "context_k": 200, "reasoning": true, "max_tokens": 8192},
-      {"id": "openai/gpt-5", "context_k": 400, "reasoning": true},
-      {"id": "deepseek/deepseek-chat", "context_k": 128, "reasoning": false}
+      {
+        "id": "anthropic/claude-sonnet-4.5",
+        "context_k": 200,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "openai/gpt-5",
+        "context_k": 400,
+        "reasoning": true
+      },
+      {
+        "id": "deepseek/deepseek-chat",
+        "context_k": 128,
+        "reasoning": false
+      }
     ]
   },
   {
@@ -88,9 +163,24 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（opencode.ai/console）",
     "note": "OpenAI 协议入口；GPT/Grok 系可能需要 Responses 协议另建配置。",
     "models": [
-      {"id": "deepseek-v4.1-flash", "context_k": 256, "reasoning": true, "max_tokens": 8192},
-      {"id": "glm-5.3", "context_k": 1024, "reasoning": true, "max_tokens": 8192},
-      {"id": "kimi-k3", "context_k": 1024, "reasoning": true, "max_tokens": 8192}
+      {
+        "id": "deepseek-v4.1-flash",
+        "context_k": 256,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "glm-5.3",
+        "context_k": 1024,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "kimi-k3",
+        "context_k": 1024,
+        "reasoning": true,
+        "max_tokens": 8192
+      }
     ]
   },
   {
@@ -105,9 +195,24 @@
     "user_agent": "coding-agent/1.0",
     "max_tokens": 8192,
     "models": [
-      {"id": "claude-sonnet-5-5", "context_k": 1024, "reasoning": true, "max_tokens": 8192},
-      {"id": "claude-opus-4-8", "context_k": 1024, "reasoning": true, "max_tokens": 8192},
-      {"id": "deepseek-v4.1-flash", "context_k": 256, "reasoning": true, "max_tokens": 8192}
+      {
+        "id": "claude-sonnet-5-5",
+        "context_k": 1024,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "claude-opus-4-8",
+        "context_k": 1024,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "deepseek-v4.1-flash",
+        "context_k": 256,
+        "reasoning": true,
+        "max_tokens": 8192
+      }
     ]
   },
   {
@@ -119,9 +224,21 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（bigmodel.cn）",
     "note": "GLM 部分型号默认强制思考；如接口不接受 thinking 字段，可在高级设置里关闭。",
     "models": [
-      {"id": "glm-5", "context_k": 1024, "reasoning": true},
-      {"id": "glm-4.6", "context_k": 200, "reasoning": true},
-      {"id": "glm-4.7-flash", "context_k": 128, "reasoning": true}
+      {
+        "id": "glm-5",
+        "context_k": 1024,
+        "reasoning": true
+      },
+      {
+        "id": "glm-4.6",
+        "context_k": 200,
+        "reasoning": true
+      },
+      {
+        "id": "glm-4.7-flash",
+        "context_k": 128,
+        "reasoning": true
+      }
     ]
   },
   {
@@ -133,7 +250,11 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（platform.minimax.io）",
     "note": "MiniMax M 系模型原生长上下文；具体可用模型以接口为准。",
     "models": [
-      {"id": "minimax-m3", "context_k": 1024, "reasoning": true}
+      {
+        "id": "minimax-m3",
+        "context_k": 1024,
+        "reasoning": true
+      }
     ]
   },
   {
@@ -145,8 +266,16 @@
     "auth_note": "API Key 走 Authorization: Bearer 头（siliconflow.cn）",
     "note": "聚合网关；模型名以 /v1/models 拉取结果为准。",
     "models": [
-      {"id": "deepseek-ai/DeepSeek-V3", "context_k": 128, "reasoning": false},
-      {"id": "Qwen/Qwen3-235B-A22B", "context_k": 128, "reasoning": false}
+      {
+        "id": "deepseek-ai/DeepSeek-V3",
+        "context_k": 128,
+        "reasoning": false
+      },
+      {
+        "id": "Qwen/Qwen3-235B-A22B",
+        "context_k": 128,
+        "reasoning": false
+      }
     ]
   },
   {

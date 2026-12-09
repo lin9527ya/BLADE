@@ -9,8 +9,10 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -60,8 +62,9 @@ type Template struct {
 }
 
 type Error struct {
-	Kind  string
-	Cause error
+	Kind   string
+	Status int
+	Cause  error
 }
 
 func (e *Error) Error() string {
@@ -69,7 +72,13 @@ func (e *Error) Error() string {
 		return ""
 	}
 	if e.Kind == "" {
-		return e.Cause.Error()
+		if e.Cause != nil {
+			return e.Cause.Error()
+		}
+		return "quota error"
+	}
+	if e.Status > 0 {
+		return fmt.Sprintf("%s (status %d)", e.Kind, e.Status)
 	}
 	if e.Cause == nil {
 		return e.Kind
@@ -97,6 +106,23 @@ var registry = []*Template{
 		Meta:   Meta{ID: "stepfun", Label: "阶跃星辰余额", AutoDetect: true, ShowBalance: true},
 		Detect: func(p Profile) bool { return hostIn(hostOf(p.BaseURL), "api.stepfun.com") },
 		Query:  queryStepFunBalance,
+	},
+	{
+		Meta:   Meta{ID: "opencode_go", Label: "OpenCode Go 订阅额度", AutoDetect: true},
+		Detect: func(p Profile) bool { return hostIn(hostOf(p.BaseURL), "opencode.ai") && pathHas(p.BaseURL, "/zen/go") },
+		Query:  queryOpenCodeGo,
+	},
+	{
+		Meta: Meta{ID: "opencode_zen", Label: "OpenCode Zen 额度", AutoDetect: true},
+		Detect: func(p Profile) bool {
+			return hostIn(hostOf(p.BaseURL), "opencode.ai") && pathHas(p.BaseURL, "/zen") && !pathHas(p.BaseURL, "/zen/go")
+		},
+		Query: queryOpenCodeZen,
+	},
+	{
+		Meta:   Meta{ID: "commandcode", Label: "CommandCode 额度", AutoDetect: true},
+		Detect: func(p Profile) bool { return hostIn(hostOf(p.BaseURL), "api.commandcode.ai") },
+		Query:  queryCommandCode,
 	},
 }
 
@@ -143,6 +169,31 @@ func hostIn(host string, domains ...string) bool {
 	return false
 }
 
+func pathHas(raw string, parts ...string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	path := strings.ToLower(u.Path)
+	for _, p := range parts {
+		if strings.Contains(path, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func timeField(m map[string]any, keys ...string) *time.Time {
+	for _, key := range keys {
+		if s, ok := m[key].(string); ok && s != "" {
+			if t, err := time.Parse(time.RFC3339, s); err == nil {
+				return &t
+			}
+		}
+	}
+	return nil
+}
+
 func ptr(v float64) *float64 { return &v }
 
 // getJSONFn is replaceable in tests; production always uses getJSON.
@@ -171,7 +222,7 @@ func getJSON(ctx context.Context, endpoint string, headers map[string]string, pr
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+		return nil, &Error{Kind: "http", Status: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -278,6 +329,108 @@ func querySiliconFlowBalance(ctx context.Context, p Profile) (Snapshot, error) {
 		return Snapshot{}, &Error{Kind: "shape"}
 	}
 	return Snapshot{Balance: &Balance{Remaining: ptr(total), Unit: unit}}, nil
+}
+
+func queryOpenCodeZen(ctx context.Context, p Profile) (Snapshot, error) {
+	return queryOpenCodeUsage(ctx, p, "https://opencode.ai/zen/v1/usage")
+}
+
+func queryOpenCodeGo(ctx context.Context, p Profile) (Snapshot, error) {
+	return queryOpenCodeUsage(ctx, p, "https://opencode.ai/zen/go/v1/usage")
+}
+
+func queryOpenCodeUsage(ctx context.Context, p Profile, endpoint string) (Snapshot, error) {
+	body, err := getJSONFn(ctx, endpoint, map[string]string{"Authorization": bearer(p)}, p.Proxy)
+	if err != nil {
+		var qe *Error
+		if errors.As(err, &qe) && qe.Status == http.StatusForbidden {
+			return Snapshot{}, &Error{Kind: "no_plan", Cause: errors.New("该 Key 没有 OpenCode 订阅或订阅已结束")}
+		}
+		return Snapshot{}, err
+	}
+	usage := obj(body["usage"])
+	windows := []Window{}
+	for _, w := range []struct{ key, label string }{
+		{"rolling", "滚动 5 小时"},
+		{"weekly", "每周"},
+		{"monthly", "每月"},
+	} {
+		item := obj(usage[w.key])
+		if item == nil {
+			continue
+		}
+		percent, ok := num(item, "percent")
+		if !ok {
+			continue
+		}
+		win := Window{Key: w.key, Label: w.label, Utilization: math.Max(0, math.Min(100, percent))}
+		if percent > 0 {
+			win.ResetsAt = timeField(item, "resetsAt")
+		}
+		windows = append(windows, win)
+	}
+	if len(windows) == 0 {
+		return Snapshot{}, &Error{Kind: "shape"}
+	}
+	return Snapshot{Windows: windows}, nil
+}
+
+// CommandCode does not document a quota endpoint publicly. We try the same
+// provider/usage shape used by its API surface; unknown shapes are reported as
+// an unsupported/error card rather than fabricating numbers.
+func queryCommandCode(ctx context.Context, p Profile) (Snapshot, error) {
+	base := "https://api.commandcode.ai/provider/v1/usage"
+	if hostOf(p.BaseURL) == "api.commandcode.ai" {
+		base = "https://api.commandcode.ai/provider/v1/usage"
+	}
+	body, err := getJSONFn(ctx, base, map[string]string{"Authorization": bearer(p)}, p.Proxy)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if usage := obj(body["usage"]); usage != nil {
+		if windows := parseWindowMap(usage); len(windows) > 0 {
+			return Snapshot{Windows: windows}, nil
+		}
+	}
+	if data := obj(body["data"]); data != nil {
+		if usage := obj(data["usage"]); usage != nil {
+			if windows := parseWindowMap(usage); len(windows) > 0 {
+				return Snapshot{Windows: windows}, nil
+			}
+		}
+	}
+	balance, ok := num(body, "balance", "credits", "remaining")
+	if ok {
+		unit := str(body, "currency", "unit")
+		return Snapshot{Balance: &Balance{Remaining: ptr(balance), Unit: unit}}, nil
+	}
+	return Snapshot{}, &Error{Kind: "shape"}
+}
+
+func parseWindowMap(usage map[string]any) []Window {
+	windows := []Window{}
+	for _, w := range []struct{ key, label string }{
+		{"rolling", "滚动 5 小时"},
+		{"five_hour", "5 小时"},
+		{"weekly", "每周"},
+		{"seven_day", "7 天"},
+		{"monthly", "每月"},
+	} {
+		item := obj(usage[w.key])
+		if item == nil {
+			continue
+		}
+		percent, ok := num(item, "percent", "used_percent", "utilization")
+		if !ok {
+			continue
+		}
+		win := Window{Key: w.key, Label: w.label, Utilization: math.Max(0, math.Min(100, percent))}
+		if percent > 0 {
+			win.ResetsAt = timeField(item, "resetsAt", "resets_at", "reset_time")
+		}
+		windows = append(windows, win)
+	}
+	return windows
 }
 
 func queryStepFunBalance(ctx context.Context, p Profile) (Snapshot, error) {

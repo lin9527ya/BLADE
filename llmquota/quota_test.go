@@ -46,13 +46,43 @@ func TestBalanceAdaptersSurfaceShapesAndStatus(t *testing.T) {
 	}
 }
 
+func TestOpenCodeGoWindows(t *testing.T) {
+	withFake(t, map[string]any{"usage": map[string]any{
+		"rolling": map[string]any{"percent": 25.5},
+		"weekly":  map[string]any{"percent": 60.0, "resetsAt": "2026-12-10T00:00:00Z"},
+	}}, nil)
+	snap, err := queryOpenCodeGo(context.Background(), Profile{BaseURL: "https://opencode.ai/zen/go", APIKey: "k"})
+	if err != nil || len(snap.Windows) != 2 || snap.Windows[0].Utilization != 25.5 || snap.Windows[1].ResetsAt == nil {
+		t.Fatalf("opencode go=%+v err=%v", snap, err)
+	}
+}
+
+func TestCommandCodeFlexibleShape(t *testing.T) {
+	withFake(t, map[string]any{"usage": map[string]any{
+		"rolling": map[string]any{"percent": 32.0},
+		"weekly":  map[string]any{"used_percent": 41.0},
+	}}, nil)
+	snap, err := queryCommandCode(context.Background(), Profile{BaseURL: "https://api.commandcode.ai/provider/v1", APIKey: "k"})
+	if err != nil || len(snap.Windows) != 2 || snap.Windows[0].Utilization != 32 || snap.Windows[1].Utilization != 41 {
+		t.Fatalf("commandcode=%+v err=%v", snap, err)
+	}
+	withFake(t, map[string]any{"balance": 9.5, "currency": "USD"}, nil)
+	snap, err = queryCommandCode(context.Background(), Profile{APIKey: "k"})
+	if err != nil || snap.Balance == nil || *snap.Balance.Remaining != 9.5 {
+		t.Fatalf("commandcode balance=%+v err=%v", snap, err)
+	}
+}
+
 func TestDetectTemplates(t *testing.T) {
 	cases := map[string]string{
-		"https://api.deepseek.com":      "deepseek",
-		"https://openrouter.ai/api/v1":  "openrouter",
-		"https://api.siliconflow.cn/v1": "siliconflow",
-		"https://api.stepfun.com/v1":    "stepfun",
-		"https://api.openai.com/v1":     "",
+		"https://api.deepseek.com":               "deepseek",
+		"https://openrouter.ai/api/v1":           "openrouter",
+		"https://api.siliconflow.cn/v1":          "siliconflow",
+		"https://api.stepfun.com/v1":             "stepfun",
+		"https://opencode.ai/zen/go":             "opencode_go",
+		"https://opencode.ai/zen/v1":             "opencode_zen",
+		"https://api.commandcode.ai/provider/v1": "commandcode",
+		"https://api.openai.com/v1":              "",
 	}
 	for base, want := range cases {
 		if got := Detect(Profile{BaseURL: base}); got != want {

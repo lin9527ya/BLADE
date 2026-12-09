@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 
 import { cooldownText, formatThinkingSummary } from "./_components/llm-helpers";
 import { PoolDialog } from "./_components/pool-dialog";
+import { LLMQuotaTab } from "./_components/quota-tab";
 import { LLMPriceTab } from "./_components/price-tab";
 import { ProfileDialog } from "./_components/profile-dialog";
 import { RetryPolicyPanel } from "./_components/retry";
@@ -102,7 +103,27 @@ export default function LLMPage() {
   const loadQuotas = React.useCallback(async () => {
     try {
       const r = await api.llmQuota();
-      setQuotas(new Map(r.quotas.map((q) => [String(q.profile_id), q])));
+      const next = new Map(r.quotas.map((q) => [String(q.profile_id), q]));
+      setQuotas(next);
+      // 首次进入时静默补拉支持模板但还没有快照的配置，避免卡片只显示「未查询」。
+      // 已有快照或已记录错误的不自动重试，避免每次打开页面都打供应商接口。
+      const pending = r.quotas.filter((q) => q.supported && !q.snapshot && !q.last_error && !q.checked_at);
+      if (pending.length > 0) {
+        void Promise.all(
+          pending.map(async (q) => {
+            try {
+              const v = await api.refreshLLMQuota(String(q.profile_id));
+              setQuotas((prev) => {
+                const updated = new Map(prev);
+                updated.set(String(v.profile_id), v);
+                return updated;
+              });
+            } catch {
+              /* 自动补拉失败保持「未查询」，用户可手动刷新 */
+            }
+          }),
+        );
+      }
     } catch {
       /* 额度只是辅助信息：查询失败不阻塞配置页 */
     }
@@ -214,10 +235,15 @@ export default function LLMPage() {
           <TabsTrigger value="profiles">模型配置</TabsTrigger>
           <TabsTrigger value="retry">重试与退避</TabsTrigger>
           <TabsTrigger value="prices">模型价格</TabsTrigger>
+          <TabsTrigger value="quota">额度</TabsTrigger>
         </TabsList>
 
         <TabsContent value="prices" className="mt-4">
           <LLMPriceTab />
+        </TabsContent>
+
+        <TabsContent value="quota" className="mt-4">
+          <LLMQuotaTab profiles={profiles} quotas={quotas} refreshing={quotaRefreshing} onRefresh={(id) => void refreshQuota(id)} />
         </TabsContent>
 
         <TabsContent value="profiles" className="mt-4">
