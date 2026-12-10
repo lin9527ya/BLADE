@@ -3718,6 +3718,28 @@ func (t *Task) NotifyRequeued(intentID int64, reason string) {
 	t.NotifyWorkers()
 }
 
+// NotifyBudgetNotice reports a platform token-budget milestone. It is
+// deliberately separate from "hint": budget text is machine-generated, must not
+// be presented to the planner as an operator hint, and must not wake the
+// planner immediately (mid debounce is enough).
+func (t *Task) NotifyBudgetNotice(detail string) {
+	if t == nil || strings.TrimSpace(detail) == "" {
+		return
+	}
+	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "budget", Detail: detail})
+}
+
+// NotifyGoalGap wakes the planner because an open goal has had no productive
+// live branch for a while (see Engine.sweepStarvingGoals). Deliberately not
+// critical: goal state did not change, the goal just stopped moving — one
+// debounced round is enough and this must never become a periodic heartbeat.
+func (t *Task) NotifyGoalGap(detail string) {
+	if t == nil || strings.TrimSpace(detail) == "" {
+		return
+	}
+	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "goal_gap", Detail: detail})
+}
+
 // NotifyFinding records that a worker reported a finding on intentID (summary),
 // then wakes the planner immediately — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {

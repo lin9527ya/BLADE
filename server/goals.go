@@ -14,8 +14,9 @@ import (
 )
 
 type goalSpec struct {
-	Text      string
-	VulnClass string
+	Text       string
+	VulnClass  string
+	Acceptance string
 }
 
 // launchTask runs the shared post-creation sequence for a task created via ANY
@@ -553,7 +554,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	s.engine.EndLLMCall(t.ID)
 	for _, g := range decomposed {
 		if strings.TrimSpace(g.Text) != "" {
-			specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass})
+			specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass, Acceptance: g.Acceptance})
 		}
 	}
 	if len(specs) == 0 {
@@ -577,7 +578,8 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 			return specs
 		}
 		text, pct := coverageGoalSpec(t.Goal + " " + t.Description)
-		if _, err := t.Store.AddGoal(map[string]any{"text": text, "kind": "coverage_acceptance", "target_pct": pct}, "system"); err != nil {
+		if _, err := t.Store.AddGoal(map[string]any{"text": text, "kind": "coverage_acceptance", "target_pct": pct,
+			"acceptance": fmt.Sprintf("覆盖度 ≥ %d%%（由系统按实测覆盖度校验）", pct)}, "system"); err != nil {
 			log.Printf("[goals] task %s: 写入覆盖目标失败: %v", t.ID, err)
 		} else {
 			specs = append(specs, goalSpec{Text: text})

@@ -189,8 +189,12 @@ type Engine struct {
 	// 避免连续 403 把节点切来切去。
 	// egressRecovery 记录每个任务的"出口阻断"自愈节奏（见 egress_recovery.go）。
 	egressRecovery sync.Map // taskID -> *egressRecovery
-	egressMu       sync.Mutex
-	egressHits     map[string][]time.Time
+	// goalGapSeen 目标断粮检查器状态：taskID -> (goalID -> 首次观测/上次唤醒时间)。
+	// 必须按任务隔离：Engine 是共享的，若只用一张 map，任务 A 的扫描会把任务 B
+	// 的条目当成"已不 starving"清掉。
+	goalGapSeen sync.Map // taskID -> *goalGapTracker
+	egressMu    sync.Mutex
+	egressHits  map[string][]time.Time
 	// egressRotating 按任务出口组串行：同组只允许一个切换，不同组可以并行。
 	egressRotating map[string]bool
 	// rotateEgressHook 仅测试注入：默认走 e.m.RotateEgress（真实 Clash 控制器）。

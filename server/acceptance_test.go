@@ -428,11 +428,18 @@ func accP4(t *testing.T, e *accEnv) {
 			t.Fatal(err)
 		}
 	}
+	// 预算提示是平台计量事件，不是人工 hint：它现在以独立的 "budget" kind 投递
+	// （human 提示通道被平台文本占用时，planner 会把机器事件当成人写的指令）。
 	hints := func() string {
 		task.trigMu.Lock()
 		defer task.trigMu.Unlock()
 		var b strings.Builder
 		for _, ev := range task.pendingTriggers {
+			if ev.Kind == "budget" {
+				b.WriteString(ev.Detail)
+				b.WriteString("\n")
+				continue
+			}
 			b.WriteString(strings.Join(ev.Hints, "\n"))
 			b.WriteString("\n")
 		}

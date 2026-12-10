@@ -26,6 +26,11 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 		var p map[string]any
 		_ = json.Unmarshal(g.Payload, &p)
 		row := map[string]any{"id": g.ID, "state": g.State, "text": p["text"]}
+		// The acceptance check must be visible where goals are read; otherwise the
+		// planner judges completion from memory of its own prose.
+		if acc, ok := p["acceptance"].(string); ok && strings.TrimSpace(acc) != "" {
+			row["acceptance"] = clipLine(acc, 160)
+		}
 		if pr, ok := progress[g.ID]; ok {
 			row["intent_total"] = pr.IntentTotal
 			row["open_intents"] = pr.Open
@@ -537,6 +542,19 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 			drift["candidate_confirmed_ratio"] = math.Round(float64(candidates)/float64(confirmed)*100) / 100
 		}
 	}
+	// Outcome distribution by goal ownership: the ratio this whole change exists
+	// to move. If off-goal branches keep producing most facts/findings, the
+	// incentives are still wrong regardless of what the prompt says.
+	if share, n, err := t.ts.UnlinkedYieldShare(); err == nil && n > 0 {
+		drift["unlinked_branch_yield_share"] = math.Round(share*100) / 100
+		drift["yielded_facts_total"] = n
+	}
+	if mins, err := t.ts.StarvingGoalAgeMinutes(); err == nil && mins >= 0 {
+		drift["goal_gap_age_min"] = mins
+	}
+	if share, n, err := t.ts.HighPrioritySelfAssignedShare(); err == nil && n > 0 {
+		drift["priority_self_assigned_gt8_share"] = math.Round(share*100) / 100
+	}
 	if len(drift) > 0 {
 		out["drift"] = drift
 	}
@@ -544,6 +562,10 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 
 func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.BlackboardChanges) map[string]any {
 	out := map[string]any{}
+	// Delta rounds are 4 out of 5 wakes by default and deliberately stay small
+	// (see blackboard_optimization_test: full-only keys must not leak in). The
+	// task goal is not lost: Plan() pins the live goal anchor at the head of the
+	// per-round input every round, including delta rounds.
 	t.populateGoalsAndHints(out, 100)
 	t.populateCoverageSummary(out)
 	if health := t.graphHealth(); len(health) > 0 {

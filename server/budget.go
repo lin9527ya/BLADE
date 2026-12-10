@@ -172,9 +172,9 @@ func (e *Engine) budgetNotice(t *Task, stage string, used, budget int64) {
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "system",
 		Summary: fmt.Sprintf("Token 预算 %s（%d/%d）", budgetStagePercent(stage), used, budget),
 		Detail:  text})
-	t.trigMu.Lock()
-	t.appendTriggerLocked(agent.TriggerEvent{Kind: "hint", Hints: []string{text}})
-	t.trigMu.Unlock()
-	t.Notify()
+	// 平台预算计量不是"人的战略提示"：以 hint kind 注入会被渲染成「人新增了
+	// 一条战略提示」并以 critical 立醒，与操作者真实指令无法区分。用独立 kind
+	// 走 mid 去抖，planner 侧按"平台计量提醒"渲染。
+	t.NotifyBudgetNotice(text)
 	log.Printf("[budget] task %s %s (%d/%d)，已向 planner 投递预算提示", t.ID, stage, used, budget)
 }

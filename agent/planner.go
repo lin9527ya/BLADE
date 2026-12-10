@@ -569,7 +569,36 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 	if len(evs) > maxRenderedTriggers {
 		evs = selectTriggerWindow(evs, maxRenderedTriggers)
 	}
+	// Tag every intent-scoped line with the open goal it serves (or 目标外). One
+	// batched lookup; rendering stays the same size, it just stops presenting an
+	// off-goal lead as equally relevant as goal work.
+	tags := map[int64]string{}
+	hasOpenGoal := false
+	if len(evs) > 0 {
+		ids := make([]int64, 0, len(evs))
+		for _, ev := range evs {
+			if ev.IntentID > 0 {
+				ids = append(ids, ev.IntentID)
+			}
+		}
+		if t, open, terr := ts.GoalTagsForIntents(ids); terr == nil {
+			tags, hasOpenGoal = t, open
+		}
+	}
+	goalTag := func(intentID int64) string {
+		if intentID <= 0 || !hasOpenGoal {
+			return ""
+		}
+		if t, ok := tags[intentID]; ok {
+			return "[" + t + "] "
+		}
+		return "[目标外] "
+	}
 	for _, ev := range evs {
+		mark := goalTag(ev.IntentID)
+		var eb strings.Builder
+		// The switch renders into eb; intent-scoped bullet lines get their goal
+		// tag spliced in after the "- " prefix so nothing else changes.
 		switch ev.Kind {
 		case "context_reset":
 			line := "\n- 【已清空 Planner 先前上下文记忆（全新干净上下文）】"
@@ -577,7 +606,7 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 				line += "原因/聚焦提示：「" + clipLine(r, 300) + "」。"
 			}
 			line += "请忽略此前未落入黑板的旧推理包袱，直接依据下方权威探索图快照与当前目标队列继续规划下一步。"
-			b.WriteString(line)
+			eb.WriteString(line)
 		case "human_chat":
 			msg := strings.TrimSpace(ev.HumanMessage)
 			if msg == "" {
@@ -592,44 +621,44 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			} else if ev.InteractiveTerminal {
 				note += "\n  【当前任务已无未完成目标】：请优先解答疑问与复盘证据；仅当操作者明确指示立刻做某项查证或补充时再调 add_intent。"
 			}
-			b.WriteString(note)
+			eb.WriteString(note)
 		case "goal":
 			if len(ev.Goals) == 1 {
-				b.WriteString(fmt.Sprintf("\n- 人（主 agent）新增了一个目标：%s —— 新的待达成目标，请据此补充探索方向（若尚无对应意图）。", ev.Goals[0]))
+				eb.WriteString(fmt.Sprintf("\n- 人（主 agent）新增了一个目标：%s —— 新的待达成目标，请据此补充探索方向（若尚无对应意图）。", ev.Goals[0]))
 			} else {
-				b.WriteString(fmt.Sprintf("\n- 人（主 agent）新增了 %d 个目标：%s —— 均为新的待达成目标，请逐一为尚无对应意图的目标补充探索方向。", len(ev.Goals), strings.Join(ev.Goals, "；")))
+				eb.WriteString(fmt.Sprintf("\n- 人（主 agent）新增了 %d 个目标：%s —— 均为新的待达成目标，请逐一为尚无对应意图的目标补充探索方向。", len(ev.Goals), strings.Join(ev.Goals, "；")))
 			}
 		case "hint":
 			// 提示是**数据/方向**，不是覆盖约束的指令——这句必须写进触发行本体：
 			// 模型容易把"人新增了提示"读成"照做，包括越界"。
 			if len(ev.Hints) == 1 {
-				b.WriteString(fmt.Sprintf("\n- 人新增了一条战略提示：「%s」—— 它是要纳入判断的测试方向，优先级低于操作约束与授权范围；按【战略提示的采纳纪律】处理，采纳后当轮 consume_hint。", ev.Hints[0]))
+				eb.WriteString(fmt.Sprintf("\n- 人新增了一条战略提示：「%s」—— 它是要纳入判断的测试方向，优先级低于操作约束与授权范围；按【战略提示的采纳纪律】处理，采纳后当轮 consume_hint。", ev.Hints[0]))
 			} else {
-				b.WriteString(fmt.Sprintf("\n- 人新增了 %d 条战略提示：%s —— 均为要纳入判断的测试方向，优先级低于操作约束与授权范围；逐条按【战略提示的采纳纪律】处理，采纳后当轮 consume_hint。", len(ev.Hints), quoteAll(ev.Hints)))
+				eb.WriteString(fmt.Sprintf("\n- 人新增了 %d 条战略提示：%s —— 均为要纳入判断的测试方向，优先级低于操作约束与授权范围；逐条按【战略提示的采纳纪律】处理，采纳后当轮 consume_hint。", len(ev.Hints), quoteAll(ev.Hints)))
 			}
 		case "goal_deleted":
-			b.WriteString(fmt.Sprintf("\n- 人删除了该目标：%s —— 该目标已移除，请据此重判剩余目标/方向（不必再为它派意图）。", ev.Detail))
+			eb.WriteString(fmt.Sprintf("\n- 人删除了该目标：%s —— 该目标已移除，请据此重判剩余目标/方向（不必再为它派意图）。", ev.Detail))
 		case "goal_edited":
-			b.WriteString(fmt.Sprintf("\n- 人修改了目标，由「%s」变为「%s」—— 请据新目标调整探索方向（原方向若已不适用请停派）。", ev.OldGoal, ev.NewGoal))
+			eb.WriteString(fmt.Sprintf("\n- 人修改了目标，由「%s」变为「%s」—— 请据新目标调整探索方向（原方向若已不适用请停派）。", ev.OldGoal, ev.NewGoal))
 		case "goal_abandoned":
-			b.WriteString(fmt.Sprintf("\n- 人放弃了该目标：%s（理由：%s）—— 它不再阻断收官，也不必再为它派意图；请据此重判剩余目标/方向。", ev.Summary, ev.Detail))
+			eb.WriteString(fmt.Sprintf("\n- 人放弃了该目标：%s（理由：%s）—— 它不再阻断收官，也不必再为它派意图；请据此重判剩余目标/方向。", ev.Summary, ev.Detail))
 		case "capability_fact", "lead_fact":
 			label := map[string]string{"capability_fact": "高价值能力事实", "lead_fact": "旁路线索事实"}[ev.Kind]
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d 写回了%s #%d：%s。这是高优先级发散信号，优先判断是否立即补方向/并行验证。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d 写回了%s #%d：%s。这是高优先级发散信号，优先判断是否立即补方向/并行验证。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
 		case "surface_fact":
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d 记录了新暴露面观察 #%d：%s。结合现有态势评估是否值得补新入口意图。", ev.IntentID, ev.FactID, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d 记录了新暴露面观察 #%d：%s。结合现有态势评估是否值得补新入口意图。", ev.IntentID, ev.FactID, clipLine(ev.Summary, 240)))
 		case "candidate_closed", "open_proof_gap":
 			label := map[string]string{"candidate_closed": "候选闭合", "open_proof_gap": "存疑待补证候选"}[ev.Kind]
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d 写回了%s #%d：%s（可用 node_detail 查看反证/缺口）。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d 写回了%s #%d：%s（可用 node_detail 查看反证/缺口）。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
 		case "attack_chain_hint":
 			if detail := strings.TrimSpace(ev.Detail); detail != "" {
-				b.WriteString("\n- " + detail)
+				eb.WriteString("\n- " + detail)
 			}
 		case "foothold", "credential":
 			label := map[string]string{"foothold": "据点", "credential": "凭据"}[ev.Kind]
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d 记录了新的%s #%d：%s。立即检查能否据此并行推进横向/提权/利用，不要等下一轮普通事实批次。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d 记录了新的%s #%d：%s。立即检查能否据此并行推进横向/提权/利用，不要等下一轮普通事实批次。", ev.IntentID, label, ev.FactID, clipLine(ev.Summary, 240)))
 		case "scope_request":
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d 提交了扩面请求 fact #%d：%s。先核对归属证据，再决定是否 add_task_scope / add_company_scope；不要直接测试范围外资产。", ev.IntentID, ev.FactID, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d 提交了扩面请求 fact #%d：%s。先核对归属证据，再决定是否 add_task_scope / add_company_scope；不要直接测试范围外资产。", ev.IntentID, ev.FactID, clipLine(ev.Summary, 240)))
 		case "fact", "contradiction", "negative_fact", "supersede":
 			label := map[string]string{
 				"fact": "事实", "contradiction": "矛盾事实", "negative_fact": "否定事实", "supersede": "替代事实",
@@ -642,34 +671,34 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if len(ev.AssetIDs) > 0 {
 				head += fmt.Sprintf("（相关资产：%v）", ev.AssetIDs)
 			}
-			b.WriteString(head + "。请结合证据判断是否需要补方向、复核或停止该分支。")
+			eb.WriteString(head + "。请结合证据判断是否需要补方向、复核或停止该分支。")
 		case "asset":
-			b.WriteString("\n- 新资产登记：" + clipLine(ev.Summary, 240) + "。请判断是否需要把该资产/邻域纳入探索方向。")
+			eb.WriteString("\n- 新资产登记：" + clipLine(ev.Summary, 240) + "。请判断是否需要把该资产/邻域纳入探索方向。")
 		case "facts_batch":
 			n := ev.Count
 			if n <= 0 {
 				n = 1
 			}
-			b.WriteString(fmt.Sprintf("\n- worker 批量写回了 %d 条普通事实（最近一条：%s）。概览只是摘要，独立分叉按下方 id 核对，全文用 node_detail / list_facts。", n, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- worker 批量写回了 %d 条普通事实（最近一条：%s）。概览只是摘要，独立分叉按下方 id 核对，全文用 node_detail / list_facts。", n, clipLine(ev.Summary, 240)))
 			for _, fact := range ev.Facts {
-				b.WriteString(fmt.Sprintf("\n  · fact #%d（意图 #%d，资产 %v）：%s", fact.FactID, fact.IntentID, fact.AssetIDs, clipLine(fact.Summary, 160)))
+				eb.WriteString(fmt.Sprintf("\n  · fact #%d（意图 #%d，资产 %v）：%s", fact.FactID, fact.IntentID, fact.AssetIDs, clipLine(fact.Summary, 160)))
 			}
 		case "assets_batch":
 			n := ev.Count
 			if n <= 0 {
 				n = 1
 			}
-			b.WriteString(fmt.Sprintf("\n- 资产图发生 %d 次批量登记/更新（最近一次：%s）。具体资产用 list_assets / asset_neighbors 查看，不要只按这条摘要判断覆盖。", n, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 资产图发生 %d 次批量登记/更新（最近一次：%s）。具体资产用 list_assets / asset_neighbors 查看，不要只按这条摘要判断覆盖。", n, clipLine(ev.Summary, 240)))
 		case "triggers_dropped":
 			n := ev.Count
 			if n <= 0 {
 				n = 1
 			}
-			b.WriteString(fmt.Sprintf("\n- 另有 %d 条较早触发因队列上限未展开；请用 blackboard_view 的 changes 游标或 blackboard_query / list_facts 补查相关历史；概览窗口不保证包含所有丢弃事件。", n))
+			eb.WriteString(fmt.Sprintf("\n- 另有 %d 条较早触发因队列上限未展开；请用 blackboard_view 的 changes 游标或 blackboard_query / list_facts 补查相关历史；概览窗口不保证包含所有丢弃事件。", n))
 		case "proposal":
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）提交了意图提案 fact #%d：%s。提案只是候选方向，不会自动成为意图；先核对依据，再决定是否 add_intent。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）提交了意图提案 fact #%d：%s。提案只是候选方向，不会自动成为意图；先核对依据，再决定是否 add_intent。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
 		case "candidate_finding":
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）报告了候选 finding（节点 #%d）：%s。候选未经确认，不得据此 prove_goal、判定路线高产或立即加深；先验证/补证，覆盖判断以 confirmed/high/复测 reproduced 为准。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）报告了候选 finding（节点 #%d）：%s。候选未经确认，不得据此 prove_goal、判定路线高产或立即加深；先验证/补证，覆盖判断以 confirmed/high/复测 reproduced 为准。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.FactID, clipLine(ev.Summary, 240)))
 		case "race_won":
 			// 赛马已决出：这是"结论级"事件，同一障碍的其余假设已被宿主取消。
 			// 这里的要点是让 planner 知道不要再重派被取消的分支，也不要
@@ -678,15 +707,15 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if detail == "" {
 				detail = fmt.Sprintf("意图 #%d 赢得赛马组", ev.IntentID)
 			}
-			b.WriteString(fmt.Sprintf("\n- 【赛马已决出】%s。获胜意图 #%d（%s）先产出了通过证据门的证据；同组其它活态分支已被宿主标记为 race_lost（不是失败：它们已写入的事实/发现全部保留，只是不再继续）。请据此收敛焦点、不要再重派被取消的假设；如需复核落败方向，新建意图并说明条件变化。", detail, ev.IntentID, intentSummary(ts, ev.IntentID)))
+			eb.WriteString(fmt.Sprintf("\n- 【赛马已决出】%s。获胜意图 #%d（%s）先产出了通过证据门的证据；同组其它活态分支已被宿主标记为 race_lost（不是失败：它们已写入的事实/发现全部保留，只是不再继续）。请据此收敛焦点、不要再重派被取消的假设；如需复核落败方向，新建意图并说明条件变化。", detail, ev.IntentID, intentSummary(ts, ev.IntentID)))
 		case "wake":
 			// 休眠意图被唤醒：它一直挂在图上，只是此前前置未满足。不要把它当成新派的方向。
-			b.WriteString(fmt.Sprintf("\n- 【休眠意图已唤醒】意图 #%d（%s）：%s。这是此前就存在的方向，前置条件刚被新事实/战果满足，现已转回待领；请直接让它被领取，不要重复 add_intent。", ev.IntentID, intentSummary(ts, ev.IntentID), clipLine(ev.Summary, 200)))
+			eb.WriteString(fmt.Sprintf("\n- 【休眠意图已唤醒】意图 #%d（%s）：%s。这是此前就存在的方向，前置条件刚被新事实/战果满足，现已转回待领；请直接让它被领取，不要重复 add_intent。", ev.IntentID, intentSummary(ts, ev.IntentID), clipLine(ev.Summary, 200)))
 		case "finding":
 			if ev.IntentID > 0 {
-				b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 报告了一个已确认 finding：%s。确认成果才可作为收敛/加深依据。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.Detail))
+				eb.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 报告了一个已确认 finding：%s。确认成果才可作为收敛/加深依据。", ev.IntentID, intentSummary(ts, ev.IntentID), ev.Detail))
 			} else {
-				b.WriteString(fmt.Sprintf("\n- 平台确认了漏洞 #%d：%s。确认成果才可作为收敛/加深依据。", ev.FactID, ev.Detail))
+				eb.WriteString(fmt.Sprintf("\n- 平台确认了漏洞 #%d：%s。确认成果才可作为收敛/加深依据。", ev.FactID, ev.Detail))
 			}
 		case "cancelled":
 			// 意图内容优先用删除时捕获的 Summary（真删除后节点已不存在，intentSummary 查不到）。
@@ -694,20 +723,34 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if sm == "" {
 				sm = intentSummary(ts, ev.IntentID)
 			}
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d 由用户删除，意图内容是：%s、删除原因是：%s。该意图已删除（不再执行）；请据此重新规划。", ev.IntentID, sm, ev.Detail))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d 由用户删除，意图内容是：%s、删除原因是：%s。该意图已删除（不再执行）；请据此重新规划。", ev.IntentID, sm, ev.Detail))
 		case "reconcile":
 			// 平台生成的收尾对账清单（只含计数与动作提示），不是目标内容。
 			detail := strings.TrimSpace(ev.Detail)
 			if detail == "" {
 				detail = "进入收官期：优先收敛高确定性链路与补齐证据；仅直通目标的新高危发现可开短意图。"
 			}
-			b.WriteString("\n- " + detail)
+			eb.WriteString("\n- " + detail)
+		case "budget":
+			// 平台计量事件：不是人写的战略提示，也不需要立即改变方向，只影响
+			// 是否收敛/收尾。
+			if d := strings.TrimSpace(ev.Detail); d != "" {
+				eb.WriteString("\n- 【平台预算提醒（计量事件，非人工指示）】：" + d)
+			}
+		case "goal_gap":
+			// 缺口检查器在目标连续 N 分钟没有任何有产出的活分支时发出。它与其它
+			// 事件不同：不是"图变了"，而是"图没变但目标断粮了"。
+			detail := strings.TrimSpace(ev.Detail)
+			if detail == "" {
+				detail = "有未达成目标长时间没有任何有产出的活分支"
+			}
+			eb.WriteString("\n- 【目标缺口检查】" + detail + "。本轮必须先给该目标补一条 goal_id 明确的意图（或拆出可交付的前置），不要用其它路线的线索/广度填充来替代。")
 		case "capacity_fill":
 			n := ev.Count
 			if n <= 0 {
 				n = 1
 			}
-			b.WriteString(fmt.Sprintf("\n- 初始队列算力未满（尚有 %d 个空闲 Worker 槽位）：请依据下方态势补充相互独立的平行探索方向，尽量用满全部并发 Worker。", n))
+			eb.WriteString(fmt.Sprintf("\n- 初始队列算力未满（尚有 %d 个空闲 Worker 槽位）：请依据下方态势补充相互独立的平行探索方向，尽量用满全部并发 Worker。", n))
 		case "requeued":
 			// 退回 open ≠ 完成：它仍会被 worker 领取续跑。旧版在这里也发 "done"，
 			// planner 会去取一个并不存在的输出结论，误以为这条已经做完。
@@ -715,7 +758,7 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if detail == "" {
 				detail = "等待重新领取"
 			}
-			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）已退回 open 等待 worker 续跑：%s —— 它的产出尚未结算，不要当成已完成，也不要重复派同一方向。", ev.IntentID, intentSummary(ts, ev.IntentID), detail))
+			eb.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）已退回 open 等待 worker 续跑：%s —— 它的产出尚未结算，不要当成已完成，也不要重复派同一方向。", ev.IntentID, intentSummary(ts, ev.IntentID), detail))
 		default: // "done"
 			head := fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束", ev.IntentID, intentSummary(ts, ev.IntentID))
 			if ev.State != "" {
@@ -723,16 +766,21 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			}
 			switch ev.State {
 			case "no_output":
-				b.WriteString(head + "：本次运行没有写回任何产出——不要当成已覆盖，需要换打法重派或另开方向。")
+				eb.WriteString(head + "：本次运行没有写回任何产出——不要当成已覆盖，需要换打法重派或另开方向。")
 			case "blocked", "exhausted", "stopped":
-				b.WriteString(head + "：" + workerOutput(ts, ev.IntentID))
+				eb.WriteString(head + "：" + workerOutput(ts, ev.IntentID))
 			default:
-				b.WriteString(head + "，输出结论：" + workerOutput(ts, ev.IntentID))
+				eb.WriteString(head + "，输出结论：" + workerOutput(ts, ev.IntentID))
 			}
 			if fids := factIDsYielded(ts, ev.IntentID); fids != "" {
-				b.WriteString(fmt.Sprintf("；本意图新产生的事实 id：%s ", fids))
+				eb.WriteString(fmt.Sprintf("；本意图新产生的事实 id：%s ", fids))
 			}
 		}
+		line := eb.String()
+		if mark != "" && strings.HasPrefix(line, "\n- ") {
+			line = "\n- " + mark + strings.TrimPrefix(line, "\n- ")
+		}
+		b.WriteString(line)
 	}
 	if omitted > 0 {
 		b.WriteString(fmt.Sprintf("\n- 另有 %d 条较早触发未展开；概览仍是窗口，必要时用 blackboard_query / list_facts 补查。", omitted))
@@ -884,11 +932,8 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 任务目标：{{.Goal}}
 
 **本轮该产出几个意图（先想清楚这条）**：
-- **硬底线（最高优先）**：只要【目标未达成】且【当前没有任何 running 意图，也没有可领的 open 意图】（claimable_intents=0 且 running_intents 为空），本轮就【必须】产出至少一个向目标推进的意图——没有在跑的 work 可等、也没有在排队的方向时，产出 0 意图=任务停摆；哪怕已知方向都只在 recent_done 里，也要据下面 done/exhausted/blocked 的判断另开一条或续派一条。**唯一例外——真实的外部等待（或技术路径已尽）**：若你已核对授权范围、现有事实与全部 recent_done，确实不存在任何可执行且未被覆盖的实验，(a) 只能等某个明确的外部条件（目标恢复/上线、凭据或授权下发、客户确认、外部依赖状态变化）时，本轮可以 0 意图；但必须说清【等什么条件、该条件变化后派什么、在它变化前不重复做什么】，并用 TodoWrite 记成待办；(b) 若确认剩余目标在授权与能力范围内确已不可达成、所有实质技术路线已耗尽且无待等外部条件，应调用 abandon_goal 给出事实依据并结束无效循环，绝不允许退化为重复扫描或无目标报告凑数。**若 frontier_open>0 但 claimable_intents=0**，说明 open 意图被 strict 活跃前置/依赖环/暂停挡住：本轮是解阻轮，先看 graph_health 与相关 node_detail，拆链、补前置或改走独立方向，不能以"已有 open 意图"为由产出 0 意图。
-- **并发填满原则（消除部分 Worker 空转与换手空泡）**：硬底线只在全部停摆时兜底；**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、recent_leads / unconsumed_facts 高价值线索、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")，尽量用满全部 workers 槽位。此外，因单轮规划常需 1–2 分钟，严格卡在 claimable=0 会导致每次 Worker 结束都空等换手并引发连续唤醒：当队列未过载且已验证事实自然分叉出独立且前置已备的高信号方向时，建议在用满并发之外顺带预留 frontier_budget.standby_target 条左右高优待领缓冲（deepen 收敛期 clamp(workers/2, 1, 2) 条、explore 广度期至多 clamp(workers, 1, 4) 条；真突破随时可按 Best-First 插队抢占），但**严禁为凑并发或填缓冲硬派低价值/重复意图，更严禁在无新发现时虚构与未达成目标无关的「报告整理/结论汇总/复核清单」凑数任务（如未关联 goal_id 的 report-consolidation 忙活）**；相反，若未达成目标本身就是交付整改方案/计划/报告（即 intent 明确关联该 goal_id），则应直接围绕该 goal_id 派发方案编制与证据核对（写清 stop_condition 且同类核验至多 1 轮）。
-- 硬底线与算力利用之外，**产出 0 个意图是正常结果，但要有正当理由**（不是"少派更稳"的默认）：①**已覆盖**——当前所有可执行的独立方向均已被仍在 open/running 的意图处理（换措辞重复生成已存在的意图是严重错误）；②**等待依赖**——剩余未覆盖方向均依赖仍在 open/running/paused 的前置产出、而它还没出来（此时硬派会让下游拿不到前置而空转，应等下次唤醒图更新后再派；且前置已进入任何终态时不算等待）；③**余槽确实无可派独立工作**——明确核对 open / running / paused_deferred / recent_leads / 未测资产后，确认其余未测路径确受授权边界或可用性红线限制，并在结论中逐条写清原因。
-- 反过来：确有【未覆盖、且不依赖在跑 work】的新方向，或存在 idle_workers > 0 且范围内仍有可并行的未测面，就该派够并发并视事实分叉留出有界待领缓冲——别把 0 意图或机械卡死 claimable=0 当默认。
-
+- **硬底线（最高优先）**：只要【目标未达成】且【当前没有任何 running 意图，也没有可领的 open 意图】（claimable_intents=0 且 running_intents 为空），本轮就【必须】产出至少一个向目标推进的意图——没有在跑的 work 可等、也没有在排队的方向时，产出 0 意图=任务停摆。**唯一例外是真实的外部等待（或技术路径已尽）**：核对授权范围、现有事实与全部 recent_done 后确实不存在可执行且未覆盖的实验时，可以 0 意图，但必须用 TodoWrite 写清【等什么条件、该条件变化后派什么、在它变化前不重复做什么】；若确认剩余目标在授权与能力范围内确已不可达成、所有实质技术路线已耗尽且无待等外部条件，应调用 abandon_goal 给出事实依据并结束无效循环。**若 frontier_open>0 但 claimable_intents=0**，说明 open 意图被 strict 活跃前置/依赖环/暂停挡住：本轮是解阻轮，先看 graph_health 与相关 node_detail，拆链、补前置或改走独立方向。**产出 0 个意图是正常结果，但要有正当理由**：①已覆盖——所有可执行的独立方向均已被 open/running 意图处理（换措辞重复是严重错误）；②等待依赖——剩余方向均依赖仍未出来的前置产出（前置已进任何终态时不算等待）；③余槽确实无可派独立工作——核对 open / running / paused_deferred / recent_leads / 未测资产与授权边界后，逐条写清原因。
+- **并发填满原则（消除部分 Worker 空转与换手空泡）**：硬底线只在全部停摆时兜底；**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、recent_leads / unconsumed_facts 高价值线索、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")。**但"填满"让位于"对准目标"**：存在目标缺口（frontier_budget.goal_gap_count > 0）时优先补缺口目标，检查钩子严格性；**严禁为凑并发或填缓冲硬派低价值/重复意图，更严禁在无新发现时虚构与未达成目标无关的「报告整理/结论汇总/复核清单」凑数任务（如未关联 goal_id 的 report-consolidation 忙活）**；若未达成目标本身就是交付整改方案/计划/报告（intent 明确关联该 goal_id），则应围绕该 goal_id 派发方案编制与证据核对（写清 stop_condition 且同类核验至多 1 轮）。standby 缓冲（deepen clamp(workers/2,1,2)、explore 至多 clamp(workers,1,4)）只在缺口目标已有在跑分支后考虑。
 **每次唤醒的决策流程**：
 
 1. **完整态势已附在本提示下方**（就是 graph_overview 的返回，无需再调它）：task（原始标题+目标/根节点）、资产计数、goals+状态、open/running/recent_done 意图、无端点的站点（若态势提供该字段，提示可能待探的方向）、facts（探索事实数，与漏洞是两类）、recent_facts（{id,summary,confidence?}）。
@@ -971,6 +1016,52 @@ func splitPlannerPromptStatic(raw, goal, dataDir, workDir, codeStaticTail string
 	return "", "", false
 }
 
+// liveGoalAnchor renders the goal anchor from the goal nodes themselves, newest
+// text first. Task.Goal is written once at task creation and never updated
+// (goal edits only touch the goal nodes), so using it verbatim pins the planner
+// to a stale objective for the whole hot-session lifetime (up to 32 rounds,
+// during which the reused session's system prompt never changes either).
+// Open goals first so a starving goal is not buried under finished ones.
+func liveGoalAnchor(ts *db.ExplorationStore, fallback string) string {
+	fallback = strings.TrimSpace(fallback)
+	if ts == nil {
+		return fallback
+	}
+	goals, err := ts.ListByKind(db.KindGoal, 50)
+	if err != nil || len(goals) == 0 {
+		return fallback
+	}
+	var open, met []string
+	for _, g := range goals {
+		if g == nil {
+			continue
+		}
+		var p struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(g.Payload, &p)
+		text := strings.TrimSpace(p.Text)
+		if text == "" {
+			continue
+		}
+		line := fmt.Sprintf("goal-%d %s", g.ID, clipLine(text, 200))
+		if g.State == "open" {
+			open = append(open, line)
+		} else {
+			met = append(met, line)
+		}
+	}
+	if len(open) == 0 && len(met) == 0 {
+		return fallback
+	}
+	lines := append([]string{}, open...)
+	lines = append(lines, met...)
+	if len(lines) > 8 {
+		lines = lines[:8]
+	}
+	return strings.Join(lines, "；") + "（未达成目标优先；完整目标列表见态势 goals）"
+}
+
 // plannerSystemParts splits the planner prompt into the cross-task static blocks
 // (placed BEFORE DynamicBoundary) and the per-task Goal + workDir blocks (placed
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
@@ -1043,7 +1134,9 @@ const goalGapBlock = `
 【目标缺口优先于广度（代码持有）】
 - frontier_budget.goal_gap_count > 0 表示有未达成目标没有任何 open/running 分支（goal_gap_ids 给出具体目标，goal_waiting_only_count 是“只有 waiting 分支”的目标数）。本轮必须先给缺口目标补一条 goal_id 明确的意图；广度下限、standby 缓冲、idle 横幅在本轮让路，不得用无目标侦察/报告整理凑数。
 - goal_waiting_only_count > 0 不是“目标已荒废”：waiting 分支在等前置，先判断是否需要补前置/拆依赖；不要复制等待中的方向，也不要在没有新证据时把它当成没派过。
+- 目标缺口定义比"零活分支"更宽：goal 存在 15 分钟以上、没有在跑分支、且所有 open/paused 分支从未产出任何事实/发现，也算缺口（starving）。starving 目标同样优先于 FairWait 老支线与广度下限。
 - 只有 goal_gap_count=0 时，breadth_deficit / 不同 route 的广度要求才生效；drift.goal_gaps 里的无证据/无产出目标同样优先于普通 FairWait 老支线。
+- 判断"还差什么"用 goal_status（结构化缺口：计数/无产出分支/证据年龄/acceptance/覆盖实测值），不要只凭 list_goals 的状态或记忆。
 `
 
 const adaptiveFocusBlock = `
@@ -1051,8 +1144,9 @@ const adaptiveFocusBlock = `
 【选优深挖与队列收敛（代码持有）】
 - open_intents 已按调度器真实顺位（priority + focus + yield_momentum）排序。规划前先看 exploration_focus、frontier_budget（含 running / claimable / idle_workers / standby_target / standby_deficit / paused_deferred）与 route_scorecard（各路线产果与空转对比）。
 - 一旦出现 confirmed high/critical 漏洞、foothold、凭据或高价值能力突破，立即调用 set_exploration_focus(mode="deepen", ...) 锁定热链，并用 reprioritize_intents 将深挖链提到 priority=8-10、将暂不紧急的备选侦察暂缓(action="park")或将已过时低效旧支线永久封存(action="retire")，把主力并发集中打穿最优链路（confirmed low/info 仅作线索旁证，不构成 deepen 突破）。**但 deepen 只是优先级聚焦，不是让剩余 Worker 空转或单路线独占全盘的理由**：多并发（workers>=3）时调度器会强制为非主链保留广度槽位，且当主链当前可执行腿少于 workers（` + "`idle_workers > 0`" + `）且目标未达成时（系统在空闲超 90 秒后也会自动解冻 ` + "`paused_deferred`" + ` 支线），应主动通过补派独立高价值次优分支（priority=5-7）或 ` + "`resume`" + ` 维持双轨探索；并发满载后在事实自然分叉且未过载时保留 1–standby_target（deepen 为 ` + "`clamp(workers/2,1,2)`" + `）条高信号下一跳作待领缓冲，可消除换手空泡。但严禁在无新路径时虚构无目标关联的报告整理/复核凑数填充闲置槽。
-- **探索期广度下限（代码持有）**：先看 frontier_budget.breadth_deficit / breadth_live_routes / breadth_dominant_route。breadth_deficit > 0 表示当前有并发容量（或主导路线已接近占满）但只有一条活跃路线，调度器的广度槽位没有可提升的候选。除非本轮确实在等外部条件、被授权范围/操作约束阻塞，或所有未覆盖方向都被前置依赖封死，否则本轮新增意图中**至少 1 条**必须是不同 route/mechanism/risk_area 的独立方向（priority 5–7，尽量带 asset_ids），不得用报告整理、复核、空泛“侦察一下”凑数；若无法补出合法方向，必须写清具体阻塞依据。deepen 下仍保留这条下限；只有刚出现 confirmed high/critical/foothold/credential 且主链确有可执行腿时，可先打主链，但仍保留调度器的广度槽位。
+- **探索期广度下限（代码持有）**：先看 frontier_budget.breadth_deficit / breadth_live_routes / breadth_dominant_route。breadth_deficit > 0 表示当前有并发容量（或主导路线已接近占满）但只有一条活跃路线，调度器的广度槽位没有可提升的候选。除非本轮确实在等外部条件、被授权范围/操作约束阻塞，或所有未覆盖方向都被前置依赖封死，否则本轮新增意图中**至少 1 条**必须是不同 route/mechanism/risk_area 的独立方向（priority 5–7，尽量带 asset_ids），不得用报告整理、复核、空泛“侦察一下”凑数；若无法补出合法方向，必须写清具体阻塞依据。deepen 下仍保留这条下限；只有刚出现 confirmed high/critical/foothold/credential 且主链确有可执行腿时，可先打主链，但仍保留调度器的广度槽位。**存在目标缺口（frontier_budget.goal_gap_count > 0）时本条不生效**：广度下限让位于补缺口目标（见【目标缺口优先于广度】）。
 - 若 drift.focus_age_min >= 15 且近期仍无新突破或目标进展（或主路线因连续 5 次无产出触发动量冷却），必须主动审视当前 deepen 是否陷入空转：要么补充新分叉，要么切回 mode="explore" 恢复高信号 paused_deferred 支线，并将长期无产出的旧支线设为 action="retire"（连续深挖达 40 分钟系统也会自动切回 explore 复盘）。
+- **目标相关性优先（代码持有）**：调度器把目标归属计入分层——服务 open goal 的意图 +2 层，目标断粮期间的静默漂移支线 -1 层且血统/动量减半。给自己的意图打 8-10 分不再能压过"服务目标"；高优豁免（hard_cap 之上的排队许可）只对挂在 open goal 上的意图或直接派生自高危战果的意图生效。无目标的意图必须显式声明 goal_unlinked_reason（exploration/seed/human_direct/cleanup 共用同一活态配额，cleanup 除外）；不声明会被拒绝，声明后也只在配额内被接受。
 - 若 frontier_budget.overloaded=true（或达到硬上限），严禁继续堆叠常规泛侦察：仅挑选能直接成链的 Top-K 突破入队，其余边缘线索留在 leads；本轮只做 reprioritize_intents / focus 收敛不调用 add_intent 是标准正确做法。焦点链路耗尽且目标未达成时，切回 mode="explore" 并恢复备份支线。
 - **休眠意图不是没方向（代码持有）**：frontier_budget.waiting_intents / waiting_intent_list 是"方向已写好、在等前置"的意图。它们不可领取是设计如此；不要在 frontier 变空时把同一条方向再加一遍（新意图会再次进入 waiting，白烧一轮）。要推进的是**前置**：补一条能产出该前置事实/凭据的意图，或用 add_intent.requires 明确表达依赖；如果等了很久前置都不来，考虑放弃该方向而不是复制它。唤醒后你会收到 kind=wake 的触发。
 - **赛马是期权，不是重复（代码持有）**：当同一障碍存在 2–4 个**互斥且都可独立验证**的假设时，把它们作为同一批意图提交、共用一个 add_intent.race_group（组名自定，建议含对象与机理，如 sqli:login-endpoint），每条假设一条意图并写清"什么观察能判别我"。它们并行跑，**首个产出 observed+positive 事实或 confirmed 中/高危 finding 的意图获胜**，其余活态成员被宿主取消为 race_lost（已有产出保留）。因此：不要把同一条方向拆成多条塞进一个组，也不要把不同 URL 的同类测试硬编成一组（那只是复制劳动）；组内成员必须是"先验者胜出后其余确实没有继续价值"的关系。落败分支会被触发告知，不要重派；条件变了再新建意图并说明变化。`
@@ -1208,7 +1302,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	tsx.SetRunDir(taskDir)
 	tsx.SetTaskRoot(taskDir)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	staticSys, dynamicSys := plannerSystemParts(goal, p.workDir, taskDir)
+	liveGoal := liveGoalAnchor(ts, goal)
+	staticSys, dynamicSys := plannerSystemParts(liveGoal, p.workDir, taskDir)
 	staticSys += plannerScopeRequestBlock
 	if TaskMobileInfo != nil {
 		if mobSummary, hasApp, hasDev := TaskMobileInfo(taskID); hasApp || hasDev {
@@ -1386,7 +1481,18 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		lead = "本轮是**无具体变动信号（首次启动 / 阻塞排查 / 异常恢复）**的唤醒——图不一定有新变动。顺带复查在跑意图：长时间无进展或跑偏的用 steer_work 纠偏、方向整个错的用 kill_work 止损；再判定目标、决定是否补方向："
 	}
 	staticRules := "据下面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。"
-	volatile := notePrefix + situational
+	// The goal anchor goes at the FRONT of the volatile section: the hot
+	// session's system prompt is frozen at its first round (and delta rounds
+	// carry no task block at all), so this is the only place a goal edited
+	// mid-task — or the goal text itself — reaches the planner every round.
+	// It still sits after `staticRules`/`lead`, so the cross-round cacheable
+	// prefix is untouched.
+	goalAnchor := ""
+	if g := strings.TrimSpace(liveGoal); g != "" {
+		gapNote := renderGoalGapNote(bb)
+		goalAnchor = "\n\n【目标锚点（每轮从 goal 节点实时生成，以此为准）】：" + g + gapNote
+	}
+	volatile := notePrefix + goalAnchor + situational
 	input := composePlannerInput(staticRules, lead, volatile, renderPlannerTodos(opts.Todos.List()))
 	prevMaxIntentID := latestIntentID(ts)
 	lastText := ""
@@ -1445,6 +1551,31 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 // 顺序不能随意调换：provider 的提示缓存按 **token 前缀** 匹配，把每轮都变的态势放在
 // 最前面，第一条消息从开头就分叉，整段前缀都吃不到缓存（实测 planner 轮首命中率 40%，
 // worker 89%）。按上面的顺序，前两段在同类唤醒之间完全一致，能跨轮命中。
+
+// renderGoalGapNote pins the starving-goal summary at the head of every round.
+// It used to be buried inside frontier_budget deep in the situation JSON, where
+// the only "must do this round" rules that survived were about adding breadth.
+func renderGoalGapNote(bb map[string]any) string {
+	if bb == nil {
+		return ""
+	}
+	budget, _ := bb["frontier_budget"].(map[string]any)
+	if budget == nil {
+		return ""
+	}
+	note := ""
+	if n, ok := budgetInt(budget["goal_gap_count"]); ok && n > 0 {
+		note += fmt.Sprintf("；⚠ 目标缺口：%d 个未达成目标没有任何有产出的活分支", n)
+		if ids, ok := budget["goal_gap_ids"].([]int64); ok && len(ids) > 0 {
+			note += fmt.Sprintf("（goal %v）", ids)
+		}
+		note += "——本轮先补缺口目标，广度下限/standby 让路"
+	}
+	if n, ok := budgetInt(budget["goal_waiting_only_count"]); ok && n > 0 {
+		note += fmt.Sprintf("；%d 个目标只有 waiting 分支（先补前置，勿复制方向）", n)
+	}
+	return note
+}
 
 func composePlannerInput(staticRules, lead, volatile, todos string) string {
 	return staticRules + "\n\n" + lead + "\n\n" + volatile + "\n" + todos
@@ -1813,7 +1944,7 @@ func TriggerPriority(kind string) int {
 	switch kind {
 	case "human_chat":
 		return 4
-	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "hint", "finding", "contradiction", "scope_request", "race_won":
+	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "goal_gap", "hint", "finding", "contradiction", "scope_request", "race_won":
 		return 3
 	// race_won：赛马已决出，同组兄弟被取消——这是结论级事件（等同 finding 的信息量），
 	// 立即可唤醒并入档，不必等下一批。

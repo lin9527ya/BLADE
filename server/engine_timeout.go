@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +19,9 @@ import (
 // 绝对墙钟:每个带 timeout 的任务一个定时 goroutine,到点驱动有序收尾时序:
 //   ① settling → ② worker 停领新意图 / ③ planner 丢弃普通 notify
 //   ④ 等在跑 worker drain(受 grace) → ⑤ 终局一轮 planner 判定 → ⑥ 定终态(带守卫)
+
+// goalGapWakeAfter is the live value; tests shrink it.
+var goalGapWakeAfter = defaultGoalGapWakeAfter
 
 const (
 	settleDrainGrace     = 90 * time.Second // 等在跑 worker 优雅收尾的上限;超过则硬 cancel
@@ -35,6 +41,15 @@ const (
 	// committed but sibling cancellation did not run). Same cadence as the other
 	// task-owned sweeps.
 	raceSweepInterval = 30 * time.Second
+	// goalGapSweepInterval is the starving-goal watcher cadence. Unlike the other
+	// sweeps it is a *goal*-level liveness check: a goal whose branches are all
+	// alive but produce nothing generates no trigger of its own, so nothing would
+	// ever wake the planner to fix it.
+	goalGapSweepInterval = 30 * time.Second
+	// defaultGoalGapWakeAfter is how long a goal must starve before the planner is
+	// woken, and the per-goal re-wake period afterwards (throttle, not a
+	// heartbeat). var for tests, which cannot wait ten minutes.
+	defaultGoalGapWakeAfter = 10 * time.Minute
 )
 
 // ---------- settling 状态 ----------
@@ -242,6 +257,7 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	var lastWaitingSweep time.Time // 同上，waiting 对账
 	var lastBlockedSweep time.Time // 零值 → 首轮立即扫一次；签名变化才唤醒 planner
 	var lastRaceSweep time.Time    // 同上，赛马崩溃窗口修复
+	var lastGoalGapSweep time.Time // 同上，目标断粮检查
 	for {
 		select {
 		case <-ctx.Done():
@@ -302,6 +318,13 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 					}
 				}
 			}
+		}
+		// 目标断粮检查：有未达成目标连续 goalGapWakeAfter 没有任何有产出的活分支时，
+		// 主动叫醒 planner。这是把"目标断粮"从"等下一次随机写回顺带看见"变成事件；
+		// 每目标节流，不会退化成周期心跳。
+		if time.Since(lastGoalGapSweep) >= goalGapSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
+			lastGoalGapSweep = time.Now()
+			e.sweepStarvingGoals(t)
 		}
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；
@@ -631,6 +654,96 @@ func (e *Engine) warnFindingsMissingReport(t *Task) {
 		Kind:    "report_gap",
 		Summary: msg,
 	})
+}
+
+// sweepStarvingGoals wakes the planner when an open goal has had no productive
+// live branch for goalGapWakeAfter. The planner loop is purely event-driven, so
+// without this a goal whose queued branches keep spinning produces no trigger and
+// the planner is never asked to re-plan it. Throttled per goal: one wake per
+// goalGapWakeAfter window, independent of the 30s sampling cadence.
+type goalGapState struct {
+	since time.Time
+	last  time.Time
+}
+
+type goalGapTracker struct {
+	mu   sync.Mutex
+	seen map[int64]goalGapState
+}
+
+func (e *Engine) sweepStarvingGoals(t *Task) {
+	if e == nil || t == nil || e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
+		return
+	}
+	gapIDs, err := t.Store.OpenGoalGapIDs(16)
+	var tr *goalGapTracker
+	if v, ok := e.goalGapSeen.Load(t.ID); ok {
+		tr, _ = v.(*goalGapTracker)
+	}
+	if tr == nil {
+		tr = &goalGapTracker{seen: map[int64]goalGapState{}}
+		e.goalGapSeen.Store(t.ID, tr)
+	}
+	if err != nil || len(gapIDs) == 0 {
+		tr.mu.Lock()
+		clear(tr.seen)
+		tr.mu.Unlock()
+		if len(gapIDs) == 0 {
+			e.goalGapSeen.Delete(t.ID)
+		}
+		return
+	}
+	now := time.Now()
+	live := make(map[int64]bool, len(gapIDs))
+	names := make([]string, 0, len(gapIDs))
+	woken := 0
+	tr.mu.Lock()
+	for _, gid := range gapIDs {
+		live[gid] = true
+		st, ok := tr.seen[gid]
+		if !ok {
+			// First observation: start the clock, do not wake yet.
+			tr.seen[gid] = goalGapState{since: now}
+			continue
+		}
+		if now.Sub(st.since) < goalGapWakeAfter {
+			continue
+		}
+		if !st.last.IsZero() && now.Sub(st.last) < goalGapWakeAfter {
+			continue
+		}
+		st.last = now
+		tr.seen[gid] = st
+		woken++
+		if n, nerr := t.Store.GetNode(gid); nerr == nil && n != nil {
+			var p struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(n.Payload, &p)
+			names = append(names, fmt.Sprintf("goal-%d「%s」", gid, clipGapText(p.Text, 120)))
+		}
+	}
+	for gid := range tr.seen {
+		if !live[gid] {
+			delete(tr.seen, gid)
+		}
+	}
+	tr.mu.Unlock()
+	if woken == 0 {
+		return
+	}
+	detail := "以下目标已有 " + goalGapWakeAfter.String() + " 没有任何有产出的活分支：" + strings.Join(names, "；") +
+		"（无 live 分支 / 只有 waiting / 分支全部零产出）。"
+	log.Printf("[goal-gap] task %s wake planner: %s", t.ID, detail)
+	t.NotifyGoalGap(detail)
+}
+
+func clipGapText(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
 }
 
 // sweepWaitingIntents reconciles the sleeping (waiting) intent set:

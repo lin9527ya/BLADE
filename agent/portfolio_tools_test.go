@@ -65,27 +65,56 @@ func TestReprioritizeAndFocusTools(t *testing.T) {
 	}
 }
 
+func goalRow0(t *testing.T, ts *db.ExplorationStore) int64 {
+	t.Helper()
+	gs, err := ts.ListByKind(db.KindGoal, 1)
+	if err != nil || len(gs) == 0 {
+		t.Fatalf("goal read: %v", err)
+	}
+	return gs[0].ID
+}
+
 func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
-	tools, ts, _ := newToolWorker(t)
+	tools, ts, seed := newToolWorker(t)
 	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12
 
-	// Fill up to hardCap directly via store (already includes 1 open intent from newToolWorker).
+	// An open goal must exist: self-assigned priority only matters (and only may
+	// be distrusted) while there is a goal to serve. Link the seed intent so the
+	// shared unlinked quota is not consumed by the fixture.
+	if _, err := ts.AddGoal(map[string]any{"text": "拿下后台"}, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(goalRow0(t, ts), db.RelSpawns, seed); err != nil {
+		t.Fatal(err)
+	}
+	goalID := goalRow0(t, ts)
+
+	// Fill up to hardCap directly via store (already includes 1 open intent from
+	// newToolWorker). Backlog rows are goal-linked so the shared unlinked quota
+	// does not intercept the request before the hardCap check.
 	for i := 0; i < 11; i++ {
-		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("backlog %d", i)}, 5, nil, "planner"); err != nil {
+		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goalRow0(t, ts)}, 5, nil, "planner", []db.IntentEdge{{From: goalRow0(t, ts), Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// Low/medium breadth intent must be rejected cleanly at hardCap.
-	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"常规低优先广度","priority":5}`)
+	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"常规低优先广度","priority":5,"goal_id":`+fmt.Sprint(goalID)+`}`)
 	if !strings.Contains(out, "硬上限") {
 		t.Fatalf("expected hard cap refusal for P5 filler, got: %s", out)
 	}
 
-	// Priority >= 8 breakthrough must bypass hardCap.
-	highOut := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"高优漏洞利用链","priority":9}`)
+	// Self-assigned priority alone must NOT bypass hardCap while open goals exist:
+	// the planner can always write 8-10 on whatever it just invented.
+	selfOut := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"自评高优但无目标","priority":9,"goal_unlinked_reason":"exploration"}`)
+	if !strings.Contains(selfOut, "硬上限") {
+		t.Fatalf("self-assigned P9 without a goal must not bypass hardCap, got: %s", selfOut)
+	}
+
+	// Priority >= 8 bypasses hardCap only when the intent serves an open goal.
+	highOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"高优漏洞利用链","priority":9,"goal_id":%d}`, goalID))
 	if !strings.HasPrefix(highOut, "intent created:") {
-		t.Fatalf("expected P9 breakthrough to bypass hardCap, got: %s", highOut)
+		t.Fatalf("expected goal-linked P9 breakthrough to bypass hardCap, got: %s", highOut)
 	}
 
 	// Finding-derived child intent must bypass hardCap even at default priority.
@@ -93,7 +122,7 @@ func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	childOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"利用 sqli 拿凭据","parent_ids":[%d]}`, findingID))
+	childOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"利用 sqli 拿凭据","parent_ids":[%d],"goal_id":%d}`, findingID, goalID))
 	if !strings.HasPrefix(childOut, "intent created:") {
 		t.Fatalf("expected finding-derived child to bypass hardCap, got: %s", childOut)
 	}

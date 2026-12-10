@@ -13,10 +13,16 @@ import (
 const DispatchBatchSize = 20
 
 type ScheduleComponents struct {
-	Priority      float64 `json:"priority"`
-	Focus         float64 `json:"focus"`
-	Goal          float64 `json:"goal"`
-	GoalGap       float64 `json:"goal_gap"`
+	Priority float64 `json:"priority"`
+	Focus    float64 `json:"focus"`
+	Goal     float64 `json:"goal"`
+	GoalGap  float64 `json:"goal_gap"`
+	// GoalTier is the goal-relevance tier shift in 100-point units: +2 for
+	// intents linked to an open goal (beats up to two self-assigned priority
+	// points), -1 for drifted unlinked intents while at least one goal has no
+	// productive live branch. It enters the tier formula, unlike Goal which is
+	// score-only — otherwise one priority point still trumps goal relevance.
+	GoalTier      int     `json:"goal_tier"`
 	YieldMomentum float64 `json:"yield_momentum"`
 	Dependency    float64 `json:"dependency"`
 	Restart       float64 `json:"restart"`
@@ -58,6 +64,45 @@ type SchedulingReport struct {
 	Status         ReadStatus                  `json:"read_status"`
 }
 
+// goalGapCandidateExtension returns claimable open intents linked to a finished
+// goal gap that did not make it into the priority-ordered candidate window.
+// Without this, GoalGap +100 can only ever land on candidates that already
+// outranked everything else — i.e. never on the branch that a starving goal
+// actually needs.
+func (s *ExplorationStore) goalGapCandidateExtension(existing []*Node) ([]*Node, error) {
+	have := make(map[int64]bool, len(existing))
+	for _, n := range existing {
+		if n != nil {
+			have[n.ID] = true
+		}
+	}
+	gapIDs, err := s.OpenGoalGapIDs(16)
+	if err != nil || len(gapIDs) == 0 {
+		return nil, err
+	}
+	// nodeCols 无表别名：JOIN 时必须显式前缀，否则 created_at 等列歧义。
+	const aliasedCols = `n.id, n.kind, n.payload, n.priority, n.state, COALESCE(n.origin,''), COALESCE(n.owner,''), COALESCE(n.blocked_reason,''), COALESCE(n.delete_reason,''), COALESCE(n.semantic_outcome,''), COALESCE(n.semantic_note,''), n.created_at, n.logical_session_id, n.execution_generation, n.content_version`
+	rows, err := s.db.Query(`SELECT `+aliasedCols+` FROM exploration_nodes n
+JOIN exploration_edges e ON e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
+WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open' AND `+intentClaimableSQL+`
+ORDER BY n.priority DESC, n.id ASC LIMIT 64`, s.expID, gapIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	nodes, err := scanNodes(rows)
+	if err != nil {
+		return nil, err
+	}
+	out := nodes[:0]
+	for _, n := range nodes {
+		if n != nil && !have[n.ID] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
 func (s *ExplorationStore) rankedFrontier(limit int, now time.Time) ([]*Node, error) {
 	candidates, _, _, err := s.rankedFrontierWithSignals(limit, now)
 	return candidates, err
@@ -75,7 +120,13 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 	if err != nil {
 		return nil, nil, IntentDispatchSignals{}, err
 	}
-	if len(candidates) == candidateLimit {
+	// A goal whose branches all sit below the priority window is still starving.
+	// Pull its linked intents into the candidate set explicitly instead of
+	// letting the +100 gap bonus land on nobody.
+	if extras, gerr := s.goalGapCandidateExtension(candidates); gerr == nil && len(extras) > 0 {
+		candidates = append(candidates, extras...)
+	}
+	if len(candidates) >= candidateLimit {
 		extra, err := s.frontierDivergentTail(candidates, limit)
 		if err != nil {
 			return nil, nil, IntentDispatchSignals{}, err
@@ -116,6 +167,9 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 		ta, tb := tiers[a.ID], tiers[b.ID]
 		if ta != tb {
 			return ta > tb
+		}
+		if a.Schedule.Components.GoalTier != b.Schedule.Components.GoalTier {
+			return a.Schedule.Components.GoalTier > b.Schedule.Components.GoalTier
 		}
 		if (a.Schedule.Components.GoalGap > 0) != (b.Schedule.Components.GoalGap > 0) {
 			return a.Schedule.Components.GoalGap > 0
@@ -296,10 +350,24 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		c.Goal += 40
 	}
 	if signals.GoalDemand[n.ID] {
-		// A goal with no live branch is an actual gap, not a tie-breaker. This
-		// bonus enters the tier so FairWait/breadth promotion of an unrelated old
-		// branch cannot push it down.
+		// A goal with no live branch (or only branches that produced nothing) is
+		// an actual gap, not a tie-breaker. This bonus enters the tier so
+		// FairWait/breadth promotion of an unrelated old branch cannot push it
+		// down.
 		c.GoalGap = 100
+	}
+	// Goal relevance must be able to move tiers, not just break same-tier ties.
+	// priority is self-assigned by the planner (which routinely writes 8-10 on
+	// whatever it just invented), so a +1 shift would merely tie a one-point
+	// priority gap. Serving an open goal is worth two priority points: a P5
+	// goal branch beats a P7 side branch, while a genuinely high-priority
+	// breakthrough (P8+) still wins. Drift only loses one tier — real side
+	// discoveries keep most of their upside.
+	if signals.GoalOpen[n.ID] {
+		c.GoalTier = 2
+	}
+	if signals.GoalGapCount > 0 && signals.DriftedUnlinked[n.ID] {
+		c.GoalTier = -1
 	}
 	if focus.HasTargets() {
 		if focus.Matches(route, assetIDs) {
@@ -313,6 +381,12 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		}
 	}
 	c.YieldMomentum = signals.AncestryBonus[n.ID] + signals.RouteMomentum[route]
+	// While a goal is starving, halve (not zero) the lineage/momentum pull of
+	// drifted unlinked branches: genuine side discoveries keep their upside but
+	// stop outbidding work that serves an open goal.
+	if signals.GoalGapCount > 0 && signals.DriftedUnlinked[n.ID] && c.YieldMomentum > 0 {
+		c.YieldMomentum *= 0.5
+	}
 	running := signals.RunningByRoute[route]
 	if running > 0 {
 		c.Congestion = -float64(running) * 25
@@ -342,10 +416,12 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		excessCongestion = -float64(running-1) * 100
 	}
 	fairPromotion := 0.0
-	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 {
+	// A 30-minute-old side branch used to earn the same +100 as a starving goal.
+	// While any goal has no productive live branch, age may not outbid it.
+	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 && signals.GoalGapCount == 0 {
 		fairPromotion = 100
 	}
-	tier := int(math.Floor((c.Priority + c.Focus + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion) / 100.0))
+	tier := int(math.Floor((c.Priority + c.Focus + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion + float64(c.GoalTier)*100) / 100.0))
 
 	fair := frontierOverdue(n, now)
 	reason := "score_then_id"

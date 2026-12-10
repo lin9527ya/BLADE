@@ -130,11 +130,16 @@ func TestAddIntentRejectsNegativeFactParentUnlessVerification(t *testing.T) {
 }
 
 func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
-	tools, ts, _ := newToolWorker(t)
+	tools, ts, seed := newToolWorker(t)
 	tools.SetWorkerConcurrency(2) // exploreCap = max(3, 2) = 3
 
 	planGoal, err := ts.AddGoal(map[string]any{"text": "输出内网横向路径与整改方案"}, "planner")
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture's seed intent is an unlinked legacy row; link it so it does not
+	// eat the shared unlinked quota this test measures.
+	if err := ts.Link(planGoal, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
 
@@ -184,7 +189,7 @@ func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
 	goals, _ := view["goals"].([]map[string]any)
 	foundLinked := false
 	for _, g := range goals {
-		if g["id"] == planGoal && g["open_intents"] == 1 {
+		if g["id"] == planGoal && g["open_intents"] == 2 { // seed (linked above) + plan intent
 			foundLinked = true
 		}
 	}

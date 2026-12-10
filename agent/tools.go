@@ -2778,15 +2778,23 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
 		case reason == "":
 			reason = "no_open_goal"
-		case reason == "exploration" && len(openIDs) > 0:
+		case reason != "cleanup" && len(openIDs) > 0:
+			// 除 cleanup（清理遗留物，人/系统显式派发）之外，所有"无目标"声明共用
+			// 同一活态配额。此前只有 exploration 受限，seed / human_direct 是免费
+			// 出口：drift 可以无限增长且从不占用探索预算。
 			exploreClaimable := exploreClaimableOverride
 			if exploreClaimable < 0 {
-				if cnt, cerr := t.ts.CountLiveUnlinkedExploration(); cerr == nil {
+				if cnt, cerr := t.ts.CountLiveUnlinkedDeclared(); cerr == nil {
 					exploreClaimable = cnt
 				}
 			}
 			exploreCap := max(3, t.effectiveWorkerConcurrency())
 			if exploreClaimable >= exploreCap {
+				if reason != "exploration" {
+					return 0, warnings, false, false, "", fmt.Errorf(
+						"当前存在未达成目标 %v，无目标意图(goal_unlinked_reason=%q)活跃数量已达上限 (%d >= %d)：seed/human_direct 不再免配额；请优先绑定服务的 goal_id",
+						openIDs, reason, exploreClaimable, exploreCap)
+				}
 				return 0, warnings, false, false, "", fmt.Errorf(
 					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason='exploration')活跃数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id（若目标本身要求生成方案/报告也请填其 goal_id），或待现有探测返回后再拓展；若技术路径确已穷尽可评估 abandon_goal",
 					openIDs, exploreClaimable, exploreCap)
@@ -3066,7 +3074,19 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	//   - 高优突破方向（priority >= 8、直接派生自 finding/foothold/credential/hint、或响应用户 hint）允许豁免常规 hardCap，但受单路线积压上限限制，防止单一热链无限膨胀；
 	//   - 全新独立路线（explicit route/risk_area/asset_ids 且当前尚无存活意图、priority >= 5、非非突破类低/中危 finding）在 hardCap 之上享有小额广度喘息窗口，避免被存量热链彻底堵死；
 	//   - 其余常规排队方向超 softCap 提醒收敛，达 hardCap 拒收。
-	isHighPriorityBreakthrough := priority >= 8 || breakthroughParent || strings.Contains(it.Summary, "按提示")
+	// priority 是 planner 自评的：若无条件认可它，hardCap 对任何自称"直通目标"
+	// 的意图都失效。高优豁免只保留客观依据——派生自高危战果，或意图确实挂在
+	// 某个 open goal 上（goalID 已校验 open）。纯自评 priority>=8 不再豁免；
+	// 摘要里写"按提示"也不豁免（文本自指）。无 open goal 的任务（goalless /
+	// 人工直投）没有目标可挂，维持原语义：队列安全仍由 hardCap 兜底，但不因
+	// 缺少 goal 而拒绝高优人工工作。
+	noOpenGoals := false
+	if t.ts != nil {
+		if ids, oerr := t.ts.OpenGoalIDs(); oerr == nil && len(ids) == 0 {
+			noOpenGoals = true
+		}
+	}
+	isHighPriorityBreakthrough := breakthroughParent || (priority >= 8 && (goalID > 0 || noOpenGoals))
 	if t.ts != nil {
 		softCap, hardCap := t.frontierBudgetCaps()
 		claimable := claimableOverride
@@ -3222,7 +3242,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			exploreClaimable := -1
 			var routeCounts map[string]int
 			if t.ts != nil {
-				if cnt, err := t.ts.CountLiveUnlinkedExploration(); err == nil {
+				// 无目标意图共用一个活态配额：统计所有非 cleanup 声明的活态意图，
+				// 而不是只看 exploration（seed/human_direct 曾绕过预算）。
+				if cnt, err := t.ts.CountLiveUnlinkedDeclared(); err == nil {
 					exploreClaimable = cnt
 				}
 				if counts, err := t.ts.LiveRouteIntentCounts(); err == nil {
@@ -3321,6 +3343,97 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			g, _ := t.ts.ListByKind(db.KindGoal, 100)
 			return jsonResult(g)
+		})
+}
+
+// goalStatus is the structured "what does this goal still lack" query the
+// planner never had: list_goals only returns node state, and drift.goal_gaps is
+// only a window inside the overview. Without it, judging completion and judging
+// where to steer both degrade to prose.
+func (t *ToolSet) goalStatus() actool.CoreTool {
+	return t.readExpTool("goal_status", "按目标返回结构化的进度与缺口：linked/open/running/waiting/done 意图数、证据数、直接无产出分支数、最近证据年龄、验收判据(acceptance)，以及该目标当前是否 starving（无有产出的活分支）。判断「还差什么/该往哪补」用它，而不是只看 list_goals 的状态。",
+		obj(map[string]any{"goal_id": idp("可选：只看这一个目标；省略则返回全部未达成目标")}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if t.ts == nil {
+				return actool.Errorf("goal_status 需要任务上下文"), nil
+			}
+			var a struct {
+				GoalID int64 `json:"goal_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			var goals []*db.Node
+			if a.GoalID > 0 {
+				n, err := t.ts.GetNode(a.GoalID)
+				if err != nil || n == nil || n.Kind != db.KindGoal {
+					return actool.Errorf("goal_id 必须是本任务的目标节点"), nil
+				}
+				goals = []*db.Node{n}
+			} else {
+				all, err := t.ts.ListByKind(db.KindGoal, 100)
+				if err != nil {
+					return actool.Errorf("读取目标失败: " + err.Error()), nil
+				}
+				for _, g := range all {
+					if g != nil && g.State == "open" {
+						goals = append(goals, g)
+					}
+				}
+			}
+			ids := make([]int64, 0, len(goals))
+			for _, g := range goals {
+				ids = append(ids, g.ID)
+			}
+			progress, _ := t.ts.GoalProgressFor(ids)
+			drift, _ := t.ts.GoalDriftFor(ids)
+			gapSet := map[int64]bool{}
+			if gaps, gerr := t.ts.OpenGoalGapIDs(64); gerr == nil {
+				for _, id := range gaps {
+					gapSet[id] = true
+				}
+			}
+			rows := make([]map[string]any, 0, len(goals))
+			for _, g := range goals {
+				var p struct {
+					Text       string   `json:"text"`
+					Acceptance string   `json:"acceptance"`
+					TargetPct  *float64 `json:"target_pct"`
+				}
+				_ = json.Unmarshal(g.Payload, &p)
+				row := map[string]any{"id": g.ID, "state": g.State, "text": clipLine(p.Text, 200)}
+				if pr, ok := progress[g.ID]; ok {
+					row["intents"] = map[string]any{
+						"total": pr.IntentTotal, "open": pr.Open, "running": pr.Running,
+						"waiting": pr.Waiting, "done": pr.Done, "evidence": pr.Evidence,
+					}
+					row["done_without_evidence"] = pr.Done > 0 && pr.Evidence == 0
+				}
+				if d, ok := drift[g.ID]; ok {
+					row["direct_no_yield"] = d.DirectNoYield
+					row["no_live_branch"] = d.NoLive
+					if d.LastEvidenceAgeMinutes >= 0 {
+						row["last_evidence_age_min"] = d.LastEvidenceAgeMinutes
+					}
+				}
+				row["starving"] = gapSet[g.ID]
+				if p.Acceptance != "" {
+					row["acceptance"] = clipLine(p.Acceptance, 300)
+				}
+				if p.TargetPct != nil {
+					row["target_pct"] = *p.TargetPct
+					// Coverage goals are machine-checked; surface the live value so the
+					// planner can see the distance without a separate ledger tool
+					// (coverage_matrix is deliberately planner-banned by ARTEX parity).
+					if t.as != nil && t.taskID > 0 {
+						if cov, cerr := t.as.TaskCoverageWithSources(t.taskID); cerr == nil && cov != nil && cov.Pct != nil {
+							row["coverage_pct"] = *cov.Pct
+							row["coverage_tested"] = cov.Tested
+							row["coverage_denominator"] = cov.Denominator
+						}
+					}
+				}
+				rows = append(rows, row)
+			}
+			return jsonResult(map[string]any{"goals": rows})
 		})
 }
 
@@ -5182,6 +5295,11 @@ func (t *ToolSet) consumeHint() actool.CoreTool {
 type goalItem struct {
 	Text      string `json:"text"`
 	VulnClass string `json:"vulnclass"`
+	// Acceptance is the machine-readable "done" check for this goal. Optional but
+	// strongly recommended: without it prove_goal can only be judged from the
+	// planner's own prose, and the planner has no structured "what is still
+	// missing" to compare against. Hint-style goals ("拿下后台") stay legal.
+	Acceptance string `json:"acceptance"`
 }
 
 // addOneGoal 新增一条 goal 节点(open)。目标初始**不**连任务根：起点与目标之间
@@ -5196,6 +5314,9 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
 		payload["vulnclass"] = vc
+	}
+	if acc := strings.TrimSpace(it.Acceptance); acc != "" {
+		payload["acceptance"] = clipLine(acc, 600)
 	}
 	origin := t.worker
 	if origin == "" {
@@ -5220,9 +5341,10 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 			"★优先批量:多个目标放进 goals 数组一次提交,返回 ids 与之等长同序(失败项 id=0,详情见 errors)。单条则省略 goals 直接给顶层 text。\n"+
 			"vulnclass 可选:对应漏洞类(如 SQLi/IDOR),业务逻辑类目标留空。目标是否达成由系统判定标记 met,本工具只负责新增。",
 		obj(map[string]any{
-			"goals":     map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"text":      str("[单条] 一个独立可验证的最终目标"),
-			"vulnclass": str("[单条] 对应漏洞类(若明确),如 SQLi/IDOR;业务逻辑目标可留空"),
+			"goals":      map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)+ acceptance(可选,达成判据)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"text":       str("[单条] 一个独立可验证的最终目标"),
+			"vulnclass":  str("[单条] 对应漏洞类(若明确),如 SQLi/IDOR;业务逻辑目标可留空"),
+			"acceptance": str("[单条] 可选但强烈建议:达成判据(可引用实测值,如「覆盖度>=95%」「存在 high/critical confirmed 漏洞」);写清后 prove_goal 与缺口核对都以它为准"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {
@@ -5885,7 +6007,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_worker_traces 只作工具目录保留（defaultUnbound）：规划者用
 		// search_all_worker_traces 已能翻全量轨迹，默认不再重复给。
 		t.listWorkerTraces(),
-		t.listGoals(), t.addIntent(), t.dropIntent(), t.reprioritizeIntents(), t.setExplorationFocus(), t.proveGoal(), t.goalMet(),
+		t.listGoals(), t.goalStatus(), t.addIntent(), t.dropIntent(), t.reprioritizeIntents(), t.setExplorationFocus(), t.proveGoal(), t.goalMet(),
 		// 依赖自救：改模式/拆边/重开失败意图。都是显式能力，不是新的默认闸门。
 		t.setDependencyMode(), t.dropDependency(), t.reopenIntent(),
 		// consume_hint：采纳战略提示后把它移出 active 窗口（否则每轮重复出现）。

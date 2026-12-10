@@ -1,6 +1,10 @@
 package db
 
-import "database/sql"
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+)
 
 // GoalProgress is the structural coverage of one goal: how many intents are
 // linked to it, their lifecycle split, and how many evidence edges already prove
@@ -160,21 +164,53 @@ WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
 	return cnt, err
 }
 
-// OpenGoalGapIDs lists open goals with no open/running linked intent, newest
-// first. Used by the planner budget so the round can name the actual gap instead
-// of only seeing an aggregate count.
+// goalStarvingSQL is the single definition of "this goal starves" shared by the
+// scheduler signals (db/focus.go) and the planner-visible gap ids here. A goal
+// starves when it has no live open/running branch at all, or when it is older
+// than 15 minutes, nothing is running, and every queued open/paused branch has
+// yielded nothing. The 15 minutes mirrors goalNoYieldAfter in focus.go; keep
+// the two in sync (same literal, both without parameters so either call site
+// can embed it).
+const goalStarvingSQL = `(
+  NOT EXISTS (
+    SELECT 1 FROM exploration_edges e
+    JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+    WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
+      AND i.kind='intent' AND i.state IN ('open','running')
+  )
+  OR (
+    g.created_at <= now() - interval '15 minutes'
+    AND NOT EXISTS (
+      SELECT 1 FROM exploration_edges e
+      JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+      WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
+        AND i.kind='intent' AND i.state='running'
+    )
+    AND EXISTS (
+      SELECT 1 FROM exploration_edges e
+      JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+      WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
+        AND i.kind='intent' AND i.state IN ('open','paused')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM exploration_edges e
+      JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+      JOIN exploration_edges y ON y.exploration_id=e.exploration_id AND y.src_id=i.id AND y.rel='yields'
+      WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
+        AND i.kind='intent' AND i.state IN ('open','paused')
+    )
+  )
+)`
+
+// OpenGoalGapIDs lists starving open goals (see goalStarvingSQL), newest first.
+// Used by the planner budget and by dispatch candidate widening so the round can
+// name the actual gap instead of only seeing an aggregate count.
 func (s *ExplorationStore) OpenGoalGapIDs(limit int) ([]int64, error) {
 	if limit <= 0 {
 		limit = 8
 	}
 	rows, err := s.db.Query(`SELECT g.id FROM exploration_nodes g
-WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
-  AND NOT EXISTS (
-    SELECT 1 FROM exploration_edges e
-    JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-    WHERE e.exploration_id=$1 AND e.src_id=g.id AND e.rel='spawns'
-      AND i.kind='intent' AND i.state IN ('open','running')
-  )
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL+`
 ORDER BY g.id ASC LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
@@ -191,15 +227,21 @@ ORDER BY g.id ASC LIMIT $2`, s.expID, limit)
 	return out, rows.Err()
 }
 
-// CountLiveUnlinkedExploration counts every live (open/running/paused/waiting)
-// intent explicitly marked as unlinked exploration. The exploration budget must
-// include running branches: counting only claimable/open work let a task keep
-// adding side directions as soon as previous ones were claimed.
-func (s *ExplorationStore) CountLiveUnlinkedExploration() (int, error) {
+// CountLiveUnlinkedDeclared counts every live (open/running/paused/waiting)
+// intent with no goal --spawns--> edge, except declared cleanup work. All
+// unlinked intents share one quota regardless of reason: seed/human_direct used
+// to be free exits, and legacy rows with an empty reason were not counted at
+// all, so drift could grow without ever touching the exploration budget.
+func (s *ExplorationStore) CountLiveUnlinkedDeclared() (int, error) {
 	var cnt int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes n
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state IN ('open','running','paused','waiting')
-  AND COALESCE(n.payload->>'goal_unlinked_reason','')='exploration'`, s.expID).Scan(&cnt)
+  AND COALESCE(n.payload->>'goal_unlinked_reason','') <> 'cleanup'
+  AND NOT EXISTS (
+    SELECT 1 FROM exploration_edges e
+    JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'
+    WHERE e.exploration_id=$1 AND e.dst_id=n.id AND e.rel='spawns'
+  )`, s.expID).Scan(&cnt)
 	return cnt, err
 }
 
@@ -295,4 +337,122 @@ ORDER BY i.id ASC LIMIT $2`, s.expID, limit)
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// GoalTagsForIntents returns, for each intent id, a compact "goal-N「text」" tag
+// of the open goal it serves (via goal --spawns--> intent), plus whether the
+// task currently has any open goal at all. The trigger renderer uses it to make
+// every event line say which goal it belongs to — trigger text used to be
+// purely event-centric ("a lead appeared, consider expanding") with no way to
+// tell an off-goal side discovery from goal work.
+func (s *ExplorationStore) GoalTagsForIntents(ids []int64) (map[int64]string, bool, error) {
+	out := map[int64]string{}
+	// renderTriggers is also called from tests with a zero-value store; a nil DB
+	// must degrade to "no tags", never panic mid-render.
+	if s == nil || s.db == nil {
+		return out, false, nil
+	}
+	var openGoals int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='goal' AND state='open'`, s.expID).Scan(&openGoals); err != nil {
+		return nil, false, err
+	}
+	if len(ids) == 0 || openGoals == 0 {
+		return out, openGoals > 0, nil
+	}
+	rows, err := s.db.Query(`SELECT e.dst_id, g.id, COALESCE(g.payload->>'text','')
+FROM exploration_edges e
+JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
+  AND g.kind='goal' AND g.state='open'
+ORDER BY g.id`, s.expID, ids)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var dst, gid int64
+		var text string
+		if rows.Scan(&dst, &gid, &text) != nil {
+			continue
+		}
+		if _, seen := out[dst]; seen {
+			continue // newest (lowest id) open goal wins; one tag per intent
+		}
+		r := []rune(strings.TrimSpace(text))
+		if len(r) > 60 {
+			text = string(r[:60]) + "…"
+		}
+		out[dst] = fmt.Sprintf("goal-%d「%s」", gid, text)
+	}
+	return out, true, rows.Err()
+}
+
+// UnlinkedYieldShare returns the share of yielded facts produced by intents
+// with no open-goal link, plus the total yielded count. It is a read-only drift
+// metric: if off-goal branches keep producing most of the graph's facts, the
+// incentive structure — not the prompt wording — is what needs fixing.
+func (s *ExplorationStore) UnlinkedYieldShare() (float64, int, error) {
+	var unlinked, total int
+	err := s.db.QueryRow(`
+WITH y AS (
+  SELECT e.src_id AS intent_id
+  FROM exploration_edges e
+  WHERE e.exploration_id=$1 AND e.rel='yields'
+)
+SELECT
+  COUNT(*) FILTER (WHERE NOT EXISTS (
+    SELECT 1 FROM exploration_edges s
+    JOIN exploration_nodes g ON g.id=s.src_id AND g.exploration_id=s.exploration_id AND g.kind='goal' AND g.state='open'
+    WHERE s.exploration_id=$1 AND s.dst_id=y.intent_id AND s.rel='spawns'
+  )),
+  COUNT(*)
+FROM y`, s.expID).Scan(&unlinked, &total)
+	if err != nil || total == 0 {
+		return 0, total, err
+	}
+	return float64(unlinked) / float64(total), total, nil
+}
+
+// CountStarvingGoals counts open goals treated as starving by dispatch (see
+// goalStarvingSQL). Use this for planner-facing "goal gap" counters so the
+// prompt note and the scheduler agree on what a gap is.
+func (s *ExplorationStore) CountStarvingGoals() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL, s.expID).Scan(&n)
+	return n, err
+}
+
+// StarvingGoalAgeMinutes returns the age (minutes) of the oldest starving open
+// goal, or -1 when none is starving. Observability only: how long a goal has
+// been without productive work is the metric this change exists to move.
+func (s *ExplorationStore) StarvingGoalAgeMinutes() (int, error) {
+	var mins sql.NullInt64
+	err := s.db.QueryRow(`SELECT EXTRACT(EPOCH FROM (now()-MIN(g.created_at)))::bigint/60
+FROM exploration_nodes g
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL, s.expID).Scan(&mins)
+	if err != nil {
+		return -1, err
+	}
+	if !mins.Valid {
+		return -1, nil
+	}
+	return int(mins.Int64), nil
+}
+
+// HighPrioritySelfAssignedShare returns the share of live intents whose
+// self-assigned priority is >= 8. The hardCap exemption used to be available on
+// self-assigned priority alone; this metric shows how often the planner grants
+// itself "breakthrough" status.
+func (s *ExplorationStore) HighPrioritySelfAssignedShare() (float64, int, error) {
+	var high, total int
+	err := s.db.QueryRow(`SELECT
+  COUNT(*) FILTER (WHERE priority >= 8 AND kind='intent' AND state IN ('open','running','paused','waiting')),
+  COUNT(*) FILTER (WHERE kind='intent' AND state IN ('open','running','paused','waiting'))
+FROM exploration_nodes WHERE exploration_id=$1`, s.expID).Scan(&high, &total)
+	if err != nil || total == 0 {
+		return 0, total, err
+	}
+	return float64(high) / float64(total), total, nil
 }

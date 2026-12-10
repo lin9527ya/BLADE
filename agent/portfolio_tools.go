@@ -189,7 +189,9 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	if parked, perr := t.ts.CountDeferredParkedIntents(); perr == nil {
 		info.PausedDeferred = parked
 	}
-	if n, gerr := t.ts.CountOpenGoalsWithoutLiveIntent(); gerr == nil {
+	// Same starving definition as dispatch (zero live work OR all queued
+	// branches never yielded), so the prompt note and the scheduler agree.
+	if n, gerr := t.ts.CountStarvingGoals(); gerr == nil {
 		info.GoalGapCount = n
 	}
 	if ids, gerr := t.ts.OpenGoalGapIDs(8); gerr == nil {

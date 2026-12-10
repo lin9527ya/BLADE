@@ -37,6 +37,13 @@ func TestLootKindsReachPreExistingInstall(t *testing.T) {
 	if _, err := d.Exec(`DELETE FROM exploration_edges WHERE rel NOT IN ('spawns','derived_from','yields','proves','covers')`); err != nil {
 		t.Fatal(err)
 	}
+	// 状态侧同理：waiting / race_lost 是后加的状态，旧约束不认识；残留会让「降级」
+	// 这一步以 check constraint is violated by some row 失败。按旧状态白名单把
+	// 不认识的 intent 状态归一到旧集合里的 done。
+	if _, err := d.Exec(`UPDATE exploration_nodes SET state='done'
+WHERE kind='intent' AND state NOT IN ('open','running','paused','done','negative','out-of-scope','blocked','exhausted','stopped','deleted')`); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		if restored, err := Open(testDSN(t)); err == nil {
 			_, _ = restored.Exec(`DELETE FROM exploration_nodes WHERE kind IN ($1, $2, $3)`, KindFoothold, KindCredential, KindDetection)

@@ -42,6 +42,7 @@ const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从
 - 用户描述的最终目标只有一个 → 输出一个
 - 存在多个**相互独立**的最终交付物 → 分别列出
 - 能对应明确漏洞类的标注 vulnclass；信息收集/业务逻辑类目标留空
+- **每个目标尽量写 acceptance**：一句话说清"凭什么算达成"。能从原文抽到量化条件的必须写成可核对的形式（如「覆盖度 ≥ 95%」「存在 ≥1 个 high/critical 已确认漏洞」「拿到某系统管理员权限」）；原文没有量化条件时写清最小可验收结果（如「给出可复现的越权 PoC（含请求与响应）」）。acceptance 是后续判定达标与缺口推进的唯一机器可读依据，没有它 prove_goal 只能靠自述。
 - 严禁臆造用户未提及的目标
 
 调用 set_goals 提交结果。`
@@ -82,8 +83,9 @@ const goalsScopeTailTarget = `
 
 // GoalSpec is one decomposed objective.
 type GoalSpec struct {
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass,omitempty"`
+	Text       string `json:"text"`
+	VulnClass  string `json:"vulnclass,omitempty"`
+	Acceptance string `json:"acceptance,omitempty"`
 }
 
 // DecomposeGoals asks the LLM to break a pentest task goal into discrete,

@@ -727,9 +727,15 @@ type IntentDispatchSignals struct {
 	// gate; intents without a goal link remain valid global exploration.
 	GoalOpen map[int64]bool
 	// GoalDemand marks intents linked to an open goal with zero open/running
-	// work. This is the operational "goal gap": the scheduler must prefer
+	// work, or whose open branches have all gone 15+ minutes without yielding
+	// anything. This is the operational "goal gap": the scheduler must prefer
 	// refilling it over breadth/FairWait from unrelated old branches.
 	GoalDemand map[int64]bool
+	// DriftedUnlinked marks candidate intents with neither a goal --spawns-->
+	// edge nor an explicit goal_unlinked_reason. Their lineage/momentum pull is
+	// halved while a goal gap exists so side discoveries cannot outbid starving
+	// goals; declared exploration is exempt (it already has a live quota).
+	DriftedUnlinked map[int64]bool
 	// GoalStale marks intents linked to an open goal that has no proves edge and
 	// is older than goalStaleAfter.
 	GoalStale map[int64]bool
@@ -737,15 +743,21 @@ type IntentDispatchSignals struct {
 	GoalGapCount int
 }
 
+// goalNoYieldAfter is how long a goal's open branches may produce nothing
+// before the goal itself is treated as starving even though it has queued work.
+// Running branches are exempt — they get their settlement before being judged.
+const goalNoYieldAfter = 15 * time.Minute // mirrored by goalStarvingSQL in goal_progress.go
+
 // IntentDispatchSignals computes lineage momentum and active concurrency signals for ids.
 func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]string) (IntentDispatchSignals, error) {
 	sig := IntentDispatchSignals{
-		AncestryBonus:  map[int64]float64{},
-		RouteMomentum:  map[string]float64{},
-		RunningByRoute: map[string]int{},
-		GoalOpen:       map[int64]bool{},
-		GoalDemand:     map[int64]bool{},
-		GoalStale:      map[int64]bool{},
+		AncestryBonus:   map[int64]float64{},
+		RouteMomentum:   map[string]float64{},
+		RunningByRoute:  map[string]int{},
+		GoalOpen:        map[int64]bool{},
+		GoalDemand:      map[int64]bool{},
+		GoalStale:       map[int64]bool{},
+		DriftedUnlinked: map[int64]bool{},
 	}
 	if len(ids) == 0 {
 		return sig, nil
@@ -779,7 +791,13 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])`, s.
 		if rows, qerr := s.db.Query(`WITH live AS (
   SELECT e.src_id AS goal_id,
     COUNT(*) FILTER (WHERE i.state IN ('open','running')) AS active,
-    COUNT(*) FILTER (WHERE i.state='waiting') AS waiting
+    COUNT(*) FILTER (WHERE i.state='running') AS running,
+    COUNT(*) FILTER (WHERE i.state='waiting') AS waiting,
+    COUNT(*) FILTER (WHERE i.state IN ('open','paused')) AS idle_open,
+    COUNT(*) FILTER (WHERE i.state IN ('open','paused') AND NOT EXISTS (
+      SELECT 1 FROM exploration_edges y
+      WHERE y.exploration_id=$1 AND y.src_id=i.id AND y.rel='yields'
+    )) AS idle_no_yield
   FROM exploration_edges e
   JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
   WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
@@ -789,15 +807,16 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])`, s.
   FROM exploration_edges WHERE exploration_id=$1 AND rel='proves' AND dst_id=ANY($2::bigint[])
   GROUP BY dst_id
 )
-SELECT g.id, COALESCE(l.active,0), COALESCE(l.waiting,0), COALESCE(ev.n,0)
+SELECT g.id, COALESCE(l.active,0), COALESCE(l.waiting,0), COALESCE(ev.n,0),
+  COALESCE(l.running,0), COALESCE(l.idle_open,0), COALESCE(l.idle_no_yield,0)
 FROM exploration_nodes g
 LEFT JOIN live l ON l.goal_id=g.id
 LEFT JOIN ev ON ev.goal_id=g.id
 WHERE g.exploration_id=$1 AND g.id=ANY($2::bigint[]) AND g.kind='goal' AND g.state='open'`, s.expID, gids); qerr == nil {
 			for rows.Next() {
 				var gid int64
-				var active, waiting, evidence int
-				if rows.Scan(&gid, &active, &waiting, &evidence) != nil {
+				var active, waiting, evidence, running, idleOpen, idleNoYield int
+				if rows.Scan(&gid, &active, &waiting, &evidence, &running, &idleOpen, &idleNoYield) != nil {
 					continue
 				}
 				if evidence == 0 && !goalCreated[gid].IsZero() && time.Since(goalCreated[gid]) >= goalStaleAfter {
@@ -807,7 +826,15 @@ WHERE g.exploration_id=$1 AND g.id=ANY($2::bigint[]) AND g.kind='goal' AND g.sta
 						}
 					}
 				}
-				if active == 0 {
+				// Starving = nothing live at all, or (once the goal is old
+				// enough) every queued branch has produced nothing while nothing
+				// is running. A running branch keeps its chance until it settles.
+				starving := active == 0
+				if !starving && running == 0 && idleOpen > 0 && idleNoYield == idleOpen &&
+					time.Since(goalCreated[gid]) >= goalNoYieldAfter {
+					starving = true
+				}
+				if starving {
 					for intentID, g := range goalOf {
 						if g == gid {
 							sig.GoalDemand[intentID] = true
@@ -818,16 +845,29 @@ WHERE g.exploration_id=$1 AND g.id=ANY($2::bigint[]) AND g.kind='goal' AND g.sta
 			_ = rows.Close()
 		}
 	}
+	// Candidates with neither a goal edge nor a declared reason are silent drift.
+	// Declared reasons (exploration/seed/human_direct/cleanup) keep their upside:
+	// they are a deliberate, quota-limited channel, not drift.
+	if drows, derr := s.db.Query(`SELECT n.id FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.id=ANY($2::bigint[])
+  AND COALESCE(btrim(n.payload->>'goal_unlinked_reason'),'')=''
+  AND NOT EXISTS (
+    SELECT 1 FROM exploration_edges e
+    JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'
+    WHERE e.exploration_id=$1 AND e.dst_id=n.id AND e.rel='spawns'
+  )`, s.expID, ids); derr == nil {
+		for drows.Next() {
+			var id int64
+			if drows.Scan(&id) == nil {
+				sig.DriftedUnlinked[id] = true
+			}
+		}
+		_ = drows.Close()
+	}
 	// Count gaps across ALL open goals, including goals with no linked candidate
 	// at all (the worst case: the planner has not even created a branch).
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
-WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
-  AND NOT EXISTS (
-    SELECT 1 FROM exploration_edges e
-    JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-    WHERE e.exploration_id=$1 AND e.src_id=g.id AND e.rel='spawns'
-      AND i.kind='intent' AND i.state IN ('open','running')
-  )`, s.expID).Scan(&sig.GoalGapCount); err != nil {
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL+``, s.expID).Scan(&sig.GoalGapCount); err != nil {
 		return sig, err
 	}
 	// 1) Derived parent signals for each candidate intent.
