@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -251,14 +252,26 @@ func arr(v any) []any {
 
 func num(m map[string]any, keys ...string) (float64, bool) {
 	for _, k := range keys {
-		if v, ok := m[k]; ok {
-			switch x := v.(type) {
-			case float64:
-				return x, true
-			case json.Number:
-				f, err := x.Float64()
-				return f, err == nil
+		v, ok := m[k]
+		if !ok {
+			continue
+		}
+		switch x := v.(type) {
+		case float64:
+			return x, true
+		case json.Number:
+			f, err := x.Float64()
+			return f, err == nil
+		case string:
+			// 不少供应商把金额作为字符串返回（DeepSeek 的 total_balance 就是
+			// "1.26"）。只接受能完整解析成数字的字符串，空串/带单位的一律视为
+			// 缺失，避免把 "N/A" 这类占位符读成 0。
+			s := strings.TrimSpace(x)
+			if s == "" {
+				return 0, false
 			}
+			f, err := strconv.ParseFloat(s, 64)
+			return f, err == nil
 		}
 	}
 	return 0, false
@@ -284,16 +297,28 @@ func queryDeepSeekBalance(ctx context.Context, p Profile) (Snapshot, error) {
 	if len(infos) == 0 {
 		return Snapshot{}, &Error{Kind: "shape"}
 	}
-	info := obj(infos[0])
-	total, ok := num(info, "total_balance")
-	if !ok {
+	// 接口通常同时返回多个币种（例如 USD 0.00 + CNY 1.26）。取余额非零的那个，
+	// 全为零时退回第一项——展示"有余额的币种"比"API 返回的第一项"更符合卡片用途。
+	var picked map[string]any
+	var pickedTotal float64
+	for _, raw := range infos {
+		info := obj(raw)
+		total, ok := num(info, "total_balance")
+		if !ok {
+			continue
+		}
+		if picked == nil || (pickedTotal == 0 && total != 0) {
+			picked, pickedTotal = info, total
+		}
+	}
+	if picked == nil {
 		return Snapshot{}, &Error{Kind: "shape"}
 	}
-	unit := str(info, "currency")
+	unit := str(picked, "currency")
 	if unit == "" {
 		unit = "USD"
 	}
-	return Snapshot{Balance: &Balance{Remaining: ptr(total), Unit: unit}}, nil
+	return Snapshot{Balance: &Balance{Remaining: ptr(pickedTotal), Unit: unit}}, nil
 }
 
 func queryOpenRouterBalance(ctx context.Context, p Profile) (Snapshot, error) {

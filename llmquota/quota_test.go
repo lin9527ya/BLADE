@@ -22,6 +22,27 @@ func TestBalanceAdaptersParseShapes(t *testing.T) {
 		t.Fatalf("deepseek=%+v err=%v", snap, err)
 	}
 
+	// DeepSeek 真实返回：金额是字符串，且多币种里 USD 为 0.00——必须选中
+	// 有余额的 CNY 1.26 而不是第一项 USD 0.00（此前的 shape 错误就来自这里）。
+	withFake(t, map[string]any{"is_available": true, "balance_infos": []any{
+		map[string]any{"currency": "USD", "total_balance": "0.00", "granted_balance": "0.00", "topped_up_balance": "0.00"},
+		map[string]any{"currency": "CNY", "total_balance": "1.26", "granted_balance": "0.00", "topped_up_balance": "1.26"},
+	}}, nil)
+	snap, err = queryDeepSeekBalance(context.Background(), Profile{APIKey: "k"})
+	if err != nil || snap.Balance == nil || *snap.Balance.Remaining != 1.26 || snap.Balance.Unit != "CNY" {
+		t.Fatalf("deepseek string balance=%+v err=%v", snap, err)
+	}
+
+	// 全零时退回第一项，而不是报错。
+	withFake(t, map[string]any{"balance_infos": []any{
+		map[string]any{"currency": "USD", "total_balance": "0.00"},
+		map[string]any{"currency": "CNY", "total_balance": "0.00"},
+	}}, nil)
+	snap, err = queryDeepSeekBalance(context.Background(), Profile{APIKey: "k"})
+	if err != nil || snap.Balance == nil || *snap.Balance.Remaining != 0 || snap.Balance.Unit != "USD" {
+		t.Fatalf("deepseek all-zero=%+v err=%v", snap, err)
+	}
+
 	withFake(t, map[string]any{"data": map[string]any{"total_credits": 100.0, "total_usage": 30.0}}, nil)
 	snap, err = queryOpenRouterBalance(context.Background(), Profile{APIKey: "k"})
 	if err != nil || snap.Balance == nil || *snap.Balance.Remaining != 70.0 || *snap.Balance.Used != 30.0 {
