@@ -3,6 +3,7 @@ package llmquota
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -78,30 +79,15 @@ func TestOpenCodeGoWindows(t *testing.T) {
 	}
 }
 
-func TestCommandCodeFlexibleShape(t *testing.T) {
-	withFake(t, map[string]any{"usage": map[string]any{
-		"rolling": map[string]any{"percent": 32.0},
-		"weekly":  map[string]any{"used_percent": 41.0},
-	}}, nil)
-	snap, err := queryCommandCode(context.Background(), Profile{BaseURL: "https://api.commandcode.ai/provider/v1", APIKey: "k"})
-	if err != nil || len(snap.Windows) != 2 || snap.Windows[0].Utilization != 32 || snap.Windows[1].Utilization != 41 {
-		t.Fatalf("commandcode=%+v err=%v", snap, err)
-	}
-	withFake(t, map[string]any{"balance": 9.5, "currency": "USD"}, nil)
-	snap, err = queryCommandCode(context.Background(), Profile{APIKey: "k"})
-	if err != nil || snap.Balance == nil || *snap.Balance.Remaining != 9.5 {
-		t.Fatalf("commandcode balance=%+v err=%v", snap, err)
-	}
-}
-
 func TestDetectTemplates(t *testing.T) {
 	cases := map[string]string{
-		"https://api.deepseek.com":               "deepseek",
-		"https://openrouter.ai/api/v1":           "openrouter",
-		"https://api.siliconflow.cn/v1":          "siliconflow",
-		"https://api.stepfun.com/v1":             "stepfun",
-		"https://opencode.ai/zen/go":             "opencode_go",
-		"https://opencode.ai/zen/v1":             "opencode_zen",
+		"https://api.deepseek.com":      "deepseek",
+		"https://openrouter.ai/api/v1":  "openrouter",
+		"https://api.siliconflow.cn/v1": "siliconflow",
+		"https://api.stepfun.com/v1":    "stepfun",
+		"https://opencode.ai/zen/go":    "opencode_go",
+		"https://opencode.ai/zen/v1":    "opencode_zen",
+		// CommandCode 的额度在 /alpha 控制面（推理平面没有 usage 路由）。
 		"https://api.commandcode.ai/provider/v1": "commandcode",
 		"https://api.openai.com/v1":              "",
 	}
@@ -109,5 +95,78 @@ func TestDetectTemplates(t *testing.T) {
 		if got := Detect(Profile{BaseURL: base}); got != want {
 			t.Errorf("Detect(%q)=%q want %q", base, got, want)
 		}
+	}
+}
+
+// TestCommandCodeAlphaShapes mirrors the live /alpha payloads: rolling windows
+// only appear when limited=true, and monthly utilization folds credit pools plus
+// period spend the same way cc-switch does.
+func TestCommandCodeAlphaShapes(t *testing.T) {
+	live := map[string]map[string]any{
+		"/alpha/whoami": {
+			"success": true,
+			"user":    map[string]any{"id": "u1"},
+			"org":     nil,
+		},
+		"/alpha/billing/credits": {
+			"credits": map[string]any{
+				"monthlyCredits": 0.05, "purchasedCredits": 0, "freeCredits": 0,
+			},
+			"windowLimits": map[string]any{
+				"limited":  true,
+				"fiveHour": map[string]any{"used": 3.5, "cap": 14.0, "resetAt": float64(1798761600000)},
+				"weekly":   map[string]any{"used": 7.0, "cap": 35.0, "resetAt": 0.0},
+			},
+		},
+		"/alpha/billing/subscriptions": {
+			"success": true,
+			"data": map[string]any{
+				"status": "active", "planId": "price_1",
+				"currentPeriodStart": "2026-11-18T07:51:25.000Z",
+				"currentPeriodEnd":   "2026-12-18T07:51:25.000Z",
+			},
+		},
+		"/alpha/usage/summary": {"totalCost": 70.0},
+	}
+	old := getJSONFn
+	getJSONFn = func(_ context.Context, endpoint string, _ map[string]string, _ string) (map[string]any, error) {
+		for path, body := range live {
+			if strings.HasPrefix(endpoint, "https://api.commandcode.ai"+path) {
+				return body, nil
+			}
+		}
+		return nil, &Error{Kind: "http", Status: 404}
+	}
+	t.Cleanup(func() { getJSONFn = old })
+
+	snap, err := queryCommandCode(context.Background(), Profile{BaseURL: "https://api.commandcode.ai/provider/v1", APIKey: "k"})
+	if err != nil {
+		t.Fatalf("commandcode err=%v", err)
+	}
+	if len(snap.Windows) != 3 {
+		t.Fatalf("windows=%+v, want fiveHour/weekly/monthly", snap.Windows)
+	}
+	if snap.Windows[0].Utilization < 24.9 || snap.Windows[0].Utilization > 25.1 {
+		t.Fatalf("fiveHour util=%v want 25", snap.Windows[0].Utilization)
+	}
+	if snap.Windows[1].ResetsAt != nil {
+		t.Fatalf("resetAt=0 must not produce a reset time, got %v", snap.Windows[1].ResetsAt)
+	}
+	// total = 70 spent + 0.05 remaining → 99.93%
+	if m := snap.Windows[2].Utilization; m < 99.9 || m > 99.96 {
+		t.Fatalf("monthly util=%v want ~99.93", m)
+	}
+	if snap.Windows[2].ResetsAt == nil {
+		t.Fatal("monthly window should carry the subscription period end")
+	}
+
+	// limited=false：不给滚动窗口，只剩月度。
+	live["/alpha/billing/credits"] = map[string]any{
+		"credits":      map[string]any{"monthlyCredits": 5.0},
+		"windowLimits": map[string]any{"limited": false},
+	}
+	snap, err = queryCommandCode(context.Background(), Profile{APIKey: "k"})
+	if err != nil || len(snap.Windows) != 1 || snap.Windows[0].Key != "monthly" {
+		t.Fatalf("unlimited plan=%+v err=%v", snap, err)
 	}
 }

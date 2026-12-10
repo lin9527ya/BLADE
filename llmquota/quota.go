@@ -121,6 +121,9 @@ var registry = []*Template{
 		Query: queryOpenCodeZen,
 	},
 	{
+		// CommandCode 的额度不在推理数据面（/provider/*，那里没有任何 usage 路由），
+		// 而在官方 CLI 使用的 /alpha 控制面：whoami、billing/credits、
+		// billing/subscriptions、usage/summary 四个只读端点。参考 cc-switch 的实现。
 		Meta:   Meta{ID: "commandcode", Label: "CommandCode 额度", AutoDetect: true},
 		Detect: func(p Profile) bool { return hostIn(hostOf(p.BaseURL), "api.commandcode.ai") },
 		Query:  queryCommandCode,
@@ -400,62 +403,133 @@ func queryOpenCodeUsage(ctx context.Context, p Profile, endpoint string) (Snapsh
 	return Snapshot{Windows: windows}, nil
 }
 
-// CommandCode does not document a quota endpoint publicly. We try the same
-// provider/usage shape used by its API surface; unknown shapes are reported as
-// an unsupported/error card rather than fabricating numbers.
+// commandCodeAPIBase 是 /alpha 控制面的固定根域名：推理数据面用
+// /provider/v1，控制面始终在根域名下，不能复用配置里的 Base URL 路径。
+const commandCodeAPIBase = "https://api.commandcode.ai"
+
+// queryCommandCode reads CommandCode's subscription quota from the /alpha
+// control-plane endpoints used by its own CLI. The provider API documents no
+// usage route on the inference plane (/provider/v1/usage is 404), so a naive
+// implementation reports a permanent error; these four read-only routes are what
+// the official client uses.
+//
+// Shape (verified against a live key):
+//
+//	/alpha/whoami?limits=1        -> {user, org, limits}
+//	/alpha/billing/credits        -> {credits:{monthlyCredits,purchasedCredits,freeCredits},
+//	                                  windowLimits:{limited,fiveHour:{used,cap,resetAt},weekly:{...}}}
+//	/alpha/billing/subscriptions  -> {data:{currentPeriodStart,currentPeriodEnd,planId,status}}
+//	/alpha/usage/summary          -> {totalCost,...}
+//
+// We surface the rolling windows as utilization percentages and fold the credit
+// pools plus period spend into a monthly utilization, matching cc-switch so both
+// tools read the same numbers.
 func queryCommandCode(ctx context.Context, p Profile) (Snapshot, error) {
-	base := "https://api.commandcode.ai/provider/v1/usage"
-	if hostOf(p.BaseURL) == "api.commandcode.ai" {
-		base = "https://api.commandcode.ai/provider/v1/usage"
+	hdr := map[string]string{"Authorization": bearer(p), "Accept": "application/json"}
+	fetch := func(path, query string) (map[string]any, error) {
+		return getJSONFn(ctx, commandCodeAPIBase+path+query, hdr, p.Proxy)
 	}
-	body, err := getJSONFn(ctx, base, map[string]string{"Authorization": bearer(p)}, p.Proxy)
+
+	who, err := fetch("/alpha/whoami", "?limits=1")
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if usage := obj(body["usage"]); usage != nil {
-		if windows := parseWindowMap(usage); len(windows) > 0 {
-			return Snapshot{Windows: windows}, nil
-		}
+	orgID := ""
+	if org := obj(who["org"]); org != nil {
+		orgID, _ = org["id"].(string)
 	}
-	if data := obj(body["data"]); data != nil {
-		if usage := obj(data["usage"]); usage != nil {
-			if windows := parseWindowMap(usage); len(windows) > 0 {
-				return Snapshot{Windows: windows}, nil
+	orgQuery := ""
+	if orgID != "" {
+		orgQuery = "?orgId=" + url.QueryEscape(orgID)
+	}
+
+	credits, err := fetch("/alpha/billing/credits", orgQuery)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	// 订阅是可选的：个人 Key 可能没有订阅记录，缺它只影响套餐名与周期重置时间。
+	subscription, _ := fetch("/alpha/billing/subscriptions", orgQuery)
+	var periodStart string
+	if data := obj(subscription["data"]); data != nil {
+		periodStart, _ = data["currentPeriodStart"].(string)
+	}
+	summaryQuery := orgQuery
+	if periodStart != "" {
+		sep := "?"
+		if summaryQuery != "" {
+			sep = "&"
+		}
+		summaryQuery += sep + "since=" + url.QueryEscape(periodStart)
+	}
+	summary, err := fetch("/alpha/usage/summary", summaryQuery)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	snap := Snapshot{}
+
+	// 滚动窗口：只在 limited=true 时返回，百分比 = used/cap；cap<=0 视为缺失。
+	if wl := obj(credits["windowLimits"]); wl != nil {
+		if limited, _ := wl["limited"].(bool); limited {
+			for _, w := range []struct{ key, label string }{
+				{"fiveHour", "滚动 5 小时"},
+				{"weekly", "每周"},
+			} {
+				item := obj(wl[w.key])
+				if item == nil {
+					continue
+				}
+				used, ok1 := num(item, "used")
+				cap, ok2 := num(item, "cap")
+				if !ok1 || !ok2 || cap <= 0 {
+					continue
+				}
+				win := Window{
+					Key: w.key, Label: w.label,
+					Utilization: math.Max(0, math.Min(100, used/cap*100)),
+				}
+				// resetAt 是毫秒时间戳；0 表示"本窗口尚未开始/无重置"。
+				if ms, ok := num(item, "resetAt"); ok && ms > 0 {
+					t := time.UnixMilli(int64(ms))
+					win.ResetsAt = &t
+				}
+				snap.Windows = append(snap.Windows, win)
 			}
 		}
 	}
-	balance, ok := num(body, "balance", "credits", "remaining")
-	if ok {
-		unit := str(body, "currency", "unit")
-		return Snapshot{Balance: &Balance{Remaining: ptr(balance), Unit: unit}}, nil
-	}
-	return Snapshot{}, &Error{Kind: "shape"}
-}
 
-func parseWindowMap(usage map[string]any) []Window {
-	windows := []Window{}
-	for _, w := range []struct{ key, label string }{
-		{"rolling", "滚动 5 小时"},
-		{"five_hour", "5 小时"},
-		{"weekly", "每周"},
-		{"seven_day", "7 天"},
-		{"monthly", "每月"},
-	} {
-		item := obj(usage[w.key])
-		if item == nil {
-			continue
+	// 月度额度：已花 + 剩余 = 总池；口径与 cc-switch 一致（credits 三池相加）。
+	if pool := obj(credits["credits"]); pool != nil {
+		remaining := 0.0
+		for _, k := range []string{"monthlyCredits", "purchasedCredits", "freeCredits"} {
+			if v, ok := num(pool, k); ok && v > 0 {
+				remaining += v
+			}
 		}
-		percent, ok := num(item, "percent", "used_percent", "utilization")
-		if !ok {
-			continue
+		spent, _ := num(summary, "totalCost")
+		if spent < 0 {
+			spent = 0
 		}
-		win := Window{Key: w.key, Label: w.label, Utilization: math.Max(0, math.Min(100, percent))}
-		if percent > 0 {
-			win.ResetsAt = timeField(item, "resetsAt", "resets_at", "reset_time")
+		total := spent + remaining
+		util := 0.0
+		if total > 0 {
+			util = spent / total * 100
 		}
-		windows = append(windows, win)
+		win := Window{Key: "monthly", Label: "本月额度", Utilization: math.Max(0, math.Min(100, util))}
+		if data := obj(subscription["data"]); data != nil {
+			if s, _ := data["currentPeriodEnd"].(string); s != "" {
+				if t, perr := time.Parse(time.RFC3339, s); perr == nil {
+					win.ResetsAt = &t
+				}
+			}
+		}
+		snap.Windows = append(snap.Windows, win)
 	}
-	return windows
+
+	if len(snap.Windows) == 0 {
+		return Snapshot{}, &Error{Kind: "shape"}
+	}
+	return snap, nil
 }
 
 func queryStepFunBalance(ctx context.Context, p Profile) (Snapshot, error) {

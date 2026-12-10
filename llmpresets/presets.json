@@ -13,10 +13,58 @@
     "name": "OpenDesign",
     "category": "aggregate",
     "format": "openai",
-    "base_url": "",
-    "auth_note": "按 OpenDesign 控制台提供的 Base URL 与 API Key 填写",
-    "note": "OpenDesign 暂无公开额度端点；额度页只展示本地 token 用量，不发起供应商余额查询。",
-    "models": []
+    "base_url": "https://amr-link.open-design.ai",
+    "auth_note": "在 OpenDesign 控制台创建 API Key，Authorization: Bearer 头携带",
+    "note": "聚合网关；同一域名同时提供 /v1/chat/completions（OpenAI 协议）与 /v1/messages（Anthropic 协议）。无公开额度端点，额度页只展示本地 token 用量。",
+    "models": [
+      {
+        "id": "deepseek-v4.1-flash",
+        "context_k": 256,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "context_k": 1000,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "claude-haiku-5.5",
+        "context_k": 1000,
+        "reasoning": true,
+        "max_tokens": 8192
+      }
+    ]
+  },
+  {
+    "id": "commandcode",
+    "name": "CommandCode",
+    "category": "aggregate",
+    "format": "openai",
+    "base_url": "https://api.commandcode.ai/provider/v1",
+    "auth_note": "在 commandcode.ai 控制台创建 CMD_API_KEY，Authorization: Bearer 头携带",
+    "note": "Provider API 同时提供 /chat/completions、/responses 与 /messages（Claude 系）。额度通过 /alpha 控制面读取（滚动 5 小时 / 每周 / 本月），与 commandcode.ai/usage 页面同源。",
+    "models": [
+      {
+        "id": "deepseek/deepseek-v4.1-flash",
+        "context_k": 256,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "context_k": 1000,
+        "reasoning": true,
+        "max_tokens": 8192
+      },
+      {
+        "id": "claude-opus-5-5",
+        "context_k": 1000,
+        "reasoning": true,
+        "max_tokens": 8192
+      }
+    ]
   },
   {
     "id": "anthropic",
