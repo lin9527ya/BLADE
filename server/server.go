@@ -445,10 +445,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			agent.SetOverrides(o)
 		}
 		seedPrompts(m.pg)                      // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
-		migratePlannerPrompt(m.pg)             // planner 正文 v2：仅当库里仍是旧内置正文时迁移
 		pruneRemovedDomainTaskCategories(m.pg) // 一次性清理历史内置领域模板分类（仅未关联任务/模板时）
 		s.seedOrchestrationTools()             // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
-		migrateExplorationPrompts(m.pg)        // 精确刷新历史内置协议，保留真正自定义与追加段
+		migrateExplorationPrompts(m.pg)        // 历史提案索引与工具说明补全（提示词由 reconcileRuntimeProfiles 收口）
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}

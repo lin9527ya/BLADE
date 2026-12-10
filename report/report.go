@@ -352,9 +352,38 @@ func nodeLabel(n *db.Node) string {
 
 // GoalNote is one task goal in the report's "目标达成情况" section.
 type GoalNote struct {
+	ID        int64
 	Text      string
 	VulnClass string
 	State     string
+	// Proof is the proof-review summary for a met goal. nil means the report did
+	// not have a proof summary (e.g. unmetered/open goal or read failure), not
+	// "proof is fine".
+	Proof *db.GoalProofSummary
+}
+
+func goalProofLabel(p *db.GoalProofSummary) string {
+	if p == nil {
+		return ""
+	}
+	var parts []string
+	if p.Total == 0 {
+		parts = append(parts, "缺少可核对证明")
+	} else {
+		if p.NeedsReview > 0 {
+			parts = append(parts, fmt.Sprintf("%d 条证明待复核", p.NeedsReview))
+		}
+		if p.HistoryUnknown > 0 {
+			parts = append(parts, fmt.Sprintf("%d 条证明历史版本未知", p.HistoryUnknown))
+		}
+		if p.ReasonHidden > 0 {
+			parts = append(parts, fmt.Sprintf("%d 条证明理由已隐藏", p.ReasonHidden))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " · " + strings.Join(parts, "，")
 }
 
 type findingView struct {
@@ -680,12 +709,16 @@ func Markdown(in Input) string {
 		if abandoned > 0 {
 			fmt.Fprintf(&b, "，**%d** 个已放弃", abandoned)
 		}
-		b.WriteString("\n\n")
+		b.WriteString("\n")
+		if met > 0 {
+			b.WriteString("- 口径：目标“已达成”表示已按验收条件标记；证明复核状态单独标注，不等于证明仍然有效。\n")
+		}
+		b.WriteString("\n")
 		for i, g := range in.Goals {
 			label := "未达成"
 			switch g.State {
 			case "met":
-				label = "已达成"
+				label = "已达成" + goalProofLabel(g.Proof)
 			case "abandoned":
 				label = "已放弃"
 			}

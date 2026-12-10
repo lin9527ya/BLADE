@@ -352,13 +352,20 @@ END $$;
 
 -- Both the human overview and its paginated details use the same visibility
 -- and comparison rules. The projection includes no evidence payload.
+DROP VIEW IF EXISTS goal_proof_review;
 CREATE OR REPLACE VIEW goal_proof_review AS
-SELECT g.exploration_id, g.id AS goal_id, r.evidence_id, r.proved_at,
+SELECT g.exploration_id, g.id AS goal_id, r.goal_version, g.content_version AS current_goal_version,
+    (g.state='met' AND g.content_version=r.goal_version) AS current,
+    r.evidence_id, r.proved_at,
     CASE WHEN access.visible THEN r.evidence_kind END AS kind,
     CASE WHEN NOT r.hide_reason AND goal_review_reason_visible(n.kind,edge.attrs->>'reason',n.payload,f.evidence)
          THEN edge.attrs->>'reason' END AS reason,
-    (access.visible OR r.source_exploration_id IS NULL) AND r.material_version IS NULL AS history_unknown,
-    CASE WHEN NOT access.visible THEN ARRAY['source_unavailable']
+    CASE WHEN COALESCE(edge.attrs->>'reason','') <> '' AND
+              (r.hide_reason OR NOT goal_review_reason_visible(n.kind,edge.attrs->>'reason',n.payload,f.evidence))
+         THEN true ELSE false END AS reason_hidden,
+    r.material_version IS NULL AS history_unknown,
+    CASE WHEN r.source_exploration_id IS NULL THEN ARRAY['legacy_unattributed']
+         WHEN NOT access.visible THEN ARRAY['source_unavailable']
          WHEN n.id IS NULL THEN ARRAY['evidence_removed']
          ELSE array_remove(ARRAY[
              CASE WHEN edge.src_id IS NULL THEN 'relation_removed' END,
@@ -376,7 +383,7 @@ SELECT g.exploration_id, g.id AS goal_id, r.evidence_id, r.proved_at,
             e.rel='supersedes' AND e.dst_id=n.id) THEN 'superseded' END
     ], NULL) AS current_flags
 FROM goal_proof_refs r
-JOIN exploration_nodes g ON g.id=r.goal_id AND g.kind='goal' AND g.state='met' AND g.content_version=r.goal_version
+JOIN exploration_nodes g ON g.id=r.goal_id AND g.kind='goal'
 CROSS JOIN LATERAL (SELECT COALESCE(r.source_exploration_id=g.exploration_id, false) OR EXISTS (
     SELECT 1 FROM tasks owner JOIN task_relations tr ON tr.task_id=owner.id
     JOIN tasks source ON source.id=tr.source_task_id AND source.deleted_at IS NULL

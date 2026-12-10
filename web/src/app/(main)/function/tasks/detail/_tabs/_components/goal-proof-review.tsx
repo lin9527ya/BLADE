@@ -7,8 +7,9 @@ import { api } from "@/lib/api";
 import type { GoalProofPage, GoalProofSummary } from "@/lib/types";
 
 const labels: Record<string, string> = {
-  source_unavailable: "来源不可用",
-  evidence_removed: "证据已删除",
+  source_unavailable: "来源任务不可用",
+  evidence_removed: "本地证据已删除",
+  legacy_unattributed: "历史记录未关联来源",
   relation_removed: "证明关系已移除",
   material_changed: "材料已修改",
   finding_record_changed: "发现记录已更换",
@@ -23,10 +24,12 @@ export function GoalProofReview({
   taskId,
   goalId,
   summary,
+  showHistory = false,
 }: {
   taskId: string;
   goalId: string;
   summary: GoalProofSummary;
+  showHistory?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [cursors, setCursors] = React.useState<string[]>([""]);
@@ -38,7 +41,7 @@ export function GoalProofReview({
     const controller = new AbortController();
     const before = cursors[cursors.length - 1];
     setError("");
-    api.goalProofs(taskId, goalId, before, controller.signal).then(
+    api.goalProofs(taskId, goalId, before, controller.signal, showHistory).then(
       (result) => {
         if (!controller.signal.aborted) setPage(result);
       },
@@ -50,7 +53,7 @@ export function GoalProofReview({
       },
     );
     return () => controller.abort();
-  }, [taskId, goalId, cursors, open, summary]);
+  }, [taskId, goalId, cursors, open, summary, showHistory]);
 
   if (!summary.total) return <p className="text-muted-foreground text-xs">缺少可核对的证明</p>;
   return (
@@ -65,8 +68,10 @@ export function GoalProofReview({
           setOpen(!open);
         }}
       >
+        {showHistory ? "历史 " : ""}
         {summary.total} 条证明 · {summary.needs_review} 条待复核
         {summary.history_unknown > 0 && ` · ${summary.history_unknown} 条历史版本未知`}
+        {(summary.reason_hidden ?? 0) > 0 && ` · ${summary.reason_hidden} 条理由已隐藏`}
         <span className="ml-2 text-muted-foreground">{open ? "收起" : "查看"}</span>
       </button>
       {open && (
@@ -87,6 +92,7 @@ export function GoalProofReview({
                   <li key={proof.evidence_id}>
                     <div className="font-medium">
                       证据 #{proof.evidence_id}
+                      {proof.current ? " · 当前版本" : proof.goal_version ? ` · 历史版本 v${proof.goal_version}` : " · 历史记录"}
                       {proof.proved_at && (
                         <time className="ml-2 font-normal text-muted-foreground" dateTime={proof.proved_at}>
                           {new Date(proof.proved_at).toLocaleString()}
@@ -103,11 +109,12 @@ export function GoalProofReview({
                     )}
                     {proof.history_unknown && <p>历史版本未知</p>}
                     {!proof.changes.length && !proof.current_flags?.length && !proof.history_unknown && (
-                      <p>材料版本一致</p>
+                      <p>未发现已跟踪的版本差异</p>
                     )}
                     {proof.reason && (
                       <p className="whitespace-pre-wrap break-words text-muted-foreground">{proof.reason}</p>
                     )}
+                    {proof.reason_hidden && <p className="text-muted-foreground">理由因敏感信息被隐藏</p>}
                   </li>
                 ))}
               </ul>

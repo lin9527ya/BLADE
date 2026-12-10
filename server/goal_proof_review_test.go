@@ -90,6 +90,24 @@ func TestGoalProofReviewEndpoints(t *testing.T) {
 	if len(second.Proofs) != 1 || second.NextBefore != "" || second.Proofs[0].Reason != "" || second.Proofs[0].Kind != db.KindCredential {
 		t.Fatal(second)
 	}
+	// Reopening a goal hides its old refs from the current-acceptance endpoint but
+	// retains them in the history view.
+	if err = store.UpdateGoalPayload(goal, "goal revised after proof", ""); err != nil {
+		t.Fatal(err)
+	}
+	var reopened, historical db.GoalProofPage
+	if err = json.Unmarshal(get(path, 200), &reopened); err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.Proofs) != 0 {
+		t.Fatalf("reopened goal exposed old proofs as current: %+v", reopened)
+	}
+	if err = json.Unmarshal(get(path+"?history=1", 200), &historical); err != nil {
+		t.Fatal(err)
+	}
+	if len(historical.Proofs) != 2 {
+		t.Fatalf("history missing: %+v", historical)
+	}
 	get(strings.Replace(path, "/owner/", "/other/", 1), 404)
 	get(path+"?limit=0", 400)
 	get(path+"?before=invalid", 400)

@@ -277,13 +277,33 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[report] 任务 %s 目标列表读取失败：%v", t.ID, gerr)
 		dataGaps = append(dataGaps, "目标列表读取失败：报告不含目标达成情况")
 	} else {
+		var metIDs []int64
 		for _, n := range goals {
 			var p struct {
 				Text      string `json:"text"`
 				VulnClass string `json:"vulnclass"`
 			}
 			_ = json.Unmarshal(n.Payload, &p)
-			reportGoals = append(reportGoals, report.GoalNote{Text: p.Text, VulnClass: p.VulnClass, State: n.State})
+			reportGoals = append(reportGoals, report.GoalNote{ID: n.ID, Text: p.Text, VulnClass: p.VulnClass, State: n.State})
+			if n.State == "met" {
+				metIDs = append(metIDs, n.ID)
+			}
+		}
+		if len(metIDs) > 0 {
+			if summaries, summaryErr := store.GoalProofSummaries(r.Context(), metIDs); summaryErr != nil {
+				log.Printf("[report] 任务 %s 证明复核摘要读取失败：%v", t.ID, summaryErr)
+				dataGaps = append(dataGaps, "证明复核摘要读取失败：报告只显示目标状态，不显示证明复核情况")
+			} else {
+				for i := range reportGoals {
+					if reportGoals[i].State != "met" {
+						continue
+					}
+					if s, ok := summaries[reportGoals[i].ID]; ok {
+						sCopy := s
+						reportGoals[i].Proof = &sCopy
+					}
+				}
+			}
 		}
 	}
 	var mobileProfile *report.MobileReportProfile

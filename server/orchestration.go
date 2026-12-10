@@ -715,7 +715,6 @@ func (s *Server) seedOrchestrationTools() {
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
 	s.reseedMainAgentPrompt()         // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
-	s.reseedWorkerPrompt()            // worker 提示词:加否定结论证据门槛(一次性)
 	s.seedBlackboardReadTools()       // 新只读工具:资产档案/黑板过滤查询(存量库补绑)
 	s.seedProposeIntentsTool()        // worker 意图提案工具(存量库补绑)
 	s.seedVerifyEvidenceTool()        // 独立证据核对工具(存量库补绑)
@@ -874,68 +873,6 @@ func (s *Server) reseedMainAgentPrompt() {
 		return
 	}
 	log.Printf("[prompts] mainagent 提示词已追加新默认版本(加入目标达成后反问建目标,一次性)")
-}
-
-// reseedPlannerPrompt 把 planner 提示词刷成【当前代码默认】——默认正文做了精简重构,并把「克制」降级为
-// 仅去重、新增「深度优先于覆盖度」「硬底线:目标未达成且无在跑意图必须产出」、给否定结论复核加上界。
-// 每次默认有实质变更就 bump 下面的 flag(当前 v3)让存量旧库再刷一次。SeedPromptIfEmpty 首插入only,旧库已有版本收不到,故用版本管理
-// 【追加一个新版本】并切过去(ResetPromptToDefault),旧版本仍保留在历史里,用户若自定义过可从版本记录
-// 找回。settings flag 守卫 → 只做一次。全新库无需处理(SeedPromptIfEmpty 已 seed 最新默认)。与
-// reseedGoalsPrompt 完全同构。
-func (s *Server) reseedPlannerPrompt() {
-	// ARTEX parity: the planner flow is replaced, not toggled. Install the ARTEX
-	// default body as the current prompt version for every DB (old versions stay in
-	// prompt history for rollback). Explicit task snapshots are left untouched.
-	const flag = "planner_prompt_artex_parity_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	a, err := s.m.pg.GetAgentByKey("planner")
-	if err != nil || a == nil {
-		return
-	}
-	tmpl := agent.BuiltinPromptSeeds()["planner"]
-	if tmpl == "" {
-		return
-	}
-	cur, err := s.m.pg.CurrentPrompt(a.ID)
-	if err != nil {
-		log.Printf("[prompts] 读取 planner 正文失败，未切换 ARTEX 默认: %v", err)
-		return
-	}
-	if cur != tmpl {
-		appendText, err := s.m.pg.CurrentPromptAppend(a.ID)
-		if err != nil {
-			log.Printf("[prompts] 读取 planner 追加段失败，未切换: %v", err)
-			return
-		}
-		if _, err := s.m.pg.SavePromptWithAppend(a.ID, tmpl, appendText, "切换为 ARTEX 探索流程", "system"); err != nil {
-			log.Printf("[prompts] 切换 ARTEX planner 正文失败: %v", err)
-			return
-		}
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录 %s 失败: %v", flag, err)
-	}
-	log.Printf("[prompts] planner 已切换为 ARTEX 探索提示")
-}
-
-func (s *Server) reseedWorkerPrompt() {
-	const flag = "worker_prompt_playbooks_v5"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	defer func() {
-		if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-			log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v（下次启动会重跑，操作本身幂等）", flag, err)
-		}
-	}() // 无论成功与否只尝试一次
-	a, err := s.m.pg.GetAgentByKey("worker")
-	if err != nil || a == nil {
-		return // 全新库尚未建 agent 行时,seedPrompts 会直接 seed 最新默认,无需此迁移
-	}
-	// Do not reset user bodies or append text during this legacy one-shot path.
-	migrateBuiltinPrompt(s.m.pg, "worker", workerBuiltinPromptSHA256)
 }
 
 // reporterToolCallMessage 必须无条件要求先读一次 get_finding_traffic 再写报告。
@@ -1395,49 +1332,6 @@ func (s *Server) seedAutoReportFindingBinding() {
 	}
 }
 
-// seedPlannerDefaultBindings adds "planner" to report_finding's binding ONCE
-// (guarded by a settings flag), so existing DBs — whose report_finding row was
-// seeded as worker-only — also let the planner record findings. Fresh DBs already
-// get it via PlannerTools(); this only backfills without overriding a user unbind.
-func (s *Server) seedPlannerDefaultBindings() {
-	const flag = "planner_report_finding_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"report_finding"}); err != nil {
-		log.Printf("[planner] report_finding 默认绑定失败: %v", err)
-		return
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v（下次启动会重跑，操作本身幂等）", flag, err)
-	}
-}
-
-// seedPlannerListAssetsBinding adds "planner" to list_assets's binding ONCE
-// (guarded by a settings flag), so existing DBs — whose list_assets row was seeded
-// as auto/pentest-only — also let the planner query the asset store by DSL. Fresh
-// DBs already get it via PlannerTools(); this only backfills without overriding a
-// user unbind.
-func (s *Server) seedPlannerListAssetsBinding() {
-	const flag = "planner_list_assets_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"list_assets"}); err != nil {
-		log.Printf("[planner] list_assets 默认绑定失败: %v", err)
-		return
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v（下次启动会重跑，操作本身幂等）", flag, err)
-	}
-}
-
-// seedCompanyScopeRebind changes add_company_scope's default binding ONCE on
-// existing DBs (guarded by a settings flag): the tool moves off worker and onto
-// planner — defining a company's asset scope is a planning/main/auto concern, not
-// something a worker does mid-exploration. Fresh DBs already get planner via
-// PlannerTools() and lack worker via WorkerTools(); this only backfills old rows.
-// One-shot + flag-guarded so a user who later re-binds worker isn't overridden.
 // seedGraphToolBindings 把「图相关工具」补绑到平台级 agent（auto / pentest）——一次性、只加不减。
 //
 // 为什么：这几个工具（域内/云上枚举的摄入、攻击路径、事前可检出性）最初只绑了
@@ -1445,7 +1339,7 @@ func (s *Server) seedPlannerListAssetsBinding() {
 // 于是从对话页（Auto / 渗透测试）里"把这份 SharpHound 结果导进任务图"这件事根本调不到——
 // 而人恰恰最可能从对话里做这件事。同一族工具、两套绑定，是个说不通的差异。
 //
-// 只加不减：用户自己解绑过的不动（与 company_scope_rebind 同一条纪律）。
+// 只加不减：用户自己解绑过的不动。
 func (s *Server) seedGraphToolBindings() {
 	const flag = "graph_tools_bind_auto_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
@@ -1462,99 +1356,6 @@ func (s *Server) seedGraphToolBindings() {
 		log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v（下次启动会重跑，操作本身幂等）", flag, err)
 	}
 	log.Printf("[tools] 图相关工具（摄入/路径/可检出性）已补绑 auto/pentest（一次性）")
-}
-
-func (s *Server) seedCompanyScopeRebind() {
-	const flag = "company_scope_rebind_v1" // worker→planner 默认绑定切换
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"add_company_scope"}); err != nil {
-		log.Printf("[planner] add_company_scope 默认绑定失败: %v", err)
-		return
-	}
-	if err := s.m.pg.RemoveAgentFromTool("worker", "add_company_scope"); err != nil {
-		log.Printf("[worker] add_company_scope 解绑失败: %v", err)
-		return
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v（下次启动会重跑，操作本身幂等）", flag, err)
-	}
-}
-
-// seedPlannerToolsConverge removes execution / write / scope-expansion tools from
-// planner's default binding ONCE on existing DBs (guarded by a settings flag).
-//
-// 规划层的职责是「决定下一步做什么」，不是亲自去做：此前 PlannerTools 里混着
-// run_execution/oast_*/loot_*/report_finding/add_task_scope 等 16 个工具，planner
-// 可以绕过 worker 自己发起攻击、写漏洞、扩授权范围。新库由 ToolSeed 按
-// PlannerTools() 生成默认绑定，本迁移只回填老库；用户手工重新绑定不受影响
-// （每次 RemoveAgentFromTool 都是 per-tool + membership 判断）。
-func (s *Server) seedPlannerToolsConverge() {
-	const flag = "planner_tools_converge_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	for _, k := range []string{
-		"run_execution", "wait_execution", "get_execution", "grep_execution", "cancel_execution",
-		"loot_exec", "loot_upload", "loot_download", "foothold_exec", "tunnel_open",
-		"oast_mint", "oast_poll",
-		"cve_exploit",
-	} {
-		if err := s.m.pg.RemoveAgentFromTool("planner", k); err != nil {
-			log.Printf("[planner] %s 从 planner 解绑失败: %v", k, err)
-			return // 出错不落 flag，下次启动重试
-		}
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v（下次启动会重跑，操作本身幂等）", flag, err)
-	}
-	log.Printf("[planner] 执行/写漏洞/扩面工具已从规划层解绑(一次性)")
-}
-
-// seedPlannerToolsSlim removes write/action tools from the planner's default
-// binding on existing DBs (one-shot, flag-guarded). Tool implementations stay in
-// the catalog: most are already bound to worker/mainagent, and the planner-only
-// ones (record_playbook, list_worker_traces) are defaultUnbound so they can be
-// re-bound from the tools page when needed. Read-only knowledge lookups
-// (lookup_cves / lookup_playbooks / ad_paths / opsec_notes) stay on the planner.
-func (s *Server) seedPlannerToolsSlim() {
-	const flag = "planner_tools_slim_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	for _, k := range []string{
-		"record_playbook", "promote_knowledge",
-		"merge_findings", "rotate_egress", "list_worker_traces",
-	} {
-		if err := s.m.pg.RemoveAgentFromTool("planner", k); err != nil {
-			log.Printf("[planner] %s 从 planner 解绑失败: %v", k, err)
-			return // 出错不落 flag，下次启动重试
-		}
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录一次性迁移标记 %s 失败: %v", flag, err)
-	}
-	log.Printf("[planner] 写回/动作类工具已从规划层解绑(一次性)")
-}
-
-// seedPlannerExploreTools restores the three ARTEX planner exploration entries
-// (report_finding / add_task_scope / add_company_scope) on existing DBs whose
-// older converge migration removed them. One-shot and additive; it does not
-// re-bind execution tools.
-func (s *Server) seedPlannerExploreTools() {
-	const flag = "planner_explore_tools_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"report_finding", "add_task_scope", "add_company_scope"}); err != nil {
-		log.Printf("[planner] ARTEX 探索工具绑定失败: %v", err)
-		return
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录 %s 失败: %v", flag, err)
-	}
-	log.Printf("[planner] 已补绑 ARTEX 探索工具（report_finding/add_task_scope/add_company_scope）")
 }
 
 // seedWorkerReadToolsUnbind strips the read-context tools off worker's default
@@ -1660,50 +1461,6 @@ func (s *Server) seedAutoDefaultBindings() {
 	}
 }
 
-// reseedPlannerBreadthPrompt 把内置 planner 正文升级到“广度不设死上限”的版本：
-// 意图数量从固定最多 4 个改为通常 2–6、资产面广时最多 8；同时保留自定义正文。
-// 只对仍等于历史内置正文的库生效，用户编辑过的不覆盖。
-func (s *Server) reseedPlannerBreadthPrompt() {
-	const flag = "planner_prompt_breadth_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	a, err := s.m.pg.GetAgentByKey("planner")
-	if err != nil || a == nil {
-		return
-	}
-	cur, err := s.m.pg.CurrentPrompt(a.ID)
-	if err != nil {
-		log.Printf("[prompts] 读取 planner 正文失败，跳过广度迁移: %v", err)
-		return
-	}
-	if strings.TrimSpace(cur) != "" && !plannerPromptIsBuiltin(cur) {
-		_ = s.m.pg.SetSetting(flag, "true")
-		log.Printf("[prompts] planner 正文已被编辑，保留现状，不覆盖广度迁移")
-		return
-	}
-	tmpl := agent.BuiltinPromptSeeds()["planner"]
-	if tmpl == "" {
-		return
-	}
-	if strings.TrimSpace(cur) != strings.TrimSpace(tmpl) {
-		appendText, err := s.m.pg.CurrentPromptAppend(a.ID)
-		if err != nil {
-			log.Printf("[prompts] 读取 planner 追加段失败，未迁移广度: %v", err)
-			return
-		}
-		if _, err := s.m.pg.SavePromptWithAppend(a.ID, tmpl, appendText, "放宽意图数量，资产面广时允许并行更多路线", "system"); err != nil {
-			log.Printf("[prompts] planner 广度迁移失败: %v", err)
-			return
-		}
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[migrate] 记录 %s 失败: %v", flag, err)
-		return
-	}
-	log.Printf("[prompts] planner 已升级为广度优先提示（意图上限放宽到 8，鼓励多路线并行）")
-}
-
 // seedBlackboardReadTools binds the new read-only blackboard tools on existing
 // DBs. Fresh DBs get the bindings from BuiltinToolSeeds; this only backfills
 // tools rows that predate the tools, and is additive/one-shot so a user can
@@ -1790,9 +1547,4 @@ func (s *Server) seedPortfolioTools() {
 	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
 		log.Printf("[migrate] 记录 %s 失败: %v", flag, err)
 	}
-}
-
-// plannerPromptIsCustom 与新 hash 迁移共用精确判定；用户正文保留旧特征词仍然是自定义。
-func plannerPromptIsCustom(cur string) bool {
-	return !plannerPromptIsBuiltin(cur)
 }

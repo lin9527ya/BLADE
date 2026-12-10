@@ -160,7 +160,7 @@ func TestGoalProofReviewFindingAndSourceVisibility(t *testing.T) {
 	if err = json.Unmarshal(raw, &public); err != nil {
 		t.Fatal(err)
 	}
-	if len(public) != 3 || p.EvidenceID != ev || p.ProvedAt == nil || !slices.Equal(p.Changes, []string{"source_unavailable"}) {
+	if public["evidence_id"] == nil || public["proved_at"] == nil || !slices.Equal(p.Changes, []string{"source_unavailable"}) {
 		t.Fatalf("revoked=%s", raw)
 	}
 	checkReviewSummary(t, s, goal, GoalProofSummary{Total: 1, NeedsReview: 1})
@@ -184,7 +184,7 @@ func TestGoalProofReviewLegacyBaselines(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	checkReviewSummary(t, s, goal, GoalProofSummary{Total: 2, HistoryUnknown: 2, NeedsReview: 1})
+	checkReviewSummary(t, s, goal, GoalProofSummary{Total: 2, HistoryUnknown: 2, NeedsReview: 2})
 	items := reviewPage(t, s, goal)
 	if !items[1].HistoryUnknown || len(items[1].Changes) != 0 || items[0].EvidenceID != removed || items[0].ProvedAt == nil {
 		t.Fatalf("legacy=%+v", items)
@@ -348,12 +348,68 @@ func TestGoalProofReviewArchiveRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			proofs := reviewPage(t, s, goal)
-			if len(proofs) != 2 || proofs[0].EvidenceID != inherited || !slices.Equal(proofs[0].Changes, []string{"source_unavailable"}) || proofs[0].Reason != "" {
+			wantChange := "source_unavailable"
+			if legacy {
+				wantChange = "legacy_unattributed"
+			}
+			if len(proofs) != 2 || proofs[0].EvidenceID != inherited || !slices.Equal(proofs[0].Changes, []string{wantChange}) || proofs[0].Reason != "" {
 				t.Fatalf("restored=%+v", proofs)
 			}
 			if proofs[1].HistoryUnknown != legacy || slices.Contains(proofs[1].Changes, "material_changed") == legacy {
 				t.Fatalf("restored local evidence=%+v", proofs[1])
 			}
 		})
+	}
+}
+
+func TestGoalProofHistoryRetainsReopenedGoalRefs(t *testing.T) {
+	_, s := intentLeaseFixture(t)
+	goal := reviewNode(t, s, KindGoal, "open")
+	ev := reviewNode(t, s, KindFact, "confirmed")
+	reviewProve(t, s, goal, ev)
+
+	current, err := s.GoalProofs(t.Context(), goal, 0, 20)
+	if err != nil || len(current.Proofs) != 1 || !current.Proofs[0].Current {
+		t.Fatalf("current=%+v err=%v", current, err)
+	}
+	if err := s.UpdateGoalPayload(goal, "revised goal", ""); err != nil {
+		t.Fatal(err)
+	}
+	current, err = s.GoalProofs(t.Context(), goal, 0, 20)
+	if err != nil || len(current.Proofs) != 0 {
+		t.Fatalf("reopened current=%+v err=%v", current, err)
+	}
+	history, err := s.GoalProofHistory(t.Context(), goal, 0, 20)
+	if err != nil || len(history.Proofs) != 1 || history.Proofs[0].Current || history.Proofs[0].GoalVersion == 0 {
+		t.Fatalf("history=%+v err=%v", history, err)
+	}
+	sum, err := s.GoalProofHistorySummaries(t.Context(), []int64{goal})
+	if err != nil || sum[goal].Total != 1 {
+		t.Fatalf("history summary=%+v err=%v", sum, err)
+	}
+}
+
+func TestGoalProofReviewMarksHiddenReason(t *testing.T) {
+	_, s := intentLeaseFixture(t)
+	goal := reviewNode(t, s, KindGoal, "open")
+	cred := reviewNode(t, s, KindCredential, "active")
+	const secret = "payload-only-secret"
+	reviewProve(t, s, goal, cred)
+	// Rewrite the reason through a credential proof's hidden-reason path: prove_goal
+	// stores the supplied reason, but credential proofs always hide it from review.
+	if _, err := s.db.Exec(`UPDATE exploration_edges SET attrs=jsonb_build_object('reason',$1)
+WHERE exploration_id=$2 AND rel='proves' AND dst_id=$3`, secret, s.expID, goal); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.GoalProofs(t.Context(), goal, 0, 10)
+	if err != nil || len(page.Proofs) != 1 {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+	if page.Proofs[0].Reason != "" || !page.Proofs[0].ReasonHidden {
+		t.Fatalf("secret reason not hidden: %+v", page.Proofs[0])
+	}
+	sum, err := s.GoalProofSummaries(t.Context(), []int64{goal})
+	if err != nil || sum[goal].ReasonHidden != 1 {
+		t.Fatalf("summary=%+v err=%v", sum, err)
 	}
 }

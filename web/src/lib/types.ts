@@ -1025,12 +1025,14 @@ export interface TaskGoal {
   origin?: string;
   ts: string;
   proof_review?: GoalProofSummary;
+  proof_history?: GoalProofSummary;
 }
 
 export interface GoalProofSummary {
   total: number;
   needs_review: number;
   history_unknown: number;
+  reason_hidden: number;
 }
 
 export interface GoalProofPage {
@@ -1038,7 +1040,10 @@ export interface GoalProofPage {
     evidence_id: string;
     proved_at?: string;
     kind?: string;
+    goal_version?: number;
+    current: boolean;
     reason?: string;
+    reason_hidden?: boolean;
     changes: string[];
     current_flags?: string[];
     history_unknown?: boolean;

@@ -30,13 +30,18 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		var met []int64
+		var met, all []int64
 		for _, n := range nodes {
+			all = append(all, n.ID)
 			if n.State == "met" {
 				met = append(met, n.ID)
 			}
 		}
 		reviews, err := store.GoalProofSummaries(ctx, met)
+		if err != nil {
+			return err
+		}
+		history, err := store.GoalProofHistorySummaries(ctx, all)
 		if err != nil {
 			return err
 		}
@@ -46,6 +51,9 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 			if n.State == "met" {
 				summary := reviews[n.ID]
 				g.ProofReview = &summary
+			}
+			if h := history[n.ID]; h.Total > 0 {
+				g.ProofHistory = &h
 			}
 			goals = append(goals, g)
 		}
@@ -87,7 +95,12 @@ func (s *Server) listGoalProofs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := t.Store.GoalProofs(r.Context(), id, before, limit)
+	var page db.GoalProofPage
+	if q.Get("history") == "1" {
+		page, err = t.Store.GoalProofHistory(r.Context(), id, before, limit)
+	} else {
+		page, err = t.Store.GoalProofs(r.Context(), id, before, limit)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 404, "goal not found")
 		return
