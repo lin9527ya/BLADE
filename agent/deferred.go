@@ -21,20 +21,27 @@ import (
 // plannerDeferredTools 是**规划层**按需才用的内置工具：它们的 schema 不进每轮工具列表，
 // 只在系统提示里列名字，需要时由模型用 SearchExtraTools 取 schema、ExecuteExtraTool 调用。
 //
-// 为什么挑这几个：planner 37 个工具的 schema 合计约 3.3 万字符（≈1.1 万 token），每轮都
-// 随缓存前缀发送；而这几项在绝大多数轮次里根本不会被调用（沉淀知识、合并重复、打标签法、
+// 为什么挑这几个：planner 的工具 schema 合计仍旧可观，且这些项在绝大多数轮次里根本不会被调用（沉淀知识、合并重复、打标签法、
 // 给公司范围补域名）。把它们降为 deferred，每轮固定省下数 k 字符，且不改变任何工具的
 // 实际能力——只是多一次「先查 schema」的往返。注意：list_untested_assets / list_companies
 // 是广度探索的关键入口，已从 deferred 提为一等工具，不要重新放回这里。
 var plannerDeferredTools = []string{
-	"record_playbook",          // 2612 字符：只在规划层确认了一条可复用打法时用
-	"record_playbook_feedback", // 727
-	"promote_knowledge",        // 1542
-	"merge_findings",           // 817
-	// 依赖自救是低频动作；schema 不常驻，避免每轮多付固定 token。
-	"set_dependency_mode",
-	"drop_dependency",
-	"reopen_intent",
+	// Knowledge / history lookups: useful but low-frequency.
+	"lookup_cves", "lookup_playbooks", "record_playbook_feedback", "ad_paths", "opsec_notes",
+	"asset_dossier", "asset_neighbors", "blackboard_query", "route_dossier", "search_precedents",
+	"verify_evidence", "intel_search", "get_finding_traffic",
+	// Worker traces / cold archive expansion.
+	"get_worker_output", "get_worker_trace", "search_all_worker_traces", "expand_digest",
+	// Risk acceptance / lineage / control.
+	"accept_artifact_risk", "accept_footprint_risk", "list_footprints", "link_intent_source",
+	"kill_work", "steer_work",
+	// Dependency self-rescue is a low-frequency action.
+	"set_dependency_mode", "drop_dependency", "reopen_intent",
+	// Mobile / SRC helper tools are optional per engagement.
+	"mobile_device_status", "mobile_evidence_check",
+	"http_probe", "js_audit", "auth_request", "poc_scaffold", "diff_responses", "api_contract",
+	// Catalog-only write tools (not in the planner's default binding).
+	"record_playbook", "promote_knowledge", "merge_findings",
 }
 
 // mergeDeferred 把内置 deferred 工具并入本轮 DeferredInfo：既要藏 schema、列进

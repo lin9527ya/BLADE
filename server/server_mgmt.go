@@ -552,6 +552,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	cur, _ := pg.CurrentPrompt(a.ID)
 	curAppend, _ := pg.CurrentPromptAppend(a.ID)
+	curOrigin, _ := pg.CurrentPromptOrigin(a.ID)
 	vars, _ := pg.PromptVars(a.ID)
 	vars = withGlobalVars(vars)
 	vers, _ := pg.ListPromptVersions(a.ID)
@@ -579,7 +580,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, 200, map[string]any{
-		"agent": agentDTO(a), "prompt": cur, "prompt_append": curAppend, "variables": vars, "versions": vers,
+		"agent": agentDTO(a), "prompt": cur, "prompt_append": curAppend, "prompt_managed": curOrigin == "system", "variables": vars, "versions": vers,
 		"visibility":   map[string]any{"mcp": mcp, "skill": sk, "skill_always": always},
 		"llm_profiles": llmProfiles, // 可绑定的 LLM 配置候选
 
@@ -623,7 +624,16 @@ func (s *Server) pgSavePrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, bad)
 		return
 	}
-	ver, err := pg.SavePromptWithAppend(a.ID, body.Template, body.Append, body.Note, "ui")
+	origin := "user"
+	// An empty body is the append-only form (use the built-in body). A body that
+	// is exactly the current code default also stays managed so future releases
+	// can keep it current. Any other body is a user customization.
+	if def, ok := agent.BuiltinPromptSeeds()[a.Key]; ok && (strings.TrimSpace(body.Template) == "" || strings.TrimSpace(body.Template) == strings.TrimSpace(def)) {
+		origin = "system"
+	} else if strings.TrimSpace(body.Template) == "" {
+		origin = "system"
+	}
+	ver, err := pg.SavePromptWithAppendOrigin(a.ID, body.Template, body.Append, body.Note, "ui", origin)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -658,7 +668,7 @@ func (s *Server) pgResetPrompt(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(curAppend) != "" {
 			note = "恢复内置默认正文（保留追加段）"
 		}
-		ver, err := pg.SavePromptWithAppend(a.ID, tmpl, curAppend, note, "ui")
+		ver, err := pg.SavePromptWithAppendOrigin(a.ID, tmpl, curAppend, note, "ui", "system")
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -970,7 +980,48 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// A user edit of the planner's binding opts the whole profile out of code
+	// reconciliation. The explicit reset endpoint below opts back in.
+	before := false
+	for _, a := range cur.Agents {
+		if a == "planner" {
+			before = true
+			break
+		}
+	}
+	after := false
+	for _, a := range body.Agents {
+		if a == "planner" {
+			after = true
+			break
+		}
+	}
+	if before != after {
+		if pa, err := pg.GetAgentByKey("planner"); err == nil && pa != nil {
+			_ = pg.SetAgentToolProfileOrigin(pa.ID, "user")
+		}
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// pgResetToolProfile restores the planner's code-owned tool profile after a
+// manual edit. Only planner currently has a system-owned profile.
+func (s *Server) pgResetToolProfile(w http.ResponseWriter, r *http.Request) {
+	pg, a, ok := s.agentByKey(w, r)
+	if !ok {
+		return
+	}
+	if a.Key != "planner" {
+		writeErr(w, 400, "只有 planner 有代码托管的工具 profile")
+		return
+	}
+	if err := pg.SetAgentToolProfileOrigin(a.ID, "system"); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	_, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, "planner_tool_profile_digest")
+	s.reconcilePlannerToolProfile()
+	writeJSON(w, 200, map[string]any{"ok": true, "tool_count": len(agent.PlannerDefaultToolKeys())})
 }
 
 // pgResetTool overwrites a tool row with its code-defined defaults (description,

@@ -42,6 +42,13 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 		gsum = append(gsum, row)
 	}
 	out["goals"] = gsum
+	// Cheap read-side default for the planning loop. The planner can still choose
+	// any goal; goal_board uses the same selector when goal_id is omitted.
+	if t.ts != nil {
+		if id := t.ts.ActiveGoalID(); id > 0 {
+			out["active_goal_id"] = id
+		}
+	}
 
 	hints, _ := t.ts.ListByKindState(db.KindHint, db.StateHintActive, db.MaxActiveHints)
 	hsum := make([]map[string]any, 0, len(hints))

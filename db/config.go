@@ -913,12 +913,43 @@ func (d *DB) CurrentPromptAppend(agentID int64) (string, error) {
 	return txt.String, err
 }
 
+// CurrentPromptOrigin returns the current prompt version's ownership:
+// "system" (follows the code default; startup reconciliation may upgrade it)
+// or "user" (custom text; never overwritten by startup reconciliation).
+func (d *DB) CurrentPromptOrigin(agentID int64) (string, error) {
+	var origin sql.NullString
+	err := d.QueryRow(`SELECT p.origin FROM agents a JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$1`, agentID).Scan(&origin)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if !origin.Valid || origin.String == "" {
+		return "user", err
+	}
+	return origin.String, err
+}
+
 // SavePrompt 保存一版提示词（无追加段），等价于 SavePromptWithAppend(..., "", ...)。
 func (d *DB) SavePrompt(agentID int64, template, note, by string) (int, error) {
 	return d.SavePromptWithAppend(agentID, template, "", note, by)
 }
 
 func (d *DB) SavePromptWithAppend(agentID int64, template, appendText, note, by string) (int, error) {
+	origin := "user"
+	if by == "system" {
+		origin = "system"
+	}
+	return d.SavePromptWithAppendOrigin(agentID, template, appendText, note, by, origin)
+}
+
+// SavePromptWithAppendOrigin writes a prompt version with an explicit ownership
+// marker. origin="system" means the body follows the code default and may be
+// reconciled on startup; origin="user" means it is custom and must be preserved.
+// An empty template with origin="system" is the append-only form (use the
+// built-in body, add only append_text) and is deliberately kept empty.
+func (d *DB) SavePromptWithAppendOrigin(agentID int64, template, appendText, note, by, origin string) (int, error) {
+	if origin != "system" {
+		origin = "user"
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
@@ -929,8 +960,8 @@ func (d *DB) SavePromptWithAppend(agentID int64, template, appendText, note, by 
 		return 0, err
 	}
 	var pid int64
-	if err := tx.QueryRow(`INSERT INTO agent_prompts(agent_id,version,template_text,append_text,note,updated_by) VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,'')) RETURNING id`,
-		agentID, ver, template, appendText, note, by).Scan(&pid); err != nil {
+	if err := tx.QueryRow(`INSERT INTO agent_prompts(agent_id,version,template_text,append_text,note,updated_by,origin) VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7) RETURNING id`,
+		agentID, ver, template, appendText, note, by, origin).Scan(&pid); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(`UPDATE agents SET current_prompt_id=$1 WHERE id=$2`, pid, agentID); err != nil {
@@ -943,12 +974,13 @@ type PromptVersion struct {
 	Version   int       `json:"version"`
 	Template  string    `json:"template_text"`
 	Append    string    `json:"append_text,omitempty"`
+	Origin    string    `json:"origin"`
 	Note      string    `json:"note,omitempty"`
 	CreatedAt time.Time `json:"ts"`
 }
 
 func (d *DB) ListPromptVersions(agentID int64) ([]PromptVersion, error) {
-	rows, err := d.Query(`SELECT version,template_text,COALESCE(append_text,''),COALESCE(note,''),created_at FROM agent_prompts WHERE agent_id=$1 ORDER BY version DESC`, agentID)
+	rows, err := d.Query(`SELECT version,template_text,COALESCE(append_text,''),COALESCE(origin,'user'),COALESCE(note,''),created_at FROM agent_prompts WHERE agent_id=$1 ORDER BY version DESC`, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -956,7 +988,7 @@ func (d *DB) ListPromptVersions(agentID int64) ([]PromptVersion, error) {
 	out := []PromptVersion{}
 	for rows.Next() {
 		var v PromptVersion
-		if err := rows.Scan(&v.Version, &v.Template, &v.Append, &v.Note, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.Version, &v.Template, &v.Append, &v.Origin, &v.Note, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)

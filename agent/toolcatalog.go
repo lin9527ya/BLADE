@@ -2,7 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"sort"
+	"strings"
 
 	actool "github.com/lin9527ya/Norma/tool"
 )
@@ -64,6 +68,32 @@ var defaultUnbound = map[string]bool{
 
 // BuiltinToolSeeds 把各 agent 的内置工具集去重合并成 seed 列表：同名工具（如 list_assets
 // 多个 agent 都有）合成一条，Agents 取并集；defaultUnbound 里的工具则强制绑定为空。
+// PlannerDefaultToolKeys returns the tool keys that the code-owned planner
+// profile binds by default. It is the union of BuiltinToolSeeds() entries whose
+// Agents include planner, minus defaultUnbound tools. Keep this derived from
+// the same catalog used for seeding so a new PlannerTools() entry cannot drift
+// from the runtime profile.
+func PlannerDefaultToolKeys() []string {
+	var keys []string
+	for _, seed := range BuiltinToolSeeds() {
+		for _, a := range seed.Agents {
+			if a == "planner" {
+				keys = append(keys, seed.Key)
+				break
+			}
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// PlannerToolProfileDigest is a stable fingerprint of PlannerDefaultToolKeys.
+// The server uses it to avoid rewriting tool bindings on every startup.
+func PlannerToolProfileDigest() string {
+	h := sha256.Sum256([]byte(strings.Join(PlannerDefaultToolKeys(), "\n")))
+	return hex.EncodeToString(h[:])
+}
+
 func BuiltinToolSeeds() []ToolSeed {
 	byAgent := builtinToolsByAgent()
 	order := []string{"mainagent", "goals", "planner", "worker", "auto", "pentest"}

@@ -455,6 +455,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedSrcReporter(); err != nil {
 			log.Printf("[src-reporter] seed: %v", err)
 		}
+		// Last writer during startup: upgrade platform-owned prompts/tool profiles
+		// after every legacy seed/migration has created its rows.
+		s.reconcileRuntimeProfiles()
 		// 启动期 goroutine 一律**捕获当时的 ctx**，不在 goroutine 里再读 s.ctx。
 		// s.ctx 是可变字段（测试夹具在构造后用可用 ctx 覆盖它，见 finding_traffic_test），
 		// 边读边写就是数据竞争——-race 会在 CI 上抓出来。启动期捕获一次，语义不变。

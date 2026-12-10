@@ -334,6 +334,7 @@ POST /api/ad/import/preview	server.(*Server).adImportPreview-fm
 POST /api/agents	server.(*Server).pgCreateAgent-fm
 POST /api/agents/{key}/prompt/preview	server.(*Server).pgPreviewPrompt-fm
 POST /api/agents/{key}/prompt/reset	server.(*Server).pgResetPrompt-fm
+POST /api/agents/{key}/tool-profile/reset	server.(*Server).pgResetToolProfile-fm
 POST /api/agents/{key}/triggers	server.(*Server).pgCreateTrigger-fm
 POST /api/agents/{key}/wrapup/reset	server.(*Server).pgResetWrapup-fm
 POST /api/agents/{key}/wrapup/task-timeout/reset	server.(*Server).pgResetTaskTimeoutWrapup-fm

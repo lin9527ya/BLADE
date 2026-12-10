@@ -3437,6 +3437,43 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 		})
 }
 
+// goalBoard is the planner's goal-scoped blackboard workspace: the active goal,
+// its testable hypotheses (intents), evidence, proof gaps and digest in one
+// read. goal_status remains the compact all-goal triage view.
+func (t *ToolSet) goalBoard() actool.CoreTool {
+	return t.readExpTool("goal_board", "目标工作区：返回 active goal（省略 goal_id 时自动选择 starving/最老 open 目标）、关联意图（假设/停止条件/状态/产出）、证据、proof gap 与 progress/drift/proof 摘要。规划循环从这里开始；需要全部目标的紧凑 triage 时用 goal_status。",
+		obj(map[string]any{"goal_id": idp("可选：目标节点 id；省略则返回 active goal")}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if t.ts == nil {
+				return actool.Errorf("goal_board 需要任务上下文"), nil
+			}
+			var a struct {
+				GoalID int64 `json:"goal_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			goalID := a.GoalID
+			reason := "explicit"
+			if goalID <= 0 {
+				goalID = t.ts.ActiveGoalID()
+				reason = "active"
+			}
+			if goalID <= 0 {
+				return jsonResult(map[string]any{"active_goal_id": 0, "active_reason": "no_open_goal", "board": nil})
+			}
+			b, err := t.ts.GoalBoardFor(context.Background(), goalID, 20)
+			if err != nil {
+				return actool.Errorf("读取目标工作区失败: " + err.Error()), nil
+			}
+			if b == nil {
+				return actool.Errorf("goal_id 必须是本任务的目标节点"), nil
+			}
+			if reason == "active" && b.Digest.Starving {
+				reason = "starving"
+			}
+			return jsonResult(map[string]any{"active_goal_id": goalID, "active_reason": reason, "board": b})
+		})
+}
+
 func (t *ToolSet) proveGoal() actool.CoreTool {
 	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。目标必须已有 goal_id 关联的意图（证据要能沿目标分支追溯）；证据必须是 confirmed/observed 事实、confirmed 漏洞、active 据点/凭据。能力型目标（RCE/控制权/敏感数据/越权等）只能用 high/critical confirmed 漏洞或 active 战果证明；否定/过期/被矛盾的事实不能证明。本任务证据不能声明 external=true；只有直接关联任务的证据可用 external。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
 		obj(map[string]any{
@@ -6007,7 +6044,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_worker_traces 只作工具目录保留（defaultUnbound）：规划者用
 		// search_all_worker_traces 已能翻全量轨迹，默认不再重复给。
 		t.listWorkerTraces(),
-		t.listGoals(), t.goalStatus(), t.addIntent(), t.dropIntent(), t.reprioritizeIntents(), t.setExplorationFocus(), t.proveGoal(), t.goalMet(),
+		t.listGoals(), t.goalStatus(), t.goalBoard(), t.addIntent(), t.dropIntent(), t.reprioritizeIntents(), t.setExplorationFocus(), t.proveGoal(), t.goalMet(),
 		// 依赖自救：改模式/拆边/重开失败意图。都是显式能力，不是新的默认闸门。
 		t.setDependencyMode(), t.dropDependency(), t.reopenIntent(),
 		// consume_hint：采纳战略提示后把它移出 active 窗口（否则每轮重复出现）。

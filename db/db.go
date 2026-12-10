@@ -324,6 +324,9 @@ func openDatabase(dsn string, runtime bool) (*DB, error) {
 		if err := applySchemaWithRetry(context.Background(), conn, time.Sleep); err != nil {
 			return fmt.Errorf("apply schema: %w", err)
 		}
+		if err := backfillOwnership(conn); err != nil {
+			return fmt.Errorf("backfill ownership: %w", err)
+		}
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}
@@ -341,6 +344,31 @@ func openDatabase(dsn string, runtime bool) (*DB, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+// backfillOwnership marks pre-ownership prompt/tool-profile rows. It runs once,
+// inside the schema migration lock and before the server seeds any prompt, so a
+// system-saved prompt from an older release is recognized as managed (and can be
+// upgraded) instead of being mistaken for a user customization forever.
+func backfillOwnership(conn *sql.Conn) error {
+	var done bool
+	if err := conn.QueryRowContext(context.Background(), `SELECT EXISTS(SELECT 1 FROM settings WHERE key='ownership_backfill_v1')`).Scan(&done); err != nil {
+		return err
+	}
+	if done {
+		return nil
+	}
+	// Existing prompts saved by the platform (not the UI) are managed bodies.
+	if _, err := conn.ExecContext(context.Background(), `UPDATE agent_prompts SET origin='system' WHERE origin='user' AND updated_by='system'`); err != nil {
+		return err
+	}
+	// Only planner's tool bindings are a code-owned profile today. Other agents
+	// are intentionally user-customizable.
+	if _, err := conn.ExecContext(context.Background(), `UPDATE agents SET tool_profile_origin='system' WHERE key='planner'`); err != nil {
+		return err
+	}
+	_, err := conn.ExecContext(context.Background(), `INSERT INTO settings(key,value) VALUES ('ownership_backfill_v1','true') ON CONFLICT (key) DO NOTHING`)
+	return err
 }
 
 // builtinAgent describes one of the fixed agents and its prompt-variable catalog.
@@ -389,8 +417,8 @@ func (d *DB) seedBuiltins() error {
 	for _, a := range builtinAgents {
 		var agentID int64
 		err := d.QueryRow(`
-INSERT INTO agents(key, name, description, role, builtin, enabled, interactive_shell, run_seconds)
-VALUES ($1, $2, NULLIF($3,''), $4, true, true, $5, COALESCE($6, 1200))
+INSERT INTO agents(key, name, description, role, builtin, enabled, interactive_shell, run_seconds, tool_profile_origin)
+VALUES ($1, $2, NULLIF($3,''), $4, true, true, $5, COALESCE($6, 1200), CASE WHEN $1='planner' THEN 'system' ELSE 'user' END)
 ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
 RETURNING id`, a.key, a.name, a.desc, a.role, a.interactiveShell, a.runSeconds).Scan(&agentID)
 		if err != nil {

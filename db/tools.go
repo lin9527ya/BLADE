@@ -62,6 +62,101 @@ func (d *DB) RemoveAgentFromToolBindings(agentKey string) error {
 	return err
 }
 
+// GetAgentToolProfileOrigin returns a tool-profile ownership marker for an
+// agent: "system" means the planner profile is code-owned, "user" means the
+// operator changed the bindings and startup reconciliation must leave them alone.
+func (d *DB) GetAgentToolProfileOrigin(agentID int64) (string, error) {
+	var origin string
+	err := d.QueryRow(`SELECT COALESCE(tool_profile_origin,'user') FROM agents WHERE id=$1`, agentID).Scan(&origin)
+	return origin, err
+}
+
+func (d *DB) SetAgentToolProfileOrigin(agentID int64, origin string) error {
+	if origin != "system" {
+		origin = "user"
+	}
+	_, err := d.Exec(`UPDATE agents SET tool_profile_origin=$2, updated_at=now() WHERE id=$1`, agentID, origin)
+	return err
+}
+
+// ReconcileAgentToolBindings makes a system-owned agent's binding exactly match
+// keys. Only system tool rows are touched; custom/MCP tools (system=false) and
+// other agents' bindings are preserved. It is idempotent.
+func (d *DB) ReconcileAgentToolBindings(agentKey string, keys []string) (added, removed []string, err error) {
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if k != "" {
+			want[k] = true
+		}
+	}
+	rows, err := d.Query(`SELECT key, agents FROM tools WHERE system`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	type row struct {
+		key    string
+		agents []byte
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.key, &r.agents); err != nil {
+			return nil, nil, err
+		}
+		all = append(all, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	for _, r := range all {
+		var agents []string
+		if len(r.agents) > 0 {
+			_ = json.Unmarshal(r.agents, &agents)
+		}
+		has := false
+		for _, a := range agents {
+			if a == agentKey {
+				has = true
+				break
+			}
+		}
+		if want[r.key] && !has {
+			if _, err := d.Exec(`UPDATE tools SET agents = agents || to_jsonb($1::text), updated_at=now() WHERE key=$2 AND system AND NOT (agents ? $1)`, agentKey, r.key); err != nil {
+				return added, removed, err
+			}
+			added = append(added, r.key)
+		} else if !want[r.key] && has {
+			if _, err := d.Exec(`UPDATE tools SET agents = agents - $1, updated_at=now() WHERE key=$2 AND system AND agents ? $1`, agentKey, r.key); err != nil {
+				return added, removed, err
+			}
+			removed = append(removed, r.key)
+		}
+	}
+	return added, removed, nil
+}
+
+// RetireUnknownSystemTools disables system tool rows that are no longer in the
+// code catalog and strips them from every agent. Rows are kept for audit (not
+// deleted); unknown custom tools are untouched because they are system=false.
+func (d *DB) RetireUnknownSystemTools(known []string) ([]string, error) {
+	rows, err := d.Query(`UPDATE tools SET enabled=false, agents='[]'::jsonb, updated_at=now()
+WHERE system AND agents='[]'::jsonb AND NOT (key = ANY($1::text[])) RETURNING key`, known)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return out, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
 // RemoveAgentFromTool strips one agent key from a SINGLE tool's `agents` array —
 // used by one-time migrations that change a tool's default binding on existing DBs
 // (SeedTool is first-insert-only, so a changed default never reaches a seeded row).

@@ -1195,6 +1195,9 @@ CREATE TABLE IF NOT EXISTS agents (
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_run_mode     TEXT    NOT NULL DEFAULT 'serial';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_merge_mode   TEXT    NOT NULL DEFAULT 'all';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_max_parallel INTEGER NOT NULL DEFAULT 5;
+-- tool_profile_origin：工具绑定所有权。system = 由代码 profile 校准（目前只有 planner），
+-- user = 用户改过绑定，启动校准不得覆盖。
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS tool_profile_origin TEXT NOT NULL DEFAULT 'user';
 -- per-agent LLM 绑定(agent 级默认模型):列自初版即在上方 CREATE 中,此 ALTER 仅为极旧库兜底(幂等)。
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 -- run_seconds 单次 run 墙钟默认 600→1200:只改列默认(影响将来新插入的行),不动旧库存量行。
@@ -1240,6 +1243,9 @@ CREATE TABLE IF NOT EXISTS agent_prompts (
 -- 是为了让外部场景（如 benchmark）只追加「本场景特有的几句话」，而不必复制整份内置
 -- 提示词——内置提示词改了，追加段自动跟随，不会悄悄漂移成旧分支。
 ALTER TABLE agent_prompts ADD COLUMN IF NOT EXISTS append_text TEXT;
+-- origin：正文所有权。system = 跟随代码默认（启动时可被 reconcile 升级），
+-- user = 用户自定义（任何启动迁移都不得覆盖）。append_text 始终独立保留。
+ALTER TABLE agent_prompts ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'user';
 
 -- 循环外键：agents.current_prompt_id → agent_prompts.id（需在两表创建后加）
 DO $$ BEGIN

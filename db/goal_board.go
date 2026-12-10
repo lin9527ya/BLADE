@@ -1,0 +1,345 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+	"time"
+)
+
+// GoalBoardIntent is one testable hypothesis attached to a goal. Intents are
+// already the planner's hypothesis carrier (payload.hypothesis/stop_condition);
+// this read model groups them by goal instead of asking the planner to scan the
+// whole graph.
+type GoalBoardIntent struct {
+	ID            int64      `json:"id"`
+	State         string     `json:"state"`
+	Priority      int        `json:"priority"`
+	Summary       string     `json:"summary"`
+	Hypothesis    string     `json:"hypothesis,omitempty"`
+	StopCondition string     `json:"stop_condition,omitempty"`
+	Route         string     `json:"route,omitempty"`
+	AssetIDs      []int64    `json:"asset_ids,omitempty"`
+	Yields        int        `json:"yields"`
+	LastActivity  *time.Time `json:"last_activity,omitempty"`
+}
+
+type GoalBoardHypothesis struct {
+	Hypothesis string   `json:"hypothesis"`
+	IntentIDs  []int64  `json:"intent_ids"`
+	States     []string `json:"states"`
+}
+
+type GoalBoardEvidence struct {
+	ID       int64      `json:"id"`
+	Kind     string     `json:"kind"`
+	State    string     `json:"state"`
+	Summary  string     `json:"summary"`
+	Reason   string     `json:"reason,omitempty"`
+	ProvedAt *time.Time `json:"proved_at,omitempty"`
+}
+
+type GoalBoardProofGap struct {
+	ID       int64  `json:"id"`
+	Summary  string `json:"summary"`
+	IntentID int64  `json:"intent_id,omitempty"`
+}
+
+type GoalBoardProgress struct {
+	Total    int `json:"total"`
+	Open     int `json:"open"`
+	Running  int `json:"running"`
+	Waiting  int `json:"waiting"`
+	Done     int `json:"done"`
+	Evidence int `json:"evidence"`
+}
+
+type GoalBoardDrift struct {
+	NoLive                 bool `json:"no_live"`
+	Waiting                int  `json:"waiting"`
+	DirectNoYield          int  `json:"direct_no_yield"`
+	LastEvidenceAgeMinutes int  `json:"last_evidence_age_min"`
+}
+
+type GoalBoardDigest struct {
+	Starving bool              `json:"starving"`
+	Progress GoalBoardProgress `json:"progress"`
+	Drift    GoalBoardDrift    `json:"drift"`
+	Proof    GoalProofSummary  `json:"proof"`
+}
+
+// GoalBoard is the single-goal blackboard workspace. It is a read model only;
+// it does not change graph state or replace goal acceptance.
+type GoalBoard struct {
+	GoalID     int64                 `json:"goal_id"`
+	Text       string                `json:"text"`
+	State      string                `json:"state"`
+	Acceptance string                `json:"acceptance,omitempty"`
+	TargetPct  *float64              `json:"target_pct,omitempty"`
+	Intents    []GoalBoardIntent     `json:"intents"`
+	Hypotheses []GoalBoardHypothesis `json:"hypotheses"`
+	Evidence   []GoalBoardEvidence   `json:"evidence"`
+	ProofGaps  []GoalBoardProofGap   `json:"proof_gaps"`
+	Digest     GoalBoardDigest       `json:"digest"`
+}
+
+// ActiveGoalID picks the goal the planner should look at first. Starving goals
+// win; otherwise the oldest open goal is a stable, cheap fallback. The scheduler
+// still owns dispatch order; this is only a read-side default.
+func (s *ExplorationStore) ActiveGoalID() int64 {
+	if s == nil || s.db == nil {
+		return 0
+	}
+	if gaps, err := s.OpenGoalGapIDs(64); err == nil && len(gaps) > 0 {
+		sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
+		return gaps[0]
+	}
+	var id int64
+	_ = s.db.QueryRow(`SELECT id FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='goal' AND state='open' AND state <> 'deleted'
+ORDER BY created_at, id LIMIT 1`, s.expID).Scan(&id)
+	return id
+}
+
+// GoalBoardFor builds the goal workspace in one Repeatable-Read snapshot.
+func (s *ExplorationStore) GoalBoardFor(ctx context.Context, goalID int64, limit int) (*GoalBoard, error) {
+	if s == nil || s.db == nil || goalID <= 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 20 {
+		limit = 20
+	}
+	var out *GoalBoard
+	err := s.ReadSnapshot(ctx, func(_ *DB, view *ExplorationStore) error {
+		n, err := view.GetNode(goalID)
+		if err != nil {
+			return err
+		}
+		if n == nil || n.Kind != KindGoal || n.State == "deleted" {
+			return nil
+		}
+		var p struct {
+			Text       string   `json:"text"`
+			Acceptance string   `json:"acceptance"`
+			TargetPct  *float64 `json:"target_pct"`
+		}
+		_ = json.Unmarshal(n.Payload, &p)
+		b := &GoalBoard{GoalID: n.ID, Text: p.Text, State: n.State, Acceptance: p.Acceptance, TargetPct: p.TargetPct}
+		progress, err := view.GoalProgressFor([]int64{goalID})
+		if err != nil {
+			return err
+		}
+		drift, err := view.GoalDriftFor([]int64{goalID})
+		if err != nil {
+			return err
+		}
+		proof, err := view.GoalProofSummaries(ctx, []int64{goalID})
+		if err != nil {
+			return err
+		}
+		gaps, err := view.OpenGoalGapIDs(256)
+		if err != nil {
+			return err
+		}
+		pr := progress[goalID]
+		dr := drift[goalID]
+		b.Digest = GoalBoardDigest{
+			Starving: containsID(gaps, goalID),
+			Progress: GoalBoardProgress{Total: pr.IntentTotal, Open: pr.Open, Running: pr.Running,
+				Waiting: pr.Waiting, Done: pr.Done, Evidence: pr.Evidence},
+			Drift: GoalBoardDrift{NoLive: dr.NoLive, Waiting: dr.Waiting,
+				DirectNoYield: dr.DirectNoYield, LastEvidenceAgeMinutes: dr.LastEvidenceAgeMinutes},
+			Proof: proof[goalID],
+		}
+		if b.Intents, err = view.goalBoardIntents(goalID, limit); err != nil {
+			return err
+		}
+		if b.Evidence, err = view.goalBoardEvidence(goalID, 10); err != nil {
+			return err
+		}
+		if b.ProofGaps, err = view.goalBoardProofGaps(goalID, limit); err != nil {
+			return err
+		}
+		b.Hypotheses = groupHypotheses(b.Intents)
+		out = b
+		return nil
+	})
+	return out, err
+}
+
+func (s *ExplorationStore) goalBoardIntents(goalID int64, limit int) ([]GoalBoardIntent, error) {
+	rows, err := s.db.Query(`SELECT i.id, i.state, i.priority, i.payload, i.created_at, i.updated_at,
+  (SELECT COUNT(*) FROM exploration_edges y WHERE y.exploration_id=i.exploration_id AND y.src_id=i.id AND y.rel='yields')
+FROM exploration_edges e
+JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=$2 AND i.kind='intent' AND i.state <> 'deleted'
+ORDER BY CASE i.state WHEN 'running' THEN 0 WHEN 'open' THEN 1 WHEN 'waiting' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END,
+         i.priority DESC, i.updated_at DESC
+LIMIT $3`, s.expID, goalID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []GoalBoardIntent{}
+	for rows.Next() {
+		var (
+			id       int64
+			state    string
+			priority int
+			payload  []byte
+			created  time.Time
+			updated  time.Time
+			yields   int
+		)
+		if err := rows.Scan(&id, &state, &priority, &payload, &created, &updated, &yields); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Summary       string  `json:"summary"`
+			Hypothesis    string  `json:"hypothesis"`
+			StopCondition string  `json:"stop_condition"`
+			Route         string  `json:"route"`
+			AssetIDs      []int64 `json:"asset_ids"`
+		}
+		_ = json.Unmarshal(payload, &p)
+		last := updated
+		if created.After(last) {
+			last = created
+		}
+		out = append(out, GoalBoardIntent{ID: id, State: state, Priority: priority,
+			Summary: clipBoardText(p.Summary, 200), Hypothesis: clipBoardText(p.Hypothesis, 200),
+			StopCondition: clipBoardText(p.StopCondition, 160), Route: p.Route,
+			AssetIDs: p.AssetIDs, Yields: yields, LastActivity: &last})
+	}
+	return out, rows.Err()
+}
+
+func (s *ExplorationStore) goalBoardEvidence(goalID int64, limit int) ([]GoalBoardEvidence, error) {
+	rows, err := s.db.Query(`SELECT n.id, n.kind, n.state, n.payload, COALESCE(e.attrs->>'reason',''), e.created_at
+FROM exploration_edges e
+JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel='proves' AND e.dst_id=$2 AND n.state <> 'deleted'
+ORDER BY e.created_at DESC LIMIT $3`, s.expID, goalID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []GoalBoardEvidence{}
+	for rows.Next() {
+		var (
+			id      int64
+			kind    string
+			state   string
+			payload []byte
+			reason  string
+			at      time.Time
+		)
+		if err := rows.Scan(&id, &kind, &state, &payload, &reason, &at); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Summary string `json:"summary"`
+			Name    string `json:"name"`
+		}
+		_ = json.Unmarshal(payload, &p)
+		summary := p.Summary
+		if summary == "" {
+			summary = p.Name
+		}
+		out = append(out, GoalBoardEvidence{ID: id, Kind: kind, State: state,
+			Summary: clipBoardText(summary, 200), Reason: clipBoardText(reason, 200), ProvedAt: &at})
+	}
+	return out, rows.Err()
+}
+
+func (s *ExplorationStore) goalBoardProofGaps(goalID int64, limit int) ([]GoalBoardProofGap, error) {
+	rows, err := s.db.Query(`SELECT n.id, n.payload, i.id
+FROM exploration_edges g
+JOIN exploration_nodes i ON i.id=g.dst_id AND i.exploration_id=g.exploration_id AND i.kind='intent'
+JOIN exploration_edges y ON y.exploration_id=g.exploration_id AND y.src_id=i.id AND y.rel='yields'
+JOIN exploration_nodes n ON n.id=y.dst_id AND n.exploration_id=g.exploration_id AND n.kind='finding'
+WHERE g.exploration_id=$1 AND g.rel='spawns' AND g.src_id=$2 AND n.state='open_proof_gap'
+ORDER BY n.updated_at DESC LIMIT $3`, s.expID, goalID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[int64]bool{}
+	out := []GoalBoardProofGap{}
+	for rows.Next() {
+		var (
+			id      int64
+			payload []byte
+			intent  int64
+		)
+		if err := rows.Scan(&id, &payload, &intent); err != nil {
+			return nil, err
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		var p struct {
+			Summary string `json:"summary"`
+			Closure struct {
+				ProofGap string `json:"proof_gap"`
+			} `json:"closure"`
+		}
+		_ = json.Unmarshal(payload, &p)
+		summary := strings.TrimSpace(p.Closure.ProofGap)
+		if summary == "" {
+			summary = p.Summary
+		}
+		out = append(out, GoalBoardProofGap{ID: id, Summary: clipBoardText(summary, 200), IntentID: intent})
+	}
+	return out, rows.Err()
+}
+
+func groupHypotheses(intents []GoalBoardIntent) []GoalBoardHypothesis {
+	type agg struct {
+		ids    []int64
+		states []string
+	}
+	m := map[string]*agg{}
+	var order []string
+	for _, in := range intents {
+		h := strings.TrimSpace(in.Hypothesis)
+		if h == "" {
+			continue
+		}
+		key := strings.ToLower(strings.Join(strings.Fields(h), " "))
+		a := m[key]
+		if a == nil {
+			a = &agg{}
+			m[key] = a
+			order = append(order, key)
+		}
+		a.ids = append(a.ids, in.ID)
+		a.states = append(a.states, in.State)
+	}
+	out := make([]GoalBoardHypothesis, 0, len(order))
+	for _, k := range order {
+		a := m[k]
+		out = append(out, GoalBoardHypothesis{Hypothesis: k, IntentIDs: a.ids, States: a.states})
+	}
+	return out
+}
+
+func containsID(ids []int64, want int64) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
+
+func clipBoardText(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if n <= 0 || len([]rune(s)) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n]) + "…"
+}
