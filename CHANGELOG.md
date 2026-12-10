@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.9.45] - 2026-12-10
+
+### 目标保真：目标相关性进入调度分层，断粮成为事件
+
+针对"多轮优化后仍会走偏"的源码级归因：目标此前只是记账对象（+40 软信号、不进 tier；缺口只在零活分支时成立；断粮不产生事件），而优先级为 planner 自评、血统/动量与目标无关。本轮把目标相关性前移到调度分层、事件生成、输入锚点与交付物结构四处机制层，不再新增提示词规则。
+
+- **调度分层含目标**：新增 `GoalTier` 进入 tier——服务 open goal 的意图 +2 层（压过最多两个自评优先级点），目标断粮期的静默漂移支线 -1 层且血统/动量减半；纯自评 priority 不再能压过目标分支。
+- **缺口定义扩展**：`GoalDemand`/`GoalGapCount` 改用共享 `goalStarvingSQL`——零活分支，或目标存在 >15 分钟、无在跑分支、且所有 open/paused 分支从未产出任何事实/发现，均视为 starving；缺口目标的候选在候选窗口截断前显式扩窗（此前 +100 无处可落）；缺口期关闭 30 分钟老支线的 `fairPromotion`。
+- **断粮成为事件**：新增断粮检查器（30 秒采样、每目标 10 分钟节流、按任务隔离），以 mid 去抖 `goal_gap` 触发主动叫醒 planner——此前目标断粮不产生任何事件，纯事件驱动的 planner 永远不会被叫醒。
+- **每轮目标锚点**：目标文本改为每轮从 goal 节点实时生成（此前 system 锚点是建任务时的快照且不可更新、热会话 system 冻结、delta 轮无 task 块），置于本轮输入首位并附缺口摘要；触发逐行标注 `[goal-N]`/`[目标外]`（批量一次查询，行数不增）。
+- **goal_status 与 acceptance**：新增 `goal_status` 结构化缺口查询（计数/无产出分支/证据年龄/starving/acceptance/覆盖实测）；`set_goals` 与目标拆解支持机器可读 `acceptance` 并进入 goals 投影；覆盖目标自动附带达成判据。
+- **门控收紧**：无目标配额统一（seed/human_direct 不再免配额，cleanup 豁免）；`priority>=8` 仅在挂 open goal（或任务无 open goal）时豁免 hardCap，删除「按提示」文本豁免；广度下限在缺口期让路。
+- **预算提示去伪装**：Token 预算计量改用独立 `budget` 事件走 mid 去抖，不再以 hint 通道冒充「人新增了一条战略提示」。
+- **观测**：drift 新增 `unlinked_branch_yield_share`、`goal_gap_age_min`、`priority_self_assigned_gt8_share`（仅展示，不改调度）。
+
 ## [0.9.44] - 2026-12-10
 
 ### LLM 调用稳定性、路由可视化与配置治理
