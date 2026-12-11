@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.9.46] - 2026-12-11
+
+### 偏航复核：标签不再免费、纠偏工具回归、契约与代码对齐
+
+对 0.9.45 之后的实际运行数据做了一次复核：目标关联率已从 0% 升到 100%（31/31 新意图带 goal_id），但同时也暴露出"贴了 goal_id 就能白嫖奖励"、"纠偏工具被藏后无人使用"、"提示词比代码严"三个新形态的退化。本轮修的是机制，不是措辞。
+
+- **goal_id 不再免费**：新增 `GoalBranchReachability`（沿 `yields`/`derived_from` 反向 16 跳 + 资产重叠）校验带 `goal_id` 的意图是否真的接在目标分支上。校验失败仍允许创建（交付类目标可无 parent），但写 `goal_link_verified=false`，**不拿 `GoalTier=+2`、不享 `priority>=8` 的 hardCap 豁免**。生产数据里 15 条自称"零目标请求"的离线分析意图 15/15 都贴了 goal_id。
+- **存量回填**：新增 `BackfillGoalLinkVerified`，启动恢复时按任务对带 `goal_id` 但缺标记的活态意图重跑校验并打标（幂等）。实测 task 806 回填 9 条（8 verified / 1 unverified）。
+- **纠偏工具回归一等**：`kill_work`/`steer_work`/`get_worker_output`/`get_worker_trace` 移出 deferred——它们是发现跑偏后唯一能就地纠正的手段，藏 schema 后 `SearchExtraTools` 自 11-26 起零调用。deferred 内置工具的结果也纳入 micro-compact（原实现只认 `mcp__` 前缀）。
+- **契约与代码对齐**：`hypothesis`/`stop_condition` 从"必须"改为"强烈建议 + 复核时必须"（与 schema 一致）；删除"先调 set_exploration_focus"与"非每轮必做"的自相矛盾；广度告警在目标缺口存在时不再发出；契约块 1705→703 字符，只保留正文没有的规则；`goal_board` 从每轮强制改为按需。
+- **证明闭环**：自动复测只对 medium/high/critical 启动（`agent_auto_retest` 仍默认关闭，行为变精准而非变多）；`GoalBoardProofGap` 新增 `severity` 与 `suggested_intent`，按缺口类型（缺对照/缺版本验证/缺越权对照/缺带外回显）机械派生一条可直接改写的 `add_intent` 方向。
+- **覆盖口径**：tested CTE 要求事实的产出意图自身带 `asset_ids`，避免"离线读源码"把没碰过的资产标成已测（实测曾有 4 个资产被虚增）。
+- **启动校准修复**：`ResetPromptToDefault` 不再覆盖 origin=user 正文；planner 工具 profile 校准保留服务端 seed 的 `intel_search`/`ingest_ad_data`/`ingest_cloud_data`/`get_finding_traffic`（此前每次全新安装都会被摘掉）；正文与代码默认逐字一致但 origin=user 时自动改回 system（修的是测试夹具写坏 origin 后 agent 永久冻结在旧版本）。
+- **性能与输出上限**：`GoalGapCount` 复用 `OpenGoalGapIDs` 结果，每轮少跑一次 `goalStarvingSQL`；`active_goal_id` 只在 planner 视图计算；`goal_board` 的目标文本/验收判截 400 字符、route 截 120、意图窗口约 48KB 预算。
+
+### 工程
+
+- **CI 修复**：Go 工具链 1.26.11 → 1.26.12，`golang.org/x/net` v0.62.0 → v0.64.0、`golang.org/x/crypto` v0.58.0 → v0.60.0。此前连续三次 push 全部因 `govulncheck` 报 5 个标准库漏洞（GO-2026-7049/7039/7037 等）而失败；工作流从 `go.mod` 读版本，改一处即全线生效。
+
 ## [0.9.45] - 2026-12-10
 
 ### 目标保真：目标相关性进入调度分层，断粮成为事件
