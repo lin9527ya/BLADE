@@ -195,15 +195,31 @@ func (sc *Scheduler) fireIntervals(triggers []*db.AgentTrigger) {
 	}
 }
 
+// autoRetestMinSeverity is the lowest finding severity that gets an automatic
+// independent retest. Low/info findings are noise: retesting them burns an LLM
+// conversation each and rarely changes a goal. Medium+ is where a confirmation
+// actually decides whether a goal can be proven.
+func autoRetestMinSeverity(sev string) bool {
+	switch strings.ToLower(strings.TrimSpace(sev)) {
+	case "critical", "high", "medium":
+		return true
+	}
+	return false
+}
+
 // startAutoRetests launches one retester conversation per new finding when the
-// agent_auto_retest setting is on. Failures are logged and skipped — an auto
-// retest must never break the scheduler tick.
+// agent_auto_retest setting is on, and only for medium severity and above.
+// Failures are logged and skipped — an auto retest must never break the
+// scheduler tick.
 func (sc *Scheduler) startAutoRetests(events []db.TaskEvent) {
 	a, err := sc.pg.GetAgentByKey(db.FindingRetestAgentKey)
 	if err != nil || a == nil || !a.Enabled {
 		return
 	}
 	for _, e := range events {
+		if !autoRetestMinSeverity(e.Severity) {
+			continue
+		}
 		meta, err := sc.pg.FindingMetaByNodeID(e.TaskID)
 		if err != nil {
 			continue

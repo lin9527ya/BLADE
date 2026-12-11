@@ -142,3 +142,56 @@ func TestUnverifiedGoalLinkLosesTier(t *testing.T) {
 		t.Fatalf("unverified goal soft bonus=%v want 40", scU.Components.Goal)
 	}
 }
+
+// TestGoalBranchReachabilityAssetOverlap covers the second half of the goal-link
+// check: a brand-new intent with no parent lineage is still a legitimate goal
+// branch when it targets an asset the goal's branch already covers.
+func TestGoalBranchReachabilityAssetOverlap(t *testing.T) {
+	d, s := intentLeaseFixture(t)
+	assets := d.Assets()
+	assetID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "overlap.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, err := s.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := s.AddIntent(map[string]any{"summary": "目标分支", "asset_ids": []int64{assetID}}, 5, []int64{assetID}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(goal, RelSpawns, branch); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unrelated parent + no assets: not reachable.
+	other, err := s.AddIntent(map[string]any{"summary": "旁支"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedFact, err := s.AddFactGraph(map[string]any{"summary": "旁边的小发现"}, "worker", nil, other, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reach, hasBranches, err := s.GoalBranchReachability(goal, []int64{unrelatedFact}, nil)
+	if err != nil || !hasBranches || reach {
+		t.Fatalf("unrelated parent: reach=%v branches=%v err=%v", reach, hasBranches, err)
+	}
+
+	// Same asset, no parent: reachable through asset overlap.
+	reach, hasBranches, err = s.GoalBranchReachability(goal, nil, []int64{assetID})
+	if err != nil || !hasBranches || !reach {
+		t.Fatalf("asset overlap should verify: reach=%v branches=%v err=%v", reach, hasBranches, err)
+	}
+
+	// A goal with no branches yet must accept its first intent.
+	freshGoal, err := s.AddGoal(map[string]any{"text": "全新目标"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reach, hasBranches, err = s.GoalBranchReachability(freshGoal, nil, nil)
+	if err != nil || hasBranches || reach {
+		t.Fatalf("fresh goal: reach=%v branches=%v err=%v", reach, hasBranches, err)
+	}
+}

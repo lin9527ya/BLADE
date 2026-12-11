@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +45,11 @@ type GoalBoardProofGap struct {
 	ID       int64  `json:"id"`
 	Summary  string `json:"summary"`
 	IntentID int64  `json:"intent_id,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	// SuggestedIntent is a ready-to-adapt add_intent direction that would close
+	// this gap. The planner used to see only "here is a gap"; now it also sees
+	// what to dispatch, which turns the proof loop from a display into an action.
+	SuggestedIntent string `json:"suggested_intent,omitempty"`
 }
 
 type GoalBoardProgress struct {
@@ -281,8 +287,9 @@ ORDER BY n.updated_at DESC LIMIT $3`, s.expID, goalID, limit)
 		}
 		seen[id] = true
 		var p struct {
-			Summary string `json:"summary"`
-			Closure struct {
+			Summary  string `json:"summary"`
+			Severity string `json:"severity"`
+			Closure  struct {
 				ProofGap string `json:"proof_gap"`
 			} `json:"closure"`
 		}
@@ -291,9 +298,53 @@ ORDER BY n.updated_at DESC LIMIT $3`, s.expID, goalID, limit)
 		if summary == "" {
 			summary = p.Summary
 		}
-		out = append(out, GoalBoardProofGap{ID: id, Summary: clipBoardText(summary, 200), IntentID: intent})
+		out = append(out, GoalBoardProofGap{
+			ID: id, Summary: clipBoardText(summary, 200), IntentID: intent,
+			Severity:        strings.TrimSpace(p.Severity),
+			SuggestedIntent: suggestProofIntent(id, p.Severity, summary),
+		})
 	}
 	return out, rows.Err()
+}
+
+// suggestProofIntent derives one dispatchable direction from a proof gap. It is
+// deliberately mechanical: the planner still owns the final wording and stop
+// condition, but it no longer has to invent the next step from a bare gap.
+func suggestProofIntent(findingID int64, severity, gap string) string {
+	gap = strings.TrimSpace(gap)
+	if gap == "" {
+		gap = "当前证据不足以确认"
+	}
+	sev := strings.ToLower(strings.TrimSpace(severity))
+	base := fmt.Sprintf("补证 finding #%d（%s）：按 gap「%s」取回缺失证据", findingID, severityLabel(sev), clipBoardText(gap, 120))
+	switch {
+	case strings.Contains(gap, "对照") || strings.Contains(gap, "baseline"):
+		return base + "；同接口补一条正常基线请求做对照，记录请求/响应与关键差异"
+	case strings.Contains(gap, "版本") || strings.Contains(gap, "指纹"):
+		return base + "；直接触发验证（不要只比版本号），拿到可重复的命令/请求与回显"
+	case strings.Contains(gap, "权限") || strings.Contains(gap, "越权"):
+		return base + "；用第二个身份重放同一请求，记录两侧响应差异"
+	case strings.Contains(gap, "回显") || strings.Contains(gap, "OOB"):
+		return base + "；换带外信道（DNS/HTTP callback）复测，保存回调日志"
+	}
+	return base + "；在目标上实际触发一次并保存可重复的命令输出"
+}
+
+func severityLabel(sev string) string {
+	switch sev {
+	case "critical":
+		return "严重"
+	case "high":
+		return "高危"
+	case "medium":
+		return "中危"
+	case "low":
+		return "低危"
+	}
+	if sev == "" {
+		return "未标定"
+	}
+	return sev
 }
 
 func groupHypotheses(intents []GoalBoardIntent) []GoalBoardHypothesis {

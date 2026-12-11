@@ -74,6 +74,10 @@ func TestGoalBoardShowsHypothesesEvidenceAndProofGaps(t *testing.T) {
 	if len(res.Board.ProofGaps) != 1 || res.Board.ProofGaps[0].ID != gapID || !strings.Contains(res.Board.ProofGaps[0].Summary, "对照") {
 		t.Fatalf("missing proof gap: %+v", res.Board.ProofGaps)
 	}
+	// A gap must carry a dispatchable next step, not just a description.
+	if sug := res.Board.ProofGaps[0].SuggestedIntent; !strings.Contains(sug, "补证") || !strings.Contains(sug, "基线") {
+		t.Fatalf("proof gap missing actionable suggestion: %q", sug)
+	}
 
 	// Omit goal_id: the same goal is open, so ActiveGoalID selects it.
 	out = callTool(t, tools.PlannerTools(), "goal_board", `{}`)

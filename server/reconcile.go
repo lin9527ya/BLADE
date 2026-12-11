@@ -72,6 +72,7 @@ func (s *Server) reconcileRuntimeProfiles() {
 	targets := agent.BuiltinPromptSeeds()
 	targets["reporter"] = agent.ReporterDefaultPrompt
 	targets[db.SrcReportAgentKey] = agent.SrcReporterDefaultPrompt
+	targets[db.FindingRetestAgentKey] = agent.RetesterDefaultPrompt
 	for key, body := range targets {
 		reconcileManagedPrompt(s.m.pg, key, body)
 	}
@@ -125,13 +126,15 @@ func (s *Server) recordPlannerRuntimeProfile() {
 	cur, _ := s.m.pg.CurrentPrompt(a.ID)
 	origin, _ := s.m.pg.CurrentPromptOrigin(a.ID)
 	sum := sha256.Sum256([]byte(cur))
-	keys := agent.PlannerDefaultToolKeys()
+	// Report the same key set reconciliation uses (built-in + server-seeded),
+	// otherwise the profile claims 54 tools while 58 are actually bound.
+	keys := append(agent.PlannerDefaultToolKeys(), plannerServerSeedTools...)
 	profile := map[string]any{
 		"prompt_origin": origin,
 		"prompt_sha256": hex.EncodeToString(sum[:]),
 		"prompt_bytes":  len(cur),
 		"tool_count":    len(keys),
-		"tool_digest":   agent.PlannerToolProfileDigest(),
+		"tool_digest":   plannerToolProfileDigestWith(plannerServerSeedTools),
 	}
 	if versions, err := s.m.pg.ListPromptVersions(a.ID); err == nil && len(versions) > 0 {
 		profile["prompt_version"] = versions[0].Version

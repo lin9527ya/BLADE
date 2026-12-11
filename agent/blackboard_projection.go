@@ -44,7 +44,10 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 	out["goals"] = gsum
 	// Cheap read-side default for the planning loop. The planner can still choose
 	// any goal; goal_board uses the same selector when goal_id is omitted.
-	if t.ts != nil {
+	// Only computed for the planner view: the worker's situation does not need it,
+	// and ActiveGoalID runs the same 4-EXISTS starving query the budget snapshot
+	// already ran this round.
+	if t.ts != nil && t.worker == "planner" {
 		if id := t.ts.ActiveGoalID(); id > 0 {
 			out["active_goal_id"] = id
 		}

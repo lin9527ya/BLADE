@@ -191,11 +191,11 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	}
 	// Same starving definition as dispatch (zero live work OR all queued
 	// branches never yielded), so the prompt note and the scheduler agree.
-	if n, gerr := t.ts.CountStarvingGoals(); gerr == nil {
-		info.GoalGapCount = n
-	}
+	// One query feeds both the count and the ids: goalStarvingSQL runs 4 EXISTS
+	// subqueries and this snapshot is built every round.
 	if ids, gerr := t.ts.OpenGoalGapIDs(8); gerr == nil {
 		info.GoalGapIDs = ids
+		info.GoalGapCount = len(ids)
 	}
 	if n, gerr := t.ts.CountOpenGoalsWaitingOnly(); gerr == nil {
 		info.GoalWaitingOnly = n
