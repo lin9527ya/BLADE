@@ -45,6 +45,22 @@ func reconcileManagedPrompt(pg *db.DB, agentKey, target string) {
 		return // empty system body = append-only: keep it empty.
 	}
 	if origin != "system" {
+		// A body that is byte-identical to the code default is managed by
+		// definition, whatever wrote it last. Test fixtures and one-off scripts
+		// flipped such rows to origin=user, which froze agents on an old version
+		// because reconcile only upgrades system-owned bodies. Repair the row
+		// once (re-saving the same text with system origin), then continue.
+		if strings.TrimSpace(cur) == strings.TrimSpace(target) {
+			appendText, aerr := pg.CurrentPromptAppend(a.ID)
+			if aerr != nil {
+				return
+			}
+			if _, serr := pg.SavePromptWithAppendOrigin(a.ID, target, appendText, "恢复代码默认正文的托管归属", "system", "system"); serr != nil {
+				log.Printf("[prompts] %s origin repair failed: %v", agentKey, serr)
+			} else {
+				log.Printf("[prompts] %s origin repaired to system (body already equals code default)", agentKey)
+			}
+		}
 		return
 	}
 	if strings.TrimSpace(cur) == strings.TrimSpace(target) {

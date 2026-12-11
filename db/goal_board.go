@@ -131,7 +131,10 @@ func (s *ExplorationStore) GoalBoardFor(ctx context.Context, goalID int64, limit
 			TargetPct  *float64 `json:"target_pct"`
 		}
 		_ = json.Unmarshal(n.Payload, &p)
-		b := &GoalBoard{GoalID: n.ID, Text: p.Text, State: n.State, Acceptance: p.Acceptance, TargetPct: p.TargetPct}
+		b := &GoalBoard{
+			GoalID: n.ID, Text: clipBoardText(p.Text, goalBoardMaxTextRunes), State: n.State,
+			Acceptance: clipBoardText(p.Acceptance, goalBoardMaxTextRunes), TargetPct: p.TargetPct,
+		}
 		progress, err := view.GoalProgressFor([]int64{goalID})
 		if err != nil {
 			return err
@@ -167,6 +170,7 @@ func (s *ExplorationStore) GoalBoardFor(ctx context.Context, goalID int64, limit
 		if b.ProofGaps, err = view.goalBoardProofGaps(goalID, limit); err != nil {
 			return err
 		}
+		b.Intents = trimGoalBoardIntents(b.Intents, 0)
 		b.Hypotheses = groupHypotheses(b.Intents)
 		out = b
 		return nil
@@ -215,7 +219,7 @@ LIMIT $3`, s.expID, goalID, limit)
 		}
 		out = append(out, GoalBoardIntent{ID: id, State: state, Priority: priority,
 			Summary: clipBoardText(p.Summary, 200), Hypothesis: clipBoardText(p.Hypothesis, 200),
-			StopCondition: clipBoardText(p.StopCondition, 160), Route: p.Route,
+			StopCondition: clipBoardText(p.StopCondition, 160), Route: clipBoardText(p.Route, 120),
 			AssetIDs: p.AssetIDs, Yields: yields, LastActivity: &last})
 	}
 	return out, rows.Err()
@@ -310,6 +314,11 @@ ORDER BY n.updated_at DESC LIMIT $3`, s.expID, goalID, limit)
 // suggestProofIntent derives one dispatchable direction from a proof gap. It is
 // deliberately mechanical: the planner still owns the final wording and stop
 // condition, but it no longer has to invent the next step from a bare gap.
+// goalBoardMaxTextRunes bounds the free-text fields that used to be copied
+// verbatim (goal text, acceptance, route). The board has no total byte cap, so
+// an unbounded goal text could dominate the tool result.
+const goalBoardMaxTextRunes = 400
+
 func suggestProofIntent(findingID int64, severity, gap string) string {
 	gap = strings.TrimSpace(gap)
 	if gap == "" {
@@ -345,6 +354,23 @@ func severityLabel(sev string) string {
 		return "未标定"
 	}
 	return sev
+}
+
+// trimGoalBoardIntents keeps the most actionable intents (running, then open,
+// then the rest) so the whole board stays under a rough byte budget even when a
+// goal accumulates hundreds of intents. The board is a window, not the graph.
+func trimGoalBoardIntents(intents []GoalBoardIntent, budgetBytes int) []GoalBoardIntent {
+	if budgetBytes <= 0 {
+		budgetBytes = 48 << 10
+	}
+	var used int
+	for i, it := range intents {
+		used += len(it.Summary) + len(it.Hypothesis) + len(it.StopCondition) + len(it.Route) + 64
+		if used > budgetBytes {
+			return intents[:i]
+		}
+	}
+	return intents
 }
 
 func groupHypotheses(intents []GoalBoardIntent) []GoalBoardHypothesis {
