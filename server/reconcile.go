@@ -187,7 +187,43 @@ func (s *Server) reconcilePlannerToolProfile() {
 		return
 	}
 	origin, err := s.m.pg.GetAgentToolProfileOrigin(a.ID)
-	if err != nil || origin != "system" {
+	if err != nil {
+		return
+	}
+	if origin != "system" {
+		// The planner contract references goal_board/goal_status. If the user owns
+		// the binding profile, do not rewrite it, but repair only these
+		// contract-critical tools once per code profile so the prompt cannot point
+		// at a tool the runtime dropped. Log the additive repair.
+		digest := agent.PlannerToolProfileDigest()
+		if v, ok, _ := s.m.pg.GetSetting("planner_tool_additive_digest"); ok && v == digest {
+			return
+		}
+		var missing []string
+		for _, key := range []string{"goal_board", "goal_status"} {
+			row, gerr := s.m.pg.GetTool(key)
+			if gerr != nil || row == nil {
+				continue
+			}
+			bound := false
+			for _, ak := range row.Agents {
+				if ak == "planner" {
+					bound = true
+					break
+				}
+			}
+			if !bound {
+				missing = append(missing, key)
+			}
+		}
+		if len(missing) > 0 {
+			if aerr := s.m.pg.AddAgentToToolBinding("planner", missing); aerr != nil {
+				log.Printf("[planner] additive contract tool binding failed: %v", aerr)
+				return
+			}
+			log.Printf("[planner] additive contract tools bound to user-owned profile: %v", missing)
+		}
+		_ = s.m.pg.SetSetting("planner_tool_additive_digest", digest)
 		return
 	}
 	// The stored digest must cover the server-seeded tools too, otherwise adding

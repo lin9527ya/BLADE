@@ -32,21 +32,16 @@ import (
 // （SearchExtraTools 自 11-26 起零调用）——等于把纠偏能力藏了起来，逼模型改用
 // "重派一条新意图"来绕开问题。
 var plannerDeferredTools = []string{
-	// Knowledge / history lookups: useful but low-frequency.
-	"lookup_cves", "lookup_playbooks", "record_playbook_feedback", "ad_paths", "opsec_notes",
-	"asset_dossier", "asset_neighbors", "blackboard_query", "route_dossier", "search_precedents",
-	"verify_evidence", "intel_search", "get_finding_traffic",
-	// Cold archive expansion.
-	"search_all_worker_traces", "expand_digest",
-	// Risk acceptance / lineage.
-	"accept_artifact_risk", "accept_footprint_risk", "list_footprints", "link_intent_source",
-	// Dependency self-rescue is a low-frequency action.
-	"set_dependency_mode", "drop_dependency", "reopen_intent",
-	// Mobile / SRC helper tools are optional per engagement.
-	"mobile_device_status", "mobile_evidence_check",
-	"http_probe", "js_audit", "auth_request", "poc_scaffold", "diff_responses", "api_contract",
-	// Catalog-only write tools (not in the planner's default binding).
-	"record_playbook", "promote_knowledge", "merge_findings",
+	// 只保留 0.9.42 的低频/目录型工具。探索、回溯、证据核对、路线先验、
+	// 依赖自救与纠偏工具必须直接可见：SearchExtraTools 在生产里长期零调用，
+	// deferred 等于把这些能力从模型工具面上删除。
+	"record_playbook",
+	"record_playbook_feedback",
+	"promote_knowledge",
+	"merge_findings",
+	"set_dependency_mode",
+	"drop_dependency",
+	"reopen_intent",
 }
 
 // mergeDeferred 把内置 deferred 工具并入本轮 DeferredInfo：既要藏 schema、列进

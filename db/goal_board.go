@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 )
@@ -97,14 +96,20 @@ func (s *ExplorationStore) ActiveGoalID() int64 {
 	if s == nil || s.db == nil {
 		return 0
 	}
-	if gaps, err := s.OpenGoalGapIDs(64); err == nil && len(gaps) > 0 {
-		sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
-		return gaps[0]
-	}
+	// Prefer a goal with live work and recent activity; do not let the lowest-id
+	// starving goal monopolize the planner's default view. If every goal is
+	// dormant, the newest open goal is still a better default than the oldest.
 	var id int64
-	_ = s.db.QueryRow(`SELECT id FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='goal' AND state='open' AND state <> 'deleted'
-ORDER BY created_at, id LIMIT 1`, s.expID).Scan(&id)
+	_ = s.db.QueryRow(`SELECT g.id
+FROM exploration_nodes g
+LEFT JOIN exploration_edges e ON e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
+LEFT JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id AND i.kind='intent' AND i.state <> 'deleted'
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
+GROUP BY g.id
+ORDER BY (COUNT(*) FILTER (WHERE i.state IN ('open','running')) > 0) DESC,
+         MAX(COALESCE(i.updated_at, g.updated_at)) DESC,
+         g.id DESC
+LIMIT 1`, s.expID).Scan(&id)
 	return id
 }
 

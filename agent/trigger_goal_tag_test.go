@@ -35,7 +35,7 @@ func TestRenderTriggersTagsGoalOwnership(t *testing.T) {
 	if !strings.Contains(out, "[goal-"+fmt.Sprint(goal)) {
 		t.Fatalf("goal-linked trigger missing goal tag: %s", out)
 	}
-	if !strings.Contains(out, "[目标外] ") {
-		t.Fatalf("drift trigger missing 目标外 tag: %s", out)
+	if !strings.Contains(out, "[未绑定目标] ") {
+		t.Fatalf("drift trigger missing 未绑定目标 tag: %s", out)
 	}
 }

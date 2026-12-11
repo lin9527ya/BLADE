@@ -43,10 +43,10 @@ func TestStarvingGoalWithLiveButYieldingNothingBranches(t *testing.T) {
 	}
 }
 
-// TestGoalTierBeatsSelfAssignedPriority drives the real ranking path: a P5
-// goal-linked intent must outrank a P7 drifted branch, and a starving goal's
-// candidate must outrank a P8 unrelated one after the gap is established.
-func TestGoalTierBeatsSelfAssignedPriority(t *testing.T) {
+// TestHigherPriorityExplorationBeatsOrdinaryGoalLink: goal relevance is a soft
+// score bonus, not a tier override. A P7 exploration branch must not be displaced
+// by a P5 ordinary goal link, even if the goal is starving (gap adds +100 score).
+func TestHigherPriorityExplorationBeatsOrdinaryGoalLink(t *testing.T) {
 	d, s := intentLeaseFixture(t)
 	goal, err := s.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
@@ -59,7 +59,7 @@ func TestGoalTierBeatsSelfAssignedPriority(t *testing.T) {
 	if err := s.Link(goal, RelSpawns, linked); err != nil {
 		t.Fatal(err)
 	}
-	drift, err := s.AddIntent(map[string]any{"summary": "drift branch"}, 7, nil, "planner")
+	drift, err := s.AddIntent(map[string]any{"summary": "drift branch"}, 8, nil, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +70,8 @@ func TestGoalTierBeatsSelfAssignedPriority(t *testing.T) {
 	if err != nil || len(front) < 2 {
 		t.Fatalf("frontier: %v %v", front, err)
 	}
-	if front[0].ID != linked {
-		t.Fatalf("goal-linked P5 must lead, got order head=%d (linked=%d drift=%d) scores=%+v/%+v",
+	if front[0].ID != drift {
+		t.Fatalf("P8 exploration must lead over P5 ordinary goal link, got head=%d (linked=%d drift=%d) scores=%+v/%+v",
 			front[0].ID, linked, drift, front[0].Schedule.Components, front[1].Schedule.Components)
 	}
 }
@@ -112,9 +112,10 @@ func TestUnlinkedYieldShareMetric(t *testing.T) {
 	}
 }
 
-// TestUnverifiedGoalLinkLosesTier: a goal_id that the host could not trace to the
-// goal's branch must not collect the +2 goal tier, or the label becomes free.
-func TestUnverifiedGoalLinkLosesTier(t *testing.T) {
+// TestUnverifiedGoalLinkDoesNotMoveTier: goal_link_verified is a hard-cap
+// eligibility signal now, not a scheduling tier bonus. Both links keep the soft
+// +40 and neither gets a tier shift.
+func TestUnverifiedGoalLinkDoesNotMoveTier(t *testing.T) {
 	now := nowForTest()
 	verified := &Node{ID: 1, Priority: 5, State: "open"}
 	unverified := &Node{ID: 2, Priority: 5, State: "open"}
@@ -130,16 +131,11 @@ func TestUnverifiedGoalLinkLosesTier(t *testing.T) {
 	}
 	scV, tierV := scoreIntentWithSignals(verified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
 	scU, tierU := scoreIntentWithSignals(unverified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if scV.Components.GoalTier != 2 || scU.Components.GoalTier != 0 {
-		t.Fatalf("goal tier: verified=%d unverified=%d", scV.Components.GoalTier, scU.Components.GoalTier)
+	if scV.Components.GoalTier != 0 || scU.Components.GoalTier != 0 || tierV != tierU {
+		t.Fatalf("goal link must not move tier: verified=%d/%d unverified=%d/%d", tierV, scV.Components.GoalTier, tierU, scU.Components.GoalTier)
 	}
-	if tierV <= tierU {
-		t.Fatalf("verified tier=%d must beat unverified tier=%d", tierV, tierU)
-	}
-	// The soft Goal component still applies to both: an unverified link is a weak
-	// signal, not zero.
-	if scU.Components.Goal != 40 {
-		t.Fatalf("unverified goal soft bonus=%v want 40", scU.Components.Goal)
+	if scV.Components.Goal != 40 || scU.Components.Goal != 40 {
+		t.Fatalf("soft goal bonus: verified=%v unverified=%v", scV.Components.Goal, scU.Components.Goal)
 	}
 }
 

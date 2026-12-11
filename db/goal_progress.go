@@ -302,15 +302,14 @@ ORDER BY g.id ASC LIMIT $2`, s.expID, limit)
 	return out, rows.Err()
 }
 
-// CountLiveUnlinkedDeclared counts every live (open/running/paused/waiting)
-// intent with no goal --spawns--> edge, except declared cleanup work. All
-// unlinked intents share one quota regardless of reason: seed/human_direct used
-// to be free exits, and legacy rows with an empty reason were not counted at
-// all, so drift could grow without ever touching the exploration budget.
+// CountLiveUnlinkedDeclared counts active (open/running) unlinked intents with
+// no goal --spawns--> edge, except declared cleanup work. Paused/waiting
+// branches are dormant and must not consume the live exploration quota; all
+// unlinked intents still share one quota regardless of reason.
 func (s *ExplorationStore) CountLiveUnlinkedDeclared() (int, error) {
 	var cnt int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes n
-WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state IN ('open','running','paused','waiting')
+WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state IN ('open','running')
   AND COALESCE(n.payload->>'goal_unlinked_reason','') <> 'cleanup'
   AND NOT EXISTS (
     SELECT 1 FROM exploration_edges e

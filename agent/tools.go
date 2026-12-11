@@ -3108,6 +3108,9 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	}
 	// A goal link only counts as an objective basis when the host could verify it
 	// (see goal_link_verified above); otherwise priority>=8 is still self-assigned.
+	// Keep the hard-cap exemption objective: a verified goal link, a goalless
+	// task, or a high/critical finding parent. Self-assigned priority and a bare
+	// goal_unlinked_reason still cannot bypass the cap (label gaming).
 	isHighPriorityBreakthrough := breakthroughParent || (priority >= 8 && (goalLinkVerified || noOpenGoals))
 	if t.ts != nil {
 		softCap, hardCap := t.frontierBudgetCaps()
@@ -3305,17 +3308,10 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				}
 				created = true
 			}
-			// A goal gap outranks breadth: the contract and goalGapBlock both say
-			// breadth yields. The runtime warning has to agree, or the model gets
-			// contradictory instructions from prompt and tool result.
-			goalGapActive := false
-			if t.ts != nil {
-				if n, gerr := t.ts.CountStarvingGoals(); gerr == nil && n > 0 {
-					goalGapActive = true
-				}
-			}
+			// Breadth is never globally switched off by a goal gap: a waiting-only
+			// or zero-branch goal must not silence the independent-route warning.
 			breadthWarning := ""
-			if created && breadthDeficit > 0 && breadthDominant != "" && !goalGapActive {
+			if created && breadthDeficit > 0 && breadthDominant != "" {
 				distinct := false
 				for route := range createdRoutes {
 					if route != breadthDominant {

@@ -17,11 +17,10 @@ type ScheduleComponents struct {
 	Focus    float64 `json:"focus"`
 	Goal     float64 `json:"goal"`
 	GoalGap  float64 `json:"goal_gap"`
-	// GoalTier is the goal-relevance tier shift in 100-point units: +2 for
-	// intents linked to an open goal (beats up to two self-assigned priority
-	// points), -1 for drifted unlinked intents while at least one goal has no
-	// productive live branch. It enters the tier formula, unlike Goal which is
-	// score-only — otherwise one priority point still trumps goal relevance.
+	// GoalTier is the only tier-level goal shift: -1 for silent-drift intents
+	// while an actionable goal gap exists. Ordinary goal relevance is the
+	// score-only Goal component, matching 0.9.42; it must not outrank a P8
+	// declared exploration branch.
 	GoalTier      int     `json:"goal_tier"`
 	YieldMomentum float64 `json:"yield_momentum"`
 	Dependency    float64 `json:"dependency"`
@@ -168,9 +167,6 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 		if ta != tb {
 			return ta > tb
 		}
-		if a.Schedule.Components.GoalTier != b.Schedule.Components.GoalTier {
-			return a.Schedule.Components.GoalTier > b.Schedule.Components.GoalTier
-		}
 		if (a.Schedule.Components.GoalGap > 0) != (b.Schedule.Components.GoalGap > 0) {
 			return a.Schedule.Components.GoalGap > 0
 		}
@@ -242,11 +238,6 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 		}
 		r := routes[cand.ID]
 		if r == headRoute || signals.RouteMomentum[r] <= -40 {
-			continue
-		}
-		// When a goal has no live work, breadth must not steal the slot from the
-		// goal gap. Only a candidate linked to a gap goal may be promoted.
-		if signals.GoalGapCount > 0 && !signals.GoalDemand[cand.ID] {
 			continue
 		}
 		rc := signals.RunningByRoute[r]
@@ -363,13 +354,11 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	// goal branch beats a P7 side branch, while a genuinely high-priority
 	// breakthrough (P8+) still wins. Drift only loses one tier — real side
 	// discoveries keep most of their upside.
-	// Only a host-verified goal link earns the +2 tier. An unverified label
-	// (payload.goal_link_verified=false) keeps the soft Goal +40 but cannot
-	// outbid real work — that is the whole point of the check.
-	if signals.GoalOpen[n.ID] && !signals.GoalLinkUnverified[n.ID] {
-		c.GoalTier = 2
-	}
-	if signals.GoalGapCount > 0 && signals.DriftedUnlinked[n.ID] {
+	// Goal relevance is a score signal, not a tier shift: 0.9.42 only had the
+	// soft +40. A verified goal link must not let a P5 branch outrank a P8
+	// explicitly declared exploration branch. The only tier-level goal signal is
+	// the actionable GoalGap bonus below.
+	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] {
 		c.GoalTier = -1
 	}
 	if focus.HasTargets() {
@@ -387,7 +376,7 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	// While a goal is starving, halve (not zero) the lineage/momentum pull of
 	// drifted unlinked branches: genuine side discoveries keep their upside but
 	// stop outbidding work that serves an open goal.
-	if signals.GoalGapCount > 0 && signals.DriftedUnlinked[n.ID] && c.YieldMomentum > 0 {
+	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] && c.YieldMomentum > 0 {
 		c.YieldMomentum *= 0.5
 	}
 	running := signals.RunningByRoute[route]
@@ -421,7 +410,7 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	fairPromotion := 0.0
 	// A 30-minute-old side branch used to earn the same +100 as a starving goal.
 	// While any goal has no productive live branch, age may not outbid it.
-	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 && signals.GoalGapCount == 0 {
+	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 {
 		fairPromotion = 100
 	}
 	tier := int(math.Floor((c.Priority + c.Focus + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion + float64(c.GoalTier)*100) / 100.0))

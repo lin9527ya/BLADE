@@ -2944,7 +2944,10 @@ func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 		if werr != nil {
 			return false
 		}
-		if work.Open == 0 && work.Running == 0 && work.Waiting == 0 && age >= focusStallGrace {
+		if work.Open == 0 && work.Running == 0 && age >= focusStallGrace {
+			// Waiting branches are dormant; they must not keep a deepen focus alive
+			// indefinitely. TTL/max-age still bound the focus, and this stall check
+			// lets breadth resume after the grace period.
 			reason = fmt.Sprintf("deepen 焦点路线已 %s 没有 open/running 工作", age.Round(time.Minute))
 		}
 	}
@@ -3034,7 +3037,7 @@ func (e *Engine) tryUnparkDeferredForFocusAt(t *Task, limit int, now time.Time) 
 			return false
 		}
 		t.deepenIdleSince.Store(0)
-		if snap.Running == 0 && snap.Waiting == 0 {
+		if snap.Running == 0 {
 			_ = t.Store.SetExplorationFocus(db.ExplorationFocus{
 				Mode:   db.ExploreModeExplore,
 				Reason: "焦点路径持续无可执行工作，切回探索模式",

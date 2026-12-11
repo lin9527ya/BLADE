@@ -284,9 +284,10 @@ func TestDeepenFocusSurvivesSerialHandoffGap(t *testing.T) {
 	}
 }
 
-// A waiting-only focus route is dormant, not dry: keep deepen while filling idle
-// slots with deferred breadth.
-func TestWaitingOnlyFocusKeepsDeepen(t *testing.T) {
+// A waiting-only focus route is dormant, not dry: after the idle grace it must
+// release deepen and let breadth resume, otherwise one waiting leg can pin the
+// whole task to a dead focus.
+func TestWaitingOnlyFocusReleasesDeepenAfterGrace(t *testing.T) {
 	m := openLifecycleTestManager(t)
 	e := NewEngine(m)
 	task, err := m.CreateTask(fmt.Sprintf("focus-wait-%d", time.Now().UnixNano()), "goal", nil, 0, 0)
@@ -320,7 +321,7 @@ func TestWaitingOnlyFocusKeepsDeepen(t *testing.T) {
 		t.Fatal("waiting-only focus should still unpark idle breadth")
 	}
 	focus, _ := store.GetExplorationFocus()
-	if focus.Mode != db.ExploreModeDeepen {
-		t.Fatalf("waiting-only focus dropped: %q", focus.Mode)
+	if focus.Mode != db.ExploreModeExplore {
+		t.Fatalf("waiting-only focus should release to explore after grace, got %q", focus.Mode)
 	}
 }

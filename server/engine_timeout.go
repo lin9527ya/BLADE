@@ -459,14 +459,17 @@ func (e *Engine) sweepBlockedIntents(t *Task) {
 		return
 	}
 	if snap.Open == 0 || snap.Running > 0 || snap.Claimable > 0 {
-		e.blockedSignature.Delete(t.ID)
 		// waiting-only：没有可领的 open、没有在跑，但还有休眠意图。这不该
 		// 静默——可能是 fact 永远不来（key 型 requires 依赖 claim_key，worker
 		// 很少写），也可能是前置条件设计错了。用同一套签名+退避让 planner
 		// 看见一次（它能看到 waiting_total 与 missing 明细），而不是永远沉默。
+		// 注意：不能先 Delete 再调用 wakeOnWaitingOnly，否则退避状态永远 miss，
+		// 会退化成每 30 秒一次的心跳。
 		if snap.Open == 0 && snap.Running == 0 && snap.Claimable == 0 && snap.Waiting > 0 {
 			e.wakeOnWaitingOnly(t)
+			return
 		}
+		e.blockedSignature.Delete(t.ID)
 		return
 	}
 	sig, err := t.Store.BlockedIntentSignature()

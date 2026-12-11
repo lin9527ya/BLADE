@@ -64,7 +64,7 @@ type frontierBudgetInfo struct {
 	BreadthDominantLive  int    `json:"breadth_dominant_live"`
 	BreadthDeficit       int    `json:"breadth_deficit"`
 	BreadthReason        string `json:"breadth_reason,omitempty"`
-	// 目标缺口：没有 open/running 关联意图的 open goal。缺口存在时广度下限让路。
+	// 目标缺口：没有 open/running 关联意图的 open goal。缺口是附加优先级，不是全局关闭广度。
 	GoalGapCount    int     `json:"goal_gap_count"`
 	GoalGapIDs      []int64 `json:"goal_gap_ids,omitempty"`
 	GoalWaitingOnly int     `json:"goal_waiting_only_count"`
@@ -195,7 +195,9 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	// subqueries and this snapshot is built every round.
 	if ids, gerr := t.ts.OpenGoalGapIDs(8); gerr == nil {
 		info.GoalGapIDs = ids
-		info.GoalGapCount = len(ids)
+	}
+	if n, gerr := t.ts.CountStarvingGoals(); gerr == nil {
+		info.GoalGapCount = n
 	}
 	if n, gerr := t.ts.CountOpenGoalsWaitingOnly(); gerr == nil {
 		info.GoalWaitingOnly = n
@@ -207,15 +209,17 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 		info.BreadthDominantRoute = dominantRoute
 		info.BreadthDominantLive = dominantLive
 		info.BreadthDeficit = deficit
-		if info.GoalGapCount > 0 {
-			// A goal with no active branch is a stronger signal than "too few
-			// routes". Suppress the breadth hint instead of pushing another
-			// unlinked side direction.
-			info.BreadthDeficit = 0
-			info.BreadthReason = fmt.Sprintf("有 %d 个未达成目标没有任何 open/running 分支：先补目标缺口，再谈广度", info.GoalGapCount)
-		}
-		if deficit > 0 && info.GoalGapCount == 0 {
+		if deficit > 0 {
 			info.BreadthReason = fmt.Sprintf("只有 %d 条活跃路线（主导 %s 有 %d 条 live）；当前 %d 个 Worker 下应保留至少 1 条不同 route/mechanism 的次优方向", liveRoutes, dominantRoute, dominantLive, info.Workers)
+		}
+		if info.GoalGapCount > 0 {
+			// A goal gap is an additional priority, not a global breadth switch.
+			// Keep BreadthDeficit visible so one waiting-only/zero-branch goal
+			// cannot silently stop independent exploration.
+			if info.BreadthReason != "" {
+				info.BreadthReason += "；"
+			}
+			info.BreadthReason += fmt.Sprintf("同时有 %d 个目标缺口：先补缺口目标，但不要停掉独立广度", info.GoalGapCount)
 		}
 	}
 	return info, nil

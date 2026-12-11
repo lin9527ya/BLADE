@@ -744,7 +744,14 @@ type IntentDispatchSignals struct {
 	// is older than goalStaleAfter.
 	GoalStale map[int64]bool
 	// GoalGapCount is the number of open goals with no open/running linked intent.
+	// It is a planner-visible liveness count; it includes zero-branch and
+	// waiting-only goals that the scheduler cannot fill by itself.
 	GoalGapCount int
+	// ActionableGoalGap is true only when at least one candidate intent can
+	// actually be dispatched to a starving goal. Scheduler gates use this instead
+	// of GoalGapCount so a zero-branch/waiting-only goal cannot switch off breadth
+	// and fairness for the whole task.
+	ActionableGoalGap bool
 }
 
 // goalNoYieldAfter is how long a goal's open branches may produce nothing
@@ -881,6 +888,7 @@ WHERE n.exploration_id=$1 AND n.id=ANY($2::bigint[])
 WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL+``, s.expID).Scan(&sig.GoalGapCount); err != nil {
 		return sig, err
 	}
+	sig.ActionableGoalGap = len(sig.GoalDemand) > 0
 	// 1) Derived parent signals for each candidate intent.
 	srcSevExpr := confirmedFindingSeverityExpr("f", "src")
 	rows, err := s.db.Query(`SELECT e.dst_id, src.kind, src.state, src.payload,

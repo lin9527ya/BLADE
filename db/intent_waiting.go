@@ -41,7 +41,7 @@ func (s *ExplorationStore) intentReady(rawPayload []byte) (bool, error) {
 func (s *ExplorationStore) AwakenWaitingIntents() ([]int64, error) {
 	rows, err := s.db.Query(`UPDATE exploration_nodes n
 SET state='open', content_version=content_version+1,
-    payload = (n.payload - 'waiting_since') || jsonb_build_object('woken_at', to_jsonb(now()))
+    payload = (n.payload - 'waiting_since') || jsonb_build_object('woken_at', to_jsonb(now()), 'resumed_at', to_jsonb(now()))
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='waiting'
   AND jsonb_array_length(blackboard_requirement_issues(n.payload, n.exploration_id))=0
 RETURNING n.id`, s.expID)
@@ -108,7 +108,7 @@ WHERE n.id IN (
 func (s *ExplorationStore) awakenWaitingTx(tx *sql.Tx) ([]int64, error) {
 	rows, err := tx.Query(`UPDATE exploration_nodes n
 SET state='open', content_version=content_version+1,
-    payload = (n.payload - 'waiting_since') || jsonb_build_object('woken_at', to_jsonb(now()))
+    payload = (n.payload - 'waiting_since') || jsonb_build_object('woken_at', to_jsonb(now()), 'resumed_at', to_jsonb(now()))
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='waiting'
   AND jsonb_array_length(blackboard_requirement_issues(n.payload, n.exploration_id))=0
 RETURNING n.id`, s.expID)

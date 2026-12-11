@@ -68,3 +68,43 @@ func TestSweepBlockedIntentsWakesOncePerSignature(t *testing.T) {
 		t.Fatal("阻塞集合变化应改变签名并再次唤醒")
 	}
 }
+
+// waiting-only 也必须遵守同一套签名+退避：不能因为 sweepBlockedIntents
+// 提前清掉 blockedSignature 而退化成每 30 秒一次 planner 心跳。
+func TestWaitingOnlyWakeHonorsBackoff(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		t.Skip("no test database configured")
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	task, err := d.CreateTaskWithOptions(fmt.Sprintf("waiting-watch-%d", time.Now().UnixNano()), "goal", db.TaskCreateOptions{AssetScopePolicy: db.AssetScopePolicyTarget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	ts := d.Exploration(task.ExplorationID)
+	if _, err := ts.AddIntent(map[string]any{
+		"summary":  "等待一个不会出现的前置",
+		"requires": []db.IntentRequirement{{Type: "fact", Key: "never_appearing_key"}},
+	}, 5, nil, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{}
+	tk := &Task{ID: fmt.Sprint(task.ID), Store: ts, notify: make(chan struct{}, 1)}
+	e.sweepBlockedIntents(tk)
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("waiting-only 首次观察应唤醒 planner")
+	}
+	e.sweepBlockedIntents(tk)
+	select {
+	case <-tk.notify:
+		t.Fatal("waiting-only 签名未变时不应每 30s 重复唤醒")
+	default:
+	}
+}

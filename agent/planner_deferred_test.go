@@ -29,6 +29,23 @@ func TestPlannerDeferredToolsAreCallableAndMinimal(t *testing.T) {
 	// kill_work/steer_work/get_worker_output/get_worker_trace: the only in-place
 	// course-correction surface. Hiding their schema made the planner re-issue a
 	// new intent instead of steering or stopping the running one.
+	if len(own) > 7 {
+		t.Fatalf("planner deferred tools grew to %d (0.9.42 baseline is 7): %v", len(own), own)
+	}
+	// These are named directly by the planner prompt/situation. Deferring them
+	// makes the prompt point at a tool whose schema the model cannot see.
+	for _, mustSee := range []string{
+		"lookup_playbooks", "lookup_cves", "ad_paths", "opsec_notes",
+		"asset_dossier", "asset_neighbors", "blackboard_query", "route_dossier",
+		"search_precedents", "verify_evidence", "intel_search", "get_finding_traffic",
+		"search_all_worker_traces", "expand_digest",
+	} {
+		for _, name := range own {
+			if name == mustSee {
+				t.Fatalf("prompt-referenced tool %q must stay immediately visible", mustSee)
+			}
+		}
+	}
 	for _, core := range []string{"add_intent", "graph_overview", "list_facts", "prove_goal", "drop_intent",
 		"add_task_scope", "add_company_scope", "list_untested_assets", "list_companies",
 		"kill_work", "steer_work", "get_worker_output", "get_worker_trace"} {
