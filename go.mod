@@ -1,6 +1,6 @@
 module github.com/lin9527ya/blade
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/andybalholm/brotli v1.2.8
@@ -16,9 +16,9 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/projectdiscovery/dnsx v1.2.3
 	go.uber.org/goleak v1.3.0
-	golang.org/x/crypto v0.58.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.64.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.52.0
 	mvdan.cc/sh/v3 v3.10.0
