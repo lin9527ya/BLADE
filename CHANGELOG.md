@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.9.47] - 2026-12-11
+
+### 探索能力回归修复：恢复 0.9.42 的广度、工具面与决策流
+
+对 0.9.42 与 0.9.46 的实际任务表现做代码级复核后确认：0.9.43–46 在修目标保真时叠加了多层全局收敛机制，导致探索能力下降。本轮不是再加规则，而是把过度收敛的开关拆掉，同时保留 0.9.44–46 的证明/证据安全修复。
+
+- **工具面恢复**：`plannerDeferredTools` 从 33 项回退到 0.9.42 的 7 项；`lookup_playbooks`/`lookup_cves`/`asset_dossier`/`asset_neighbors`/`blackboard_query`/`route_dossier`/`search_precedents`/`verify_evidence`/`intel_search`/`get_finding_traffic`/`search_all_worker_traces`/`expand_digest` 等重新直接可见。生产数据显示 `SearchExtraTools` 长期零调用，deferred 实际等于删除能力。
+- **目标缺口不再全局关闭广度**：新增 `ActionableGoalGap`，只有存在可派 open 候选的缺口才影响调度；零分支/waiting-only 缺口仍对 planner 可见，但不再清零 `BreadthDeficit`、不再关闭 30 分钟 fairPromotion、不再禁止 divergent 广度槽位。
+- **目标加成降级**：普通 verified goal link 取消 `GoalTier=+2`，恢复 0.9.42 的 score-only `Goal=40`；保留 `GoalGap=+100` 作为 +1 层，P8 明确探索可压过 P5 目标缺口。删除比较器里的 GoalTier 二次排序。
+- **waiting/focus 修正**：修复 waiting-only 唤醒先删签名导致每 30 秒唤醒 planner 的心跳；waiting 不再无限延长 deepen，90 秒宽限后 `Running==0` 即回 explore；waiting 唤醒补 `resumed_at`，与 unpark/resume 的 aging/FairWait 对齐。
+- **Planner 决策流恢复**：可编辑正文回到 0.9.42 的约 20.4KB 版本，恢复 recent_done 分诊表、并发填满、standby_target、路线多样性、focus_age_min、verification、血缘/资产 scope 与八算子细节；保留新的证明口径。
+- **注意力去偏**：移除每轮最前面的 active goal 锚点；`active_goal_id` 只作为态势字段和 `goal_board` 默认参数；`ActiveGoalID` 优先有 live 工作、最近活跃的 open goal；`[目标外]` 改为中性的 `[未绑定目标]`。
+- **准入口径**：保留客观 hardCap 豁免（verified goal link、goalless 任务、高危 finding 父节点），自评 P9 仍不能白嫖；无目标活态配额只统计 open/running，不把 paused/waiting 计入。
+
+### 工程
+
+- 新增回归测试：非可行动目标缺口不取消 fairPromotion、P8 探索压过 P5 目标缺口、waiting-only 不产生 30 秒心跳、waiting-only focus 宽限后释放 deepen、deferred 工具不超过 0.9.42 基线。
+- `go test ./agent`、`./db`、`./server`（隔离库）与 `go build ./...`、`go vet ./...` 通过。
+
 ## [0.9.46] - 2026-12-11
 
 ### 偏航复核：标签不再免费、纠偏工具回归、契约与代码对齐
