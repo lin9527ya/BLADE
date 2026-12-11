@@ -397,7 +397,7 @@ func TestGoalProofReviewMarksHiddenReason(t *testing.T) {
 	reviewProve(t, s, goal, cred)
 	// Rewrite the reason through a credential proof's hidden-reason path: prove_goal
 	// stores the supplied reason, but credential proofs always hide it from review.
-	if _, err := s.db.Exec(`UPDATE exploration_edges SET attrs=jsonb_build_object('reason',$1)
+	if _, err := s.db.Exec(`UPDATE exploration_edges SET attrs=jsonb_build_object('reason',$1::text)
 WHERE exploration_id=$2 AND rel='proves' AND dst_id=$3`, secret, s.expID, goal); err != nil {
 		t.Fatal(err)
 	}

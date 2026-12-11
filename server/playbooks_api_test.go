@@ -161,7 +161,10 @@ func TestReseedPlaybookPromptForGoalTrigger(t *testing.T) {
 		_, _ = pg.SavePrompt(a.ID, agent.PlaybookDefaultPrompt, "restore test fixture", "test")
 	})
 	// 模拟仍带旧开头的默认提示词。
-	if _, err := pg.SavePrompt(a.ID, "你是一个授权渗透测试系统里的「打法沉淀 agent」。刚刚有 worker 拿到了据点（report_foothold）。旧正文。", "test", "test"); err != nil {
+	// 模拟旧库：旧默认正文是 system 写的（origin=system，迁移才允许升级）。
+	if _, err := pg.SavePromptWithAppendOrigin(a.ID,
+		"你是一个授权渗透测试系统里的「打法沉淀 agent」。刚刚有 worker 拿到了据点（report_foothold）。旧正文。",
+		"", "legacy system seed", "system", "system"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pg.Exec(`DELETE FROM settings WHERE key='playbook_prompt_goal_v1'`); err != nil {

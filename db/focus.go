@@ -736,6 +736,10 @@ type IntentDispatchSignals struct {
 	// halved while a goal gap exists so side discoveries cannot outbid starving
 	// goals; declared exploration is exempt (it already has a live quota).
 	DriftedUnlinked map[int64]bool
+	// GoalLinkUnverified marks intents whose goal_id could not be traced to the
+	// goal's branch at creation time (payload.goal_link_verified=false). They keep
+	// GoalOpen (the goal is still open) but lose the GoalTier bonus.
+	GoalLinkUnverified map[int64]bool
 	// GoalStale marks intents linked to an open goal that has no proves edge and
 	// is older than goalStaleAfter.
 	GoalStale map[int64]bool
@@ -751,13 +755,14 @@ const goalNoYieldAfter = 15 * time.Minute // mirrored by goalStarvingSQL in goal
 // IntentDispatchSignals computes lineage momentum and active concurrency signals for ids.
 func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]string) (IntentDispatchSignals, error) {
 	sig := IntentDispatchSignals{
-		AncestryBonus:   map[int64]float64{},
-		RouteMomentum:   map[string]float64{},
-		RunningByRoute:  map[string]int{},
-		GoalOpen:        map[int64]bool{},
-		GoalDemand:      map[int64]bool{},
-		GoalStale:       map[int64]bool{},
-		DriftedUnlinked: map[int64]bool{},
+		AncestryBonus:      map[int64]float64{},
+		RouteMomentum:      map[string]float64{},
+		RunningByRoute:     map[string]int{},
+		GoalOpen:           map[int64]bool{},
+		GoalDemand:         map[int64]bool{},
+		GoalStale:          map[int64]bool{},
+		DriftedUnlinked:    map[int64]bool{},
+		GoalLinkUnverified: map[int64]bool{},
 	}
 	if len(ids) == 0 {
 		return sig, nil
@@ -766,18 +771,24 @@ func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]s
 	// the goal per candidate so we can attach the gap/stale demand below.
 	goalOf := map[int64]int64{}
 	goalCreated := map[int64]time.Time{}
-	if grows, gerr := s.db.Query(`SELECT e.dst_id, g.id, g.state, g.created_at
+	if grows, gerr := s.db.Query(`SELECT e.dst_id, g.id, g.state, g.created_at,
+  COALESCE((SELECT i.payload->>'goal_link_verified' FROM exploration_nodes i WHERE i.id=e.dst_id), '')
 FROM exploration_edges e
 JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'
 WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])`, s.expID, ids); gerr == nil {
 		for grows.Next() {
 			var dst, gid int64
-			var state string
+			var state, linkVerified string
 			var createdAt time.Time
-			if grows.Scan(&dst, &gid, &state, &createdAt) == nil && state == "open" {
+			if grows.Scan(&dst, &gid, &state, &createdAt, &linkVerified) == nil && state == "open" {
 				sig.GoalOpen[dst] = true
 				goalOf[dst] = gid
 				goalCreated[gid] = createdAt
+				// goal_link_verified=false means the host could not trace this
+				// intent to the goal's branch: it must not collect the +2 tier.
+				if linkVerified == "false" {
+					sig.GoalLinkUnverified[dst] = true
+				}
 			}
 		}
 		_ = grows.Close()

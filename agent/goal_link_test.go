@@ -199,13 +199,16 @@ func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
 }
 
 func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
-	tools, ts, _ := newToolWorker(t)
+	tools, ts, seed := newToolWorker(t)
 	d := testDB(t)
 	t.Cleanup(func() { d.Close() })
 	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12
 
 	goalID, err := ts.AddGoal(map[string]any{"text": "验证中危/高危突破"}, "planner")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(goalID, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
 	// seedID from newToolWorker makes 1 claimable; add 11 goal-linked intents to reach hardCap=12.
@@ -246,8 +249,14 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 		t.Fatalf("expected unlinked medium finding child to be blocked at hardCap, got: %s", medUnlinkedOut)
 	}
 
-	// Confirmed medium finding explicitly linked to an open goal bypasses hardCap.
-	medLinkedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"围绕目标的中危验证","goal_id":%d,"parent_ids":[%d],"priority":5}`, goalID, medNode))
+	// Confirmed medium finding explicitly linked to an open goal bypasses hardCap —
+	// but the goal link must be host-verified: attach it to a fact yielded by a
+	// goal branch, so GoalBranchReachability can trace it.
+	branchFact, err := ts.AddFactGraph(map[string]any{"summary": "后台入口已确认"}, "worker", nil, seed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	medLinkedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"围绕目标的中危验证","goal_id":%d,"parent_ids":[%d,%d],"priority":5}`, goalID, medNode, branchFact))
 	if !strings.HasPrefix(medLinkedOut, "intent created:") {
 		t.Fatalf("expected goal-linked medium finding child to bypass hardCap, got: %s", medLinkedOut)
 	}
@@ -267,7 +276,7 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 	if _, err := d.Exec(`UPDATE explorations SET exploration_focus = jsonb_set(exploration_focus, '{updated_at}', to_jsonb($2::text), true) WHERE id = (SELECT exploration_id FROM tasks WHERE id=$1)`, tools.taskID, staleAt); err != nil {
 		t.Fatal(err)
 	}
-	renewOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"继续打穿 /admin RCE","route":"admin-rce","goal_id":%d,"priority":9}`, goalID))
+	renewOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"继续打穿 /admin RCE","route":"admin-rce","goal_id":%d,"priority":9,"parent_ids":[%d]}`, goalID, branchFact))
 	if !strings.HasPrefix(renewOut, "intent created:") {
 		t.Fatalf("expected matching high-priority intent to be created: %s", renewOut)
 	}
@@ -281,9 +290,18 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 }
 
 func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
-	tools, ts, _ := newToolWorker(t)
+	tools, ts, seed := newToolWorker(t)
 	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12, routeBacklogCap=6, freshRouteSlack=2
 	goalID, err := ts.AddGoal(map[string]any{"text": "覆盖与突破兼顾"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(goalID, db.RelSpawns, seed); err != nil {
+		t.Fatal(err)
+	}
+	// A fact yielded by the goal branch: lets the host verify goal links for
+	// the intents below (unverified goal_id no longer earns the priority bypass).
+	branchFact, err := ts.AddFactGraph(map[string]any{"summary": "hot 路线指纹已确认"}, "worker", nil, seed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +315,7 @@ func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
 		}
 	}
 	// Breakthrough priority=9 on already-saturated "hot-route" (>= 6 live) must be blocked past hardCap.
-	hotOverOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"第7条同路线堆叠","route":"hot-route","goal_id":%d,"priority":9}`, goalID))
+	hotOverOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"第7条同路线堆叠","route":"hot-route","goal_id":%d,"priority":9,"parent_ids":[%d]}`, goalID, branchFact))
 	if !strings.Contains(hotOverOut, "活跃积压已达上限") {
 		t.Fatalf("expected per-route cap rejection for saturated hot-route, got: %s", hotOverOut)
 	}
@@ -327,5 +345,62 @@ func TestAddIntentRejectsCrossGoalRaceGroup(t *testing.T) {
 		`{"summary":"目标二假设","goal_id":%d,"race_group":"cross-goal"}`, g2))
 	if !strings.Contains(out, "同一个 goal_id") {
 		t.Fatalf("cross-goal race group must be rejected: %s", out)
+	}
+}
+
+// TestGoalLinkUnverifiedGetsNoPriorityBypass: an off-goal intent that merely
+// carries a goal_id must not collect the goal tier or the hardCap exemption.
+// This is the runtime check for the production pattern where every "零目标请求"
+// offline-analysis intent was tagged with a goal id.
+func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
+	tools, ts, seed := newToolWorker(t)
+	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12
+	goal, err := ts.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(goal, db.RelSpawns, seed); err != nil {
+		t.Fatal(err)
+	}
+	// Fill to hardCap with goal-linked backlog.
+	for i := 0; i < 11; i++ {
+		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goal}, 5, nil, "planner", []db.IntentEdge{{From: goal, Rel: db.RelSpawns}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Off-goal direction tagged with goal_id at P9: the link is unverified, so the
+	// hardCap exemption does not apply and the intent is refused. That is the
+	// intended behaviour — the label alone must not buy a queue slot.
+	blocked := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"离线读本地源码找 sink","goal_id":%d,"priority":9}`, goal))
+	if !strings.Contains(blocked, "硬上限") {
+		t.Fatalf("unverified goal link must not bypass hardCap, got: %s", blocked)
+	}
+	// Below hardCap it is created (delivery goals legitimately have no parents),
+	// with unverified flag persisted. Free a slot first by stopping one backlog row.
+	front, err := ts.Frontier(1)
+	if err != nil || len(front) == 0 {
+		t.Fatalf("frontier: %v %v", front, err)
+	}
+	if err := ts.SetNodeState(front[0].ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"离线读本地源码找 sink","goal_id":%d,"priority":5}`, goal))
+	if !strings.Contains(out, "无结构关联") || !strings.HasPrefix(out, "intent created:") {
+		t.Fatalf("expected unverified warning + creation below hardCap, got: %s", out)
+	}
+	intentID := lootNodeID(t, out)
+	if intentID <= 0 {
+		t.Fatalf("intent id: %s", out)
+	}
+	n, err := ts.GetNode(intentID)
+	if err != nil || n == nil {
+		t.Fatalf("intent read: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(n.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["goal_link_verified"] != false {
+		t.Fatalf("goal_link_verified=%v want false", payload["goal_link_verified"])
 	}
 }

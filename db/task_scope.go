@@ -585,6 +585,20 @@ tested AS (
     -- 会把"没验过的东西"从待测清单里抹掉。历史为空（未标定）的保持计入，
     -- 否则升级会让所有老任务的覆盖度一次性倒退回 0。
     AND COALESCE(en.payload->>'confidence','') <> 'inferred'
+    -- 产出该事实的意图必须自己带资产锚点：否则"读本地源码/离线分析"产出的
+    -- 观察会把根本没碰过的资产标成已测（生产里曾用 4 个资产虚增覆盖度）。
+    -- 未关联产出来源（历史行）保持计入，避免升级把老任务覆盖度清零。
+    AND (
+      NOT EXISTS (SELECT 1 FROM exploration_edges ye
+                  WHERE ye.exploration_id = en.exploration_id AND ye.dst_id = en.id AND ye.rel = 'yields')
+      OR EXISTS (
+        SELECT 1 FROM exploration_edges ye
+        JOIN exploration_nodes src ON src.id = ye.src_id AND src.exploration_id = ye.exploration_id
+        WHERE ye.exploration_id = en.exploration_id AND ye.dst_id = en.id AND ye.rel = 'yields'
+          AND jsonb_typeof(src.payload->'asset_ids') = 'array'
+          AND jsonb_array_length(src.payload->'asset_ids') > 0
+      )
+    )
 )`
 
 // CoverageMatrixCell is one (in-scope asset × risk area) cell of the coverage matrix.

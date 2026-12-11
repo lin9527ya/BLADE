@@ -111,8 +111,14 @@ func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 		t.Fatalf("self-assigned P9 without a goal must not bypass hardCap, got: %s", selfOut)
 	}
 
-	// Priority >= 8 bypasses hardCap only when the intent serves an open goal.
-	highOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"高优漏洞利用链","priority":9,"goal_id":%d}`, goalID))
+	// Priority >= 8 bypasses hardCap only when the goal link is verified on the
+	// host (parent/asset traceable to the goal's branch). Attach a fact yielded by
+	// the goal's seed branch — parent_ids only accept evidence nodes.
+	seedFact, err := ts.AddFactGraph(map[string]any{"summary": "后台指纹已确认"}, "worker", nil, seed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"高优漏洞利用链","priority":9,"goal_id":%d,"parent_ids":[%d]}`, goalID, seedFact))
 	if !strings.HasPrefix(highOut, "intent created:") {
 		t.Fatalf("expected goal-linked P9 breakthrough to bypass hardCap, got: %s", highOut)
 	}

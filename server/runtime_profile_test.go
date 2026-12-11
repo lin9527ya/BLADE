@@ -132,3 +132,34 @@ func containsAgent(xs []string, want string) bool {
 	}
 	return false
 }
+
+// TestReconcilePlannerToolProfileKeepsServerSeedTools: the code-owned planner
+// profile comes from agent.BuiltinToolSeeds, but the server seeds its own
+// planner bindings (intel_search / ingest_* / get_finding_traffic). Reconciling
+// against the built-in list alone silently unbinds them on every fresh install.
+func TestReconcilePlannerToolProfileKeepsServerSeedTools(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	srv := &Server{m: m}
+	for _, key := range plannerServerSeedTools {
+		if err := m.pg.SeedTool(key, "server-seeded", nil, []byte(`["planner"]`)); err != nil {
+			t.Fatalf("seed %s: %v", key, err)
+		}
+	}
+	if err := m.pg.SetSetting("planner_tool_profile_digest", ""); err != nil {
+		t.Fatal(err)
+	}
+	srv.reconcilePlannerToolProfile()
+	for _, key := range plannerServerSeedTools {
+		var bound bool
+		if err := m.pg.QueryRow(`SELECT agents ? 'planner' FROM tools WHERE key=$1`, key).Scan(&bound); err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		if !bound {
+			t.Fatalf("%s was unbound from planner by the profile reconcile", key)
+		}
+	}
+}

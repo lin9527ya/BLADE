@@ -234,6 +234,11 @@ var domainBulkyReadTools = map[string]bool{
 	"get_worker_trace":         true,
 	"get_worker_output":        true,
 	"search_all_worker_traces": true,
+	// goal_board returns up to 20 intents with hypothesis/stop_condition plus
+	// evidence and proof gaps; it has no total byte cap, so it belongs here.
+	"goal_board":       true,
+	"blackboard_query": true,
+	"expand_digest":    true,
 }
 
 func toolResultSizes(msgs []llm.Message) map[string]int {
@@ -266,7 +271,17 @@ func isCompactableToolUse(b llm.ContentBlock, resultBytes map[string]int) bool {
 	var env struct {
 		ToolName string `json:"tool_name"`
 	}
-	if json.Unmarshal(b.Input, &env) != nil || !strings.HasPrefix(env.ToolName, "mcp__") {
+	if json.Unmarshal(b.Input, &env) != nil || env.ToolName == "" {
+		return false
+	}
+	// MCP tools and deferred built-ins go through the same ExecuteExtraTool
+	// envelope. The prefix check used to exclude built-ins, so a deferred
+	// get_worker_trace/search_all_worker_traces result — which is bulky by
+	// design — never got micro-compacted. Compact by outcome size instead.
+	if domainBulkyReadTools[env.ToolName] {
+		return resultBytes[b.ID] > domainMCPMicroMinBytes
+	}
+	if !strings.HasPrefix(env.ToolName, "mcp__") {
 		return false
 	}
 	return resultBytes[b.ID] > domainMCPMicroMinBytes

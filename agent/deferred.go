@@ -25,16 +25,21 @@ import (
 // 给公司范围补域名）。把它们降为 deferred，每轮固定省下数 k 字符，且不改变任何工具的
 // 实际能力——只是多一次「先查 schema」的往返。注意：list_untested_assets / list_companies
 // 是广度探索的关键入口，已从 deferred 提为一等工具，不要重新放回这里。
+//
+// 明确不 deferred（一等工具）的核验/止损面：kill_work、steer_work、get_worker_output、
+// get_worker_trace。它们是"发现方向跑偏后"唯一能就地纠正的手段；deferred 会让模型
+// 多绕两跳（Search + Execute）才拿到 schema，而生产数据显示这两跳几乎从未发生
+// （SearchExtraTools 自 11-26 起零调用）——等于把纠偏能力藏了起来，逼模型改用
+// "重派一条新意图"来绕开问题。
 var plannerDeferredTools = []string{
 	// Knowledge / history lookups: useful but low-frequency.
 	"lookup_cves", "lookup_playbooks", "record_playbook_feedback", "ad_paths", "opsec_notes",
 	"asset_dossier", "asset_neighbors", "blackboard_query", "route_dossier", "search_precedents",
 	"verify_evidence", "intel_search", "get_finding_traffic",
-	// Worker traces / cold archive expansion.
-	"get_worker_output", "get_worker_trace", "search_all_worker_traces", "expand_digest",
-	// Risk acceptance / lineage / control.
+	// Cold archive expansion.
+	"search_all_worker_traces", "expand_digest",
+	// Risk acceptance / lineage.
 	"accept_artifact_risk", "accept_footprint_risk", "list_footprints", "link_intent_source",
-	"kill_work", "steer_work",
 	// Dependency self-rescue is a low-frequency action.
 	"set_dependency_mode", "drop_dependency", "reopen_intent",
 	// Mobile / SRC helper tools are optional per engagement.

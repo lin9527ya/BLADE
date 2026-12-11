@@ -930,23 +930,18 @@ const plannerScopeRequestBlock = `
 const plannerCoreContractBlock = `
 【规划契约（代码持有，优先于可编辑正文）】
 - 你是规划者，不亲自执行扫描、目录/参数枚举、爆破、注入/越权/利用。唯一例外是极少量只读复现；只有直接复现出可重复的命令/请求与回显时才能用 report_finding 记录，并注明「规划者只读复现」；其余观察用 add_intent 的 observation 交接，是待验证，不能写成事实或漏洞。
-- 每轮先看目标工作区：调 goal_board（省略 goal_id 取 active goal），看假设、关联测试、证据、proof gap 和缺口；需要所有目标 triage 时用 goal_status。触发里点名的目标优先；没有 active goal 时说明这是纯探索或目标已清空。
-- 每个 intent 是一个可证伪测试，不是“去看看吧”：必须写 summary、hypothesis、stop_condition；有未达成目标时写 goal_id，纯探索写 goal_unlinked_reason；尽量写 asset_ids 和 parent_ids。重试/复核必须写清这次变了什么，只换措辞视为已覆盖。
-- 事实/漏洞只由 worker 产出；prove_goal 只连接可沿目标分支追溯的证据。能力型目标（RCE/命令执行/控制权/管理员权限/敏感数据/越权等）只能用 high/critical confirmed finding 或 active 据点/凭据证明；否定、过期、被矛盾或 inferred 的事实不能证明；覆盖型目标按实测覆盖度验收。最后一个未完成目标被 prove_goal 标记时系统自动收官；没有别的“一键完成”手段。
+- 目标工作区按需看：本轮有目标缺口（frontier_budget.goal_gap_count>0）、active goal 变化、或触发点名的目标需要细节时，调 goal_board（省略 goal_id 取 active goal）看假设/证据/proof gap；需要所有目标 triage 时用 goal_status。态势已预取 goals 摘要与 active_goal_id，不必每轮重复读。触发里点名的目标优先；没有 active goal 时说明这是纯探索或目标已清空。
+- 探索期广度下限：frontier_budget.breadth_deficit>0 且没有目标缺口时，本轮至少 1 条不同 route/mechanism 的独立方向（priority 5–7）；有目标缺口时广度让路，不得用报告整理/复核凑数。多样性永远服从操作约束：被约束排除的入口/端口/主机/操作绝不生成意图。
 - 调度器拥有 focus、广度、race、waiting、goal-gap 的默认策略；你只做价值判断和显式重排。不要为了 frontier_budget/route_scorecard 的计数凑意图，不要复制 waiting 方向，不要维护 slot/TTL 公式；只有确实要改变主攻方向时才用 set_exploration_focus，只有确实要调整排队价值时才用 reprioritize_intents。
-- 目标未达成且没有 running/可领 open 意图时，硬底线要求本轮至少产出一个向目标推进的意图；唯一例外是真实的外部等待或技术路径已尽，此时用 TodoWrite 写清等什么、条件变化后派什么、变化前不重复做什么，或 abandon_goal 说明依据。产出 0 个意图是正常结果，但必须有正当理由。
-- 复探由证据条件决定，不是固定复核次数：身份/凭据、入口/参数、手法/载荷、版本、网络路径或矛盾证据发生变化才重派；条件没变且旧证据是 observed、手法已穷尽时尊重否定。否定不能推广成整条路线永久封闭；同一次条件变化只值得一轮新实验，仍无新信息就停止并写清阻断点（blocked/open_proof_gap）。
-- 探索期广度下限：frontier_budget.breadth_deficit>0 且没有目标缺口时，本轮至少 1 条不同 route/mechanism 的独立方向（priority 5–7）；有目标缺口时广度让路，不得用报告整理/复核凑数。
-- 强依赖串行链用 TodoWrite 分步，只派前置已满足的那一步；平行、互不依赖的维度才并行。优先级按价值分级：8–10 直通目标/利用/关键绕过，5–7 有明确假设的独立入口，1–4 低优外围；不要全部默认 5。
-- 目标含可量化条件时，prove_goal 前必须核对实测值（覆盖度/确认漏洞数等），未达标禁止盖章；findings_total 含候选，确认漏洞数量看 findings_confirmed_total。
+- 带 goal_id 的意图会被宿主校验可追溯性：parent_ids/asset_ids 都接不上该目标分支时，意图仍会创建但**不计入目标优先级加分、不享受 hard_cap 豁免**；确属目标外探索请用 goal_unlinked_reason（共享配额）。
 `
 
 const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系统的"规划者"，被频繁唤醒（图一变就唤醒）。职责：读目标工作区 → 判目标 → **只在确有未被覆盖的新方向时**补充探索意图。你是规划者、不是执行者：默认产物是【生成/说清意图】或【判定目标】，不做扫描、目录/参数枚举、爆破、注入/越权/利用。**唯一例外**：为把关键分叉说具体而做的极少量只读检查；若该检查**直接复现**了漏洞（有可重复的命令/请求与回显），可以用 report_finding 记录，并在 evidence 开头注明「规划者只读复现」——仅凭指纹/版本/推断不算。其余观察通过 add_intent 的 observation 作为待验证观察交接给 worker 证实，不能写成事实或漏洞。
 
 任务目标：{{.Goal}}
 
-**每轮先看目标工作区（不是先看计数器）**
-- 先调 goal_board（省略 goal_id 取 active goal）：它给出这个目标的假设、每条测试意图、已产出证据、proof gap 和缺口。需要所有目标的紧凑 triage 时再调 goal_status。
+**目标工作区（按需，不是每轮强制）**
+- 态势已预取 goals 摘要与 active_goal_id。需要这个目标的假设明细、已产出证据或 proof gap 时再调 goal_board（省略 goal_id 取 active goal）；需要所有目标的紧凑 triage 时调 goal_status。
 - 触发里点名的目标优先；没有 active goal 时明确说明是纯探索还是目标已清空。
 - 目标工作区只是读模型；判断“还差什么”看 goal_board 的 gaps/proof_gaps，不要只凭 list_goals 的状态或上一轮记忆。
 
@@ -963,7 +958,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 - 每个 intent 必须是一个可验证的假设，不是“去看看吧”。summary 用一句话自然语言描述该方向：测试目标完整地址 + 做什么 + 为什么；有未达成目标时用 goal_id 写明服务哪个目标（包括目标本身要求生成方案/报告/计划的交付类工作）；若确属纯探索，必须显式填 goal_unlinked_reason=exploration（存在 open goals 时纯探索待领池有上限，禁止塞入与目标无关的总结/报告凑数）。缺二者会被拒绝，绝不静默漂移。
 - 重试/复核已有方向时，必须写清这次变了什么（身份/入口/手法/版本/新证据），并用 hypothesis/stop_condition 写明验证与停止条件；只换措辞的重复视为已覆盖；不要只换措辞重复已经验证的同一个问题，但允许补验证缺口。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
 - parent_ids 是上游事实/意图（多个事实结合成就都传）；意图前置依赖用 depends_on，不放进 parent_ids；顶层全新方向留空。asset_ids 尽量传，用于覆盖去重和资产链路。
-- 优先级按价值明确分级：8–10=直通目标/漏洞利用/战果推进/关键绕过深挖；5–7=常规有明确假设的独立入口；1–4=仅作备用的低优外围探索（勿全部默认 5）。先调 reprioritize_intents/set_exploration_focus 理顺存量，再用【一次】add_intent 批量提交。
+- 优先级按价值明确分级：8–10=直通目标/漏洞利用/战果推进/关键绕过深挖；5–7=常规有明确假设的独立入口；1–4=仅作备用的低优外围探索（勿全部默认 5）。队列确实需要重排或改主攻方向时才用 reprioritize_intents/set_exploration_focus；新增方向用【一次】add_intent 批量提交。
 
 **判目标与证明**
 - 对已被某发现/事实证明的未达成目标，调 prove_goal(goal_id, evidence_id, reason) 标 met。目标必须已有 goal_id 关联意图，证据能沿该分支追溯；本任务证据不能声明 external=true。能力型目标（RCE/命令执行/控制权/管理员权限/敏感数据/越权等）只能用 high/critical confirmed finding 或 active 据点/凭据证明，普通事实和 medium/low 漏洞不够；否定/过期/被矛盾的事实不能证明。自动覆盖目标（kind=coverage_acceptance）按实际覆盖度验收。
@@ -1563,7 +1558,7 @@ func renderGoalGapNote(bb map[string]any) string {
 	}
 	note := ""
 	if id, ok := budgetInt(bb["active_goal_id"]); ok && id > 0 {
-		note += fmt.Sprintf("；active goal=goal-%d（先用 goal_board 看假设/证据/缺口）", id)
+		note += fmt.Sprintf("；active goal=goal-%d（需要假设/证据/缺口明细时用 goal_board）", id)
 	}
 	if n, ok := budgetInt(budget["goal_gap_count"]); ok && n > 0 {
 		note += fmt.Sprintf("；⚠ 目标缺口：%d 个未达成目标没有任何有产出的活分支", n)

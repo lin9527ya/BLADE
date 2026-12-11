@@ -363,7 +363,10 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	// goal branch beats a P7 side branch, while a genuinely high-priority
 	// breakthrough (P8+) still wins. Drift only loses one tier — real side
 	// discoveries keep most of their upside.
-	if signals.GoalOpen[n.ID] {
+	// Only a host-verified goal link earns the +2 tier. An unverified label
+	// (payload.goal_link_verified=false) keeps the soft Goal +40 but cannot
+	// outbid real work — that is the whole point of the check.
+	if signals.GoalOpen[n.ID] && !signals.GoalLinkUnverified[n.ID] {
 		c.GoalTier = 2
 	}
 	if signals.GoalGapCount > 0 && signals.DriftedUnlinked[n.ID] {

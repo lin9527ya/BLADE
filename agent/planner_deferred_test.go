@@ -26,8 +26,12 @@ func TestPlannerDeferredToolsAreCallableAndMinimal(t *testing.T) {
 		}
 	}
 	// 核心工具必须留在常规工具列表里：它们每轮都要用，deferred 会强迫模型多绕一次。
+	// kill_work/steer_work/get_worker_output/get_worker_trace: the only in-place
+	// course-correction surface. Hiding their schema made the planner re-issue a
+	// new intent instead of steering or stopping the running one.
 	for _, core := range []string{"add_intent", "graph_overview", "list_facts", "prove_goal", "drop_intent",
-		"add_task_scope", "add_company_scope", "list_untested_assets", "list_companies"} {
+		"add_task_scope", "add_company_scope", "list_untested_assets", "list_companies",
+		"kill_work", "steer_work", "get_worker_output", "get_worker_trace"} {
 		for _, name := range own {
 			if name == core {
 				t.Fatalf("%q 是每轮都要用的核心工具，不应 deferred", core)

@@ -111,3 +111,34 @@ func TestUnlinkedYieldShareMetric(t *testing.T) {
 		t.Fatalf("share=%v want 0.75", share)
 	}
 }
+
+// TestUnverifiedGoalLinkLosesTier: a goal_id that the host could not trace to the
+// goal's branch must not collect the +2 goal tier, or the label becomes free.
+func TestUnverifiedGoalLinkLosesTier(t *testing.T) {
+	now := nowForTest()
+	verified := &Node{ID: 1, Priority: 5, State: "open"}
+	unverified := &Node{ID: 2, Priority: 5, State: "open"}
+	sig := IntentDispatchSignals{
+		GoalOpen:           map[int64]bool{1: true, 2: true},
+		GoalDemand:         map[int64]bool{},
+		GoalStale:          map[int64]bool{},
+		DriftedUnlinked:    map[int64]bool{},
+		GoalLinkUnverified: map[int64]bool{2: true},
+		AncestryBonus:      map[int64]float64{},
+		RouteMomentum:      map[string]float64{},
+		RunningByRoute:     map[string]int{},
+	}
+	scV, tierV := scoreIntentWithSignals(verified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
+	scU, tierU := scoreIntentWithSignals(unverified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
+	if scV.Components.GoalTier != 2 || scU.Components.GoalTier != 0 {
+		t.Fatalf("goal tier: verified=%d unverified=%d", scV.Components.GoalTier, scU.Components.GoalTier)
+	}
+	if tierV <= tierU {
+		t.Fatalf("verified tier=%d must beat unverified tier=%d", tierV, tierU)
+	}
+	// The soft Goal component still applies to both: an unverified link is a weak
+	// signal, not zero.
+	if scU.Components.Goal != 40 {
+		t.Fatalf("unverified goal soft bonus=%v want 40", scU.Components.Goal)
+	}
+}

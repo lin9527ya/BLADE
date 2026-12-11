@@ -898,7 +898,15 @@ func (d *DB) SeedPromptIfEmpty(agentID int64, tmpl string) error {
 
 // ResetPromptToDefault appends the code-default template as a new version and
 // points current at it — the explicit "恢复为内置默认" action.
+// ResetPromptToDefault rewrites the current prompt body to the given template.
+// It refuses to touch a user-owned body: the legacy reseed migrations call it
+// unconditionally, and a user who edited e.g. the goals prompt must not have
+// their text replaced on the next startup. Returns (0, nil) when the body is
+// user-owned (no version written).
 func (d *DB) ResetPromptToDefault(agentID int64, tmpl string) (int, error) {
+	if origin, err := d.CurrentPromptOrigin(agentID); err == nil && origin != "system" {
+		return 0, nil
+	}
 	return d.SavePrompt(agentID, tmpl, "恢复为内置默认", "system")
 }
 

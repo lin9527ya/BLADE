@@ -2952,9 +2952,29 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("%s", b.String())
 		}
 	}
+	// goal_id 不是免费标签。带 goal_id 的意图要能沿证据图追溯到该目标分支，
+	// 或与目标已有分支共享资产；否则标记 goal_link_verified=false。创建仍然
+	// 放行（交付类目标可能确实没有 parent/asset），但该标记会让它失去
+	// GoalTier=+2 与 priority>=8 的 hardCap 豁免——正是"贴标签白嫖"的两个口子。
+	// 生产数据里"零目标请求"的离线分析意图 100% 都贴了 goal_id，且 24/31 条
+	// 摘要含"离线/本地源码"，说明这个缺口是实际被利用的，而不是理论风险。
+	goalLinkVerified := false
+	if goalID > 0 {
+		reachable, hasBranches, rerr := t.ts.GoalBranchReachability(goalID, parents, anchors)
+		if rerr != nil {
+			return 0, warnings, false, false, "", fmt.Errorf("目标关联校验失败：%w", rerr)
+		}
+		goalLinkVerified = reachable || !hasBranches
+		if hasBranches && !reachable {
+			warnings = append(warnings, fmt.Sprintf(
+				"意图与目标 %d 无结构关联（parent_ids/asset_ids 均不在该目标分支上）：已创建，但不计入目标优先级加分、也不享受 hard_cap 豁免。若确属目标外探索请改用 goal_unlinked_reason=exploration",
+				goalID))
+		}
+	}
 	payload := map[string]any{"summary": it.Summary}
 	if goalID > 0 {
 		payload["goal_id"] = goalID
+		payload["goal_link_verified"] = goalLinkVerified
 	}
 	if reason != "" {
 		payload["goal_unlinked_reason"] = reason
@@ -3086,7 +3106,9 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			noOpenGoals = true
 		}
 	}
-	isHighPriorityBreakthrough := breakthroughParent || (priority >= 8 && (goalID > 0 || noOpenGoals))
+	// A goal link only counts as an objective basis when the host could verify it
+	// (see goal_link_verified above); otherwise priority>=8 is still self-assigned.
+	isHighPriorityBreakthrough := breakthroughParent || (priority >= 8 && (goalLinkVerified || noOpenGoals))
 	if t.ts != nil {
 		softCap, hardCap := t.frontierBudgetCaps()
 		claimable := claimableOverride
@@ -3283,8 +3305,17 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				}
 				created = true
 			}
+			// A goal gap outranks breadth: the contract and goalGapBlock both say
+			// breadth yields. The runtime warning has to agree, or the model gets
+			// contradictory instructions from prompt and tool result.
+			goalGapActive := false
+			if t.ts != nil {
+				if n, gerr := t.ts.CountStarvingGoals(); gerr == nil && n > 0 {
+					goalGapActive = true
+				}
+			}
 			breadthWarning := ""
-			if created && breadthDeficit > 0 && breadthDominant != "" {
+			if created && breadthDeficit > 0 && breadthDominant != "" && !goalGapActive {
 				distinct := false
 				for route := range createdRoutes {
 					if route != breadthDominant {
@@ -3441,7 +3472,7 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 // its testable hypotheses (intents), evidence, proof gaps and digest in one
 // read. goal_status remains the compact all-goal triage view.
 func (t *ToolSet) goalBoard() actool.CoreTool {
-	return t.readExpTool("goal_board", "目标工作区：返回 active goal（省略 goal_id 时自动选择 starving/最老 open 目标）、关联意图（假设/停止条件/状态/产出）、证据、proof gap 与 progress/drift/proof 摘要。规划循环从这里开始；需要全部目标的紧凑 triage 时用 goal_status。",
+	return t.readExpTool("goal_board", "目标工作区：返回 active goal（省略 goal_id 时自动选择 starving/最老 open 目标）、关联意图（假设/停止条件/状态/产出）、证据、proof gap 与 progress/drift/proof 摘要。开局或需要假设明细时用；需要全部目标的紧凑 triage 时用 goal_status。",
 		obj(map[string]any{"goal_id": idp("可选：目标节点 id；省略则返回 active goal")}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {

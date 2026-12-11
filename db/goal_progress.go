@@ -6,6 +6,81 @@ import (
 	"strings"
 )
 
+// GoalBranchReachability reports whether any of the given candidate nodes can
+// reach the goal through the evidence graph (node --yields/derived_from--> ...
+// --spawns--> goal), or shares an asset with the goal's existing branches. It is
+// the host-side check that keeps goal_id from being a free-text label: the
+// planner could otherwise tag an off-goal direction with a goal id and collect
+// the goal-relevance tier bonus, the hardCap exemption and the prove_goal branch
+// reachability without doing any work on the goal.
+//
+// Returns (reachable, goalHasBranches, error). When the goal has no branches
+// yet, callers should allow the first intent (there is nothing to compare to).
+func (s *ExplorationStore) GoalBranchReachability(goalID int64, nodeIDs, assetIDs []int64) (bool, bool, error) {
+	if s == nil || s.db == nil || goalID <= 0 {
+		return false, false, nil
+	}
+	var branches int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_edges e
+JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='spawns' AND i.kind='intent' AND i.state <> 'deleted'`,
+		s.expID, goalID).Scan(&branches); err != nil {
+		return false, false, err
+	}
+	if branches == 0 {
+		return false, false, nil
+	}
+	// 1) Parent lineage: walk yields/derived_from backwards from each candidate
+	// node up to 16 hops and check if the walk reaches a node that spawns this goal.
+	if len(nodeIDs) > 0 {
+		var reachable bool
+		err := s.db.QueryRow(`WITH RECURSIVE reach(node_id, depth) AS (
+  SELECT unnest($2::bigint[]), 0
+  UNION
+  SELECT e.src_id, reach.depth+1
+  FROM exploration_edges e JOIN reach ON reach.node_id=e.dst_id
+  WHERE e.exploration_id=$1 AND e.rel IN ('yields','derived_from') AND reach.depth < 16
+)
+SELECT EXISTS(
+  SELECT 1 FROM reach
+  JOIN exploration_edges s ON s.dst_id=reach.node_id AND s.exploration_id=$1
+    AND s.rel='spawns' AND s.src_id=$3
+)`, s.expID, nodeIDs, goalID).Scan(&reachable)
+		if err != nil {
+			return false, true, err
+		}
+		if reachable {
+			return true, true, nil
+		}
+	}
+	// 2) Asset overlap: the candidate's asset must already be anchored by a node
+	// on this goal's branch (an intent it spawned, or evidence that intent yielded).
+	if len(assetIDs) > 0 {
+		var overlap bool
+		err := s.db.QueryRow(`WITH branch_nodes AS (
+  SELECT i.id FROM exploration_edges e
+  JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+  WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='spawns' AND i.kind='intent' AND i.state <> 'deleted'
+  UNION
+  SELECT y.dst_id FROM exploration_edges e
+  JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+  JOIN exploration_edges y ON y.exploration_id=e.exploration_id AND y.src_id=i.id AND y.rel='yields'
+  WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='spawns' AND i.kind='intent' AND i.state <> 'deleted'
+)
+SELECT EXISTS(
+  SELECT 1 FROM exploration_anchors a JOIN branch_nodes b ON b.id=a.node_id
+  WHERE a.exploration_id=$1 AND a.asset_id=ANY($3::bigint[])
+)`, s.expID, goalID, assetIDs).Scan(&overlap)
+		if err != nil {
+			return false, true, err
+		}
+		if overlap {
+			return true, true, nil
+		}
+	}
+	return false, true, nil
+}
+
 // GoalProgress is the structural coverage of one goal: how many intents are
 // linked to it, their lifecycle split, and how many evidence edges already prove
 // it. It is deliberately descriptive, not an acceptance predicate; the planner

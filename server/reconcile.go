@@ -146,6 +146,19 @@ func (s *Server) recordPlannerRuntimeProfile() {
 // code-owned tool profile exactly. It only runs while the agent's
 // tool_profile_origin is "system"; editing bindings in the UI flips that to
 // "user" and opts out. Custom/MCP tools (system=false) are never touched.
+// plannerServerSeedTools are planner bindings created by server-side seeders
+// (not by agent.BuiltinToolSeeds). Keep this list in sync with the SeedTool calls
+// in orchestration.go / finding_workflow.go that include "planner".
+func plannerToolProfileDigestWith(extra []string) string {
+	keys := append(agent.PlannerDefaultToolKeys(), extra...)
+	h := sha256.Sum256([]byte(strings.Join(keys, "\n")))
+	return hex.EncodeToString(h[:])
+}
+
+var plannerServerSeedTools = []string{
+	"intel_search", "ingest_ad_data", "ingest_cloud_data", "get_finding_traffic",
+}
+
 func (s *Server) reconcilePlannerToolProfile() {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return
@@ -158,11 +171,18 @@ func (s *Server) reconcilePlannerToolProfile() {
 	if err != nil || origin != "system" {
 		return
 	}
-	digest := agent.PlannerToolProfileDigest()
+	// The stored digest must cover the server-seeded tools too, otherwise adding
+	// one would not invalidate the previously-reconciled profile.
+	digest := plannerToolProfileDigestWith(plannerServerSeedTools)
 	if v, ok, _ := s.m.pg.GetSetting("planner_tool_profile_digest"); ok && v == digest {
 		return
 	}
-	keys := agent.PlannerDefaultToolKeys()
+	// The code-owned profile comes from agent.BuiltinToolSeeds(), but the server
+	// seeds a few planner-bound tools of its own (intel_search, ingest_ad_data,
+	// ingest_cloud_data, get_finding_traffic). Reconciling against the built-in
+	// list alone silently unbinds those on every fresh install — the planner then
+	// loses graph-ingest and intel lookup without anyone editing anything.
+	keys := append(agent.PlannerDefaultToolKeys(), plannerServerSeedTools...)
 	if len(keys) == 0 {
 		return
 	}
