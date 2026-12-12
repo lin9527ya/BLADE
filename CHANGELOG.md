@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [0.9.48] - 2026-12-12
+
+### 目标前置：后置目标不再伪装成“缺口”
+
+修复「获取权限」与「获取权限后的清理痕迹」两个目标并存时，Planner 反复把意图投入清理痕迹、忽略前置权限目标的问题。根因不是 Planner 判断错，而是缺口模型没有“目标前置”这一层：后置目标永远没有 live 分支，goal_gap 每轮要求给它补 goal_id 意图，Planner 只能用文档/汇总意图喂警报。
+
+- **目标前置表**：新增 `goal_prerequisites(exploration_id, goal_id, prerequisite_goal_id)`，表达“B 是 A 完成后的后置步骤”。不复用 `exploration_edges.depends_on`，避免 graph_audit 把非 intent 依赖标成 `dependency_not_intent`；也不改 goal payload，避免 content_version/proof 失效。
+- **blocked 不是 starving**：`goalStarvingSQL` 排除有 open 前置的 goal；`OpenGoalGapIDs`、`CountStarvingGoals`、`StarvingGoalAgeMinutes`、`sweepStarvingGoals` 不再把 blocked goal 当缺口。前置 met/abandoned 后，后置目标自动恢复为 gap。
+- **计数器/调度修正**：`CountOpenGoalsWithoutLiveIntent`、`CountOpenGoalsWaitingOnly`、`GoalDriftFor`、`focus.go` goal signal、`ActiveGoalID` 都区分 blocked；blocked goal 不拿 GoalOpen/GoalDemand，不会被默认选中。
+- **Planner 工具**：新增 `set_goal_prerequisite(goal_id, prerequisite_goal_id, action=add|remove)`。`add_intent` 对 blocked goal 直接拒绝，并提示先推进前置；独立准备工作可走 `goal_unlinked_reason=exploration`，前置关系标错则先 remove。
+- **可见性**：`goal_status` / `goal_board` 返回 `blocked_by`、`ready`；`frontier_budget` 增加 `blocked_goal_count`/`blocked_goal_ids`；目标卡片显示“阻塞于 goal-X”。Prompt 明确 blocked goal 不是缺口，建关系后应 park/retire/drop 已存在的占位/文档意图。
+- **回归测试**：blocked goal 不进入 gap/count、add_intent 拒绝占位意图、前置目标正常接收意图、cycle/self 校验、remove 后恢复 gap、drift 不把 blocked 标成 no-live。
+
+### 工程
+
+- `go test ./db`、`./agent`、`./server`（隔离库）、`./report`、`go build ./...`、`go vet ./...`、`gofmt`、前端 `tsc --noEmit` 通过。
+
 ## [0.9.47] - 2026-12-11
 
 ### 探索能力回归修复：恢复 0.9.42 的广度、工具面与决策流
