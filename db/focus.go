@@ -782,7 +782,8 @@ func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]s
   COALESCE((SELECT i.payload->>'goal_link_verified' FROM exploration_nodes i WHERE i.id=e.dst_id), '')
 FROM exploration_edges e
 JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'
-WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])`, s.expID, ids); gerr == nil {
+WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
+  AND g.state='open' AND NOT `+goalBlockedSQL+``, s.expID, ids); gerr == nil {
 		for grows.Next() {
 			var dst, gid int64
 			var state, linkVerified string

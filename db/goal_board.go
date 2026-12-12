@@ -62,6 +62,7 @@ type GoalBoardProgress struct {
 
 type GoalBoardDrift struct {
 	NoLive                 bool `json:"no_live"`
+	Blocked                bool `json:"blocked"`
 	Waiting                int  `json:"waiting"`
 	DirectNoYield          int  `json:"direct_no_yield"`
 	LastEvidenceAgeMinutes int  `json:"last_evidence_age_min"`
@@ -82,11 +83,127 @@ type GoalBoard struct {
 	State      string                `json:"state"`
 	Acceptance string                `json:"acceptance,omitempty"`
 	TargetPct  *float64              `json:"target_pct,omitempty"`
+	BlockedBy  []int64               `json:"blocked_by,omitempty"`
+	Ready      bool                  `json:"ready"`
 	Intents    []GoalBoardIntent     `json:"intents"`
 	Hypotheses []GoalBoardHypothesis `json:"hypotheses"`
 	Evidence   []GoalBoardEvidence   `json:"evidence"`
 	ProofGaps  []GoalBoardProofGap   `json:"proof_gaps"`
 	Digest     GoalBoardDigest       `json:"digest"`
+}
+
+// SetGoalPrerequisite records that goalID is a post-step of prerequisiteID.
+// Kept in its own table rather than exploration_edges.depends_on: graph audit
+// treats any non-intent depends_on destination as a health error.
+func (s *ExplorationStore) SetGoalPrerequisite(goalID, prerequisiteID int64) error {
+	if s == nil || s.db == nil || goalID <= 0 || prerequisiteID <= 0 {
+		return fmt.Errorf("goal_id 和 prerequisite_goal_id 必须为正")
+	}
+	if goalID == prerequisiteID {
+		return fmt.Errorf("目标不能依赖自身")
+	}
+	for _, id := range []int64{goalID, prerequisiteID} {
+		var kind, state string
+		if err := s.db.QueryRow(`SELECT kind,state FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, id, s.expID).Scan(&kind, &state); err != nil {
+			return fmt.Errorf("目标 %d 不存在于本任务: %w", id, err)
+		}
+		if kind != KindGoal || state == "deleted" {
+			return fmt.Errorf("节点 %d 必须是本任务的目标", id)
+		}
+	}
+	var cycle bool
+	if err := s.db.QueryRow(`WITH RECURSIVE reach(id) AS (
+  SELECT $1::bigint
+  UNION
+  SELECT gp.prerequisite_goal_id FROM goal_prerequisites gp JOIN reach r ON r.id=gp.goal_id
+  WHERE gp.exploration_id=$2
+)
+SELECT EXISTS(SELECT 1 FROM reach WHERE id=$3)`, prerequisiteID, s.expID, goalID).Scan(&cycle); err != nil {
+		return err
+	}
+	if cycle {
+		return fmt.Errorf("会形成目标依赖环，拒绝链接")
+	}
+	_, err := s.db.Exec(`INSERT INTO goal_prerequisites(exploration_id,goal_id,prerequisite_goal_id)
+VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, s.expID, goalID, prerequisiteID)
+	return err
+}
+
+func (s *ExplorationStore) DropGoalPrerequisite(goalID, prerequisiteID int64) error {
+	if s == nil || goalID <= 0 || prerequisiteID <= 0 {
+		return fmt.Errorf("goal_id 和 prerequisite_goal_id 必须为正")
+	}
+	_, err := s.db.Exec(`DELETE FROM goal_prerequisites WHERE exploration_id=$1 AND goal_id=$2 AND prerequisite_goal_id=$3`, s.expID, goalID, prerequisiteID)
+	return err
+}
+
+// GoalOpenPrerequisites returns open prerequisite goals for each goal. A goal
+// with any entry is blocked, not starving.
+func (s *ExplorationStore) GoalOpenPrerequisites(goalIDs []int64) (map[int64][]int64, error) {
+	out := make(map[int64][]int64, len(goalIDs))
+	if s == nil || s.db == nil || len(goalIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(`SELECT gp.goal_id,gp.prerequisite_goal_id
+FROM goal_prerequisites gp
+JOIN exploration_nodes pg ON pg.id=gp.prerequisite_goal_id AND pg.exploration_id=gp.exploration_id
+WHERE gp.exploration_id=$1 AND gp.goal_id=ANY($2::bigint[])
+  AND pg.kind='goal' AND pg.state='open'
+ORDER BY gp.goal_id,gp.prerequisite_goal_id`, s.expID, goalIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var goal, prereq int64
+		if err := rows.Scan(&goal, &prereq); err != nil {
+			return nil, err
+		}
+		out[goal] = append(out[goal], prereq)
+	}
+	return out, rows.Err()
+}
+
+func (s *ExplorationStore) GoalOpenPrerequisite(goalID int64) (int64, error) {
+	m, err := s.GoalOpenPrerequisites([]int64{goalID})
+	if err != nil {
+		return 0, err
+	}
+	if ids := m[goalID]; len(ids) > 0 {
+		return ids[0], nil
+	}
+	return 0, nil
+}
+
+func (s *ExplorationStore) OpenBlockedGoalIDs(limit int) ([]int64, error) {
+	if limit <= 0 {
+		limit = 16
+	}
+	rows, err := s.db.Query(`SELECT g.id FROM exploration_nodes g
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
+  AND `+goalBlockedSQL+`
+ORDER BY g.id LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *ExplorationStore) CountBlockedGoals() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
+  AND `+goalBlockedSQL+``, s.expID).Scan(&n)
+	return n, err
 }
 
 // ActiveGoalID picks the goal the planner should look at first. Starving goals
@@ -106,7 +223,8 @@ LEFT JOIN exploration_edges e ON e.exploration_id=g.exploration_id AND e.src_id=
 LEFT JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id AND i.kind='intent' AND i.state <> 'deleted'
 WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
 GROUP BY g.id
-ORDER BY (COUNT(*) FILTER (WHERE i.state IN ('open','running')) > 0) DESC,
+ORDER BY (NOT `+goalBlockedSQL+`) DESC,
+         (COUNT(*) FILTER (WHERE i.state IN ('open','running')) > 0) DESC,
          MAX(COALESCE(i.updated_at, g.updated_at)) DESC,
          g.id DESC
 LIMIT 1`, s.expID).Scan(&id)
@@ -139,6 +257,13 @@ func (s *ExplorationStore) GoalBoardFor(ctx context.Context, goalID int64, limit
 		b := &GoalBoard{
 			GoalID: n.ID, Text: clipBoardText(p.Text, goalBoardMaxTextRunes), State: n.State,
 			Acceptance: clipBoardText(p.Acceptance, goalBoardMaxTextRunes), TargetPct: p.TargetPct,
+			Ready: true,
+		}
+		if blocked, berr := view.GoalOpenPrerequisites([]int64{goalID}); berr != nil {
+			return berr
+		} else if ids := blocked[goalID]; len(ids) > 0 {
+			b.BlockedBy = ids
+			b.Ready = false
 		}
 		progress, err := view.GoalProgressFor([]int64{goalID})
 		if err != nil {
@@ -162,7 +287,7 @@ func (s *ExplorationStore) GoalBoardFor(ctx context.Context, goalID int64, limit
 			Starving: containsID(gaps, goalID),
 			Progress: GoalBoardProgress{Total: pr.IntentTotal, Open: pr.Open, Running: pr.Running,
 				Waiting: pr.Waiting, Done: pr.Done, Evidence: pr.Evidence},
-			Drift: GoalBoardDrift{NoLive: dr.NoLive, Waiting: dr.Waiting,
+			Drift: GoalBoardDrift{NoLive: dr.NoLive, Blocked: dr.Blocked, Waiting: dr.Waiting,
 				DirectNoYield: dr.DirectNoYield, LastEvidenceAgeMinutes: dr.LastEvidenceAgeMinutes},
 			Proof: proof[goalID],
 		}

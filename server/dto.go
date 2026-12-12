@@ -349,6 +349,8 @@ func redactCredentialSecret(raw json.RawMessage) string {
 type GoalDTO struct {
 	ProofReview  *db.GoalProofSummary `json:"proof_review,omitempty"`
 	ProofHistory *db.GoalProofSummary `json:"proof_history,omitempty"`
+	BlockedBy    []string             `json:"blocked_by,omitempty"`
+	Ready        *bool                `json:"ready,omitempty"`
 	ID           string               `json:"id"`
 	Text         string               `json:"text"`
 	VulnClass    string               `json:"vulnclass,omitempty"`

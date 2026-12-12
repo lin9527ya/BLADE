@@ -744,7 +744,7 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if detail == "" {
 				detail = "有未达成目标长时间没有任何有产出的活分支"
 			}
-			eb.WriteString("\n- 【目标缺口检查】" + detail + "。本轮必须先给该目标补一条 goal_id 明确的意图（或拆出可交付的前置），不要用其它路线的线索/广度填充来替代。")
+			eb.WriteString("\n- 【目标缺口检查】" + detail + "。若该目标被另一个未达成目标阻塞，先推进/等待前置（必要时 set_goal_prerequisite），不要用文档/汇总/占位意图凑缺口；只有前置 met 后才补后置目标的真实执行意图。不要用其它路线的线索/广度填充来替代。")
 		case "capacity_fill":
 			n := ev.Count
 			if n <= 0 {
@@ -931,6 +931,8 @@ const plannerCoreContractBlock = `
 【规划契约（代码持有，优先于可编辑正文）】
 - 你是规划者，不亲自执行扫描、目录/参数枚举、爆破、注入/越权/利用。唯一例外是极少量只读复现；只有直接复现出可重复的命令/请求与回显时才能用 report_finding 记录，并注明「规划者只读复现」；其余观察用 add_intent 的 observation 交接，是待验证，不能写成事实或漏洞。
 - 目标工作区按需看：本轮有目标缺口（frontier_budget.goal_gap_count>0）、active goal 变化、或触发点名的目标需要细节时，调 goal_board（省略 goal_id 取 active goal）看假设/证据/proof gap；需要所有目标 triage 时用 goal_status。态势已预取 goals 摘要与 active_goal_id，不必每轮重复读。触发里点名的目标优先；没有 active goal 时说明这是纯探索或目标已清空。
+- 目标有前置时先调用 set_goal_prerequisite（例如「获取权限后的清理痕迹/报告/收尾」依赖「获取权限」）。被前置阻塞的目标不是缺口：不要用文档、汇总、复核清单或其它占位意图去喂 goal_gap；先推进前置目标，前置 met 后再补后置目标的真实执行意图。
+- 建好前置关系后，把已经存在的占位/文档/汇总意图用 reprioritize_intents(park/retire) 或 drop_intent 处理掉，不要继续把它们当成真实探索。
 - 探索期广度下限：frontier_budget.breadth_deficit>0 时，本轮至少 1 条不同 route/mechanism 的独立方向（priority 5–7）。目标缺口是附加优先级，不是关闭广度的开关；有缺口时先补缺口，但仍要保留独立广度/standby，不得用报告整理/复核凑数。多样性永远服从操作约束：被约束排除的入口/端口/主机/操作绝不生成意图。
 - 调度器拥有 focus、广度、race、waiting、goal-gap 的默认策略；你只做价值判断和显式重排。不要为了 frontier_budget/route_scorecard 的计数凑意图，不要复制 waiting 方向，不要维护 slot/TTL 公式；只有确实要改变主攻方向时才用 set_exploration_focus，只有确实要调整排队价值时才用 reprioritize_intents。
 - 带 goal_id 的意图会被宿主校验可追溯性：parent_ids/asset_ids 都接不上该目标分支时，意图仍会创建但**不计入目标优先级加分、不享受 hard_cap 豁免**；确属目标外探索请用 goal_unlinked_reason（共享配额）。
@@ -1146,6 +1148,7 @@ const goalGapBlock = `
 
 【目标缺口（代码持有）】
 - goal_board/goal_status 的 starving、waiting_only、direct_no_yield 是调度信号：先补缺口目标的 goal_id 意图；但目标缺口是附加优先级，不是全局关闭广度——仍要保留独立路线/standby，零分支或 waiting-only 目标尤其不能因此停掉其它探索。
+- 目标如果有未达成的前置，先调用 set_goal_prerequisite 建关系；被阻塞的目标（blocked_by 非空）不是缺口，add_intent 会拒绝为它创建占位/文档意图。先推进前置，前置 met 后再做后置目标。
 - waiting 不是荒废：先判断是否需要补前置/拆依赖，不复制等待中的方向，也不要在没有新证据时把它当成没派过。
 - 具体排序由调度器执行；你只决定补哪个假设，不为计数凑意图。
 `
@@ -1582,6 +1585,9 @@ func renderGoalGapNote(bb map[string]any) string {
 	}
 	if n, ok := budgetInt(budget["goal_waiting_only_count"]); ok && n > 0 {
 		note += fmt.Sprintf("；%d 个目标只有 waiting 分支（先补前置，勿复制方向）", n)
+	}
+	if n, ok := budgetInt(budget["blocked_goal_count"]); ok && n > 0 {
+		note += fmt.Sprintf("；%d 个目标被前置阻塞（先推进前置，勿用文书/占位意图填缺口）", n)
 	}
 	return note
 }

@@ -196,6 +196,7 @@ func (s *ExplorationStore) CountOpenGoalsWithoutLiveIntent() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
 WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
+  AND NOT `+goalBlockedSQL+`
   AND NOT EXISTS (
     SELECT 1 FROM exploration_edges e
     JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
@@ -212,6 +213,7 @@ func (s *ExplorationStore) CountOpenGoalsWaitingOnly() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
 WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
+  AND NOT `+goalBlockedSQL+`
   AND EXISTS (
     SELECT 1 FROM exploration_edges e
     JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
@@ -246,8 +248,20 @@ WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
 // yielded nothing. The 15 minutes mirrors goalNoYieldAfter in focus.go; keep
 // the two in sync (same literal, both without parameters so either call site
 // can embed it).
+// goalBlockedSQL is the single "this goal is waiting on another open goal"
+// predicate. Alias g must point at exploration_nodes (kind=goal). Kept separate
+// so gap, board, status and scheduler cannot drift.
+const goalBlockedSQL = `EXISTS (
+  SELECT 1 FROM goal_prerequisites gp
+  JOIN exploration_nodes pg ON pg.id=gp.prerequisite_goal_id AND pg.exploration_id=gp.exploration_id
+  WHERE gp.exploration_id=g.exploration_id AND gp.goal_id=g.id
+    AND pg.kind='goal' AND pg.state='open'
+)`
+
 const goalStarvingSQL = `(
-  NOT EXISTS (
+  NOT ` + goalBlockedSQL + `
+  AND (
+    NOT EXISTS (
     SELECT 1 FROM exploration_edges e
     JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
     WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
@@ -274,6 +288,7 @@ const goalStarvingSQL = `(
       WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
         AND i.kind='intent' AND i.state IN ('open','paused')
     )
+  )
   )
 )`
 
@@ -325,6 +340,7 @@ WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state IN ('open','running')
 type GoalDrift struct {
 	GoalID                 int64
 	NoLive                 bool
+	Blocked                bool
 	Waiting                int
 	LastEvidenceAgeMinutes int // -1 = no proves evidence
 	DirectNoYield          int
@@ -359,7 +375,8 @@ SELECT g.id,
    WHERE e.exploration_id=$1 AND e.src_id=g.id AND e.rel='spawns'
      AND i.kind='intent' AND i.state IN ('open','running','paused','waiting')
      AND NOT EXISTS (SELECT 1 FROM exploration_edges y
-       WHERE y.exploration_id=$1 AND y.src_id=i.id AND y.rel='yields'))
+       WHERE y.exploration_id=$1 AND y.src_id=i.id AND y.rel='yields')),
+  `+goalBlockedSQL+`
 FROM exploration_nodes g
 WHERE g.exploration_id=$1 AND g.kind='goal' AND g.id=ANY($2::bigint[])`, s.expID, goalIDs)
 	if err != nil {
@@ -370,10 +387,11 @@ WHERE g.exploration_id=$1 AND g.kind='goal' AND g.id=ANY($2::bigint[])`, s.expID
 		var id int64
 		var active, waiting, noYield int
 		var evidenceAge sql.NullInt64
-		if err := rows.Scan(&id, &active, &waiting, &evidenceAge, &noYield); err != nil {
+		var blocked bool
+		if err := rows.Scan(&id, &active, &waiting, &evidenceAge, &noYield, &blocked); err != nil {
 			return nil, err
 		}
-		d := GoalDrift{GoalID: id, NoLive: active == 0, Waiting: waiting, DirectNoYield: noYield, LastEvidenceAgeMinutes: -1}
+		d := GoalDrift{GoalID: id, NoLive: active == 0 && !blocked, Blocked: blocked, Waiting: waiting, DirectNoYield: noYield, LastEvidenceAgeMinutes: -1}
 		if evidenceAge.Valid {
 			d.LastEvidenceAgeMinutes = int(evidenceAge.Int64)
 		}

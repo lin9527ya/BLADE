@@ -1026,6 +1026,8 @@ export interface TaskGoal {
   ts: string;
   proof_review?: GoalProofSummary;
   proof_history?: GoalProofSummary;
+  blocked_by?: string[];
+  ready?: boolean;
 }
 
 export interface GoalProofSummary {

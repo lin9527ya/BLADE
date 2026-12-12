@@ -455,6 +455,14 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
                       {g.vulnclass}
                     </span>
                   )}
+                  {!!g.blocked_by?.length && (
+                    <span
+                      className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-600 text-xs dark:text-amber-400"
+                      title="该目标是后置步骤，前置目标未达成，暂不派发意图"
+                    >
+                      阻塞于 {g.blocked_by.map((id) => `goal-${id}`).join("、")}
+                    </span>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"

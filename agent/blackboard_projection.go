@@ -516,11 +516,11 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 				if !ok || len(gaps) >= 8 {
 					continue
 				}
-				if !d.NoLive && d.Waiting == 0 && d.LastEvidenceAgeMinutes >= 0 && d.DirectNoYield == 0 {
+				if !d.Blocked && !d.NoLive && d.Waiting == 0 && d.LastEvidenceAgeMinutes >= 0 && d.DirectNoYield == 0 {
 					continue
 				}
 				row := map[string]any{
-					"id": id, "no_live": d.NoLive, "waiting_intents": d.Waiting,
+					"id": id, "no_live": d.NoLive, "blocked": d.Blocked, "waiting_intents": d.Waiting,
 					"direct_no_yield": d.DirectNoYield,
 				}
 				if d.LastEvidenceAgeMinutes >= 0 {

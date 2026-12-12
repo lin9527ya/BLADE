@@ -191,7 +191,7 @@ func (s *Server) reconcilePlannerToolProfile() {
 		return
 	}
 	if origin != "system" {
-		// The planner contract references goal_board/goal_status. If the user owns
+		// The planner contract references goal_board/goal_status/set_goal_prerequisite. If the user owns
 		// the binding profile, do not rewrite it, but repair only these
 		// contract-critical tools once per code profile so the prompt cannot point
 		// at a tool the runtime dropped. Log the additive repair.
@@ -200,7 +200,7 @@ func (s *Server) reconcilePlannerToolProfile() {
 			return
 		}
 		var missing []string
-		for _, key := range []string{"goal_board", "goal_status"} {
+		for _, key := range []string{"goal_board", "goal_status", "set_goal_prerequisite"} {
 			row, gerr := s.m.pg.GetTool(key)
 			if gerr != nil || row == nil {
 				continue

@@ -472,6 +472,20 @@ CREATE INDEX IF NOT EXISTS idx_expedges_dst ON exploration_edges(dst_id, rel);
 CREATE INDEX IF NOT EXISTS idx_expedges_exp_rel ON exploration_edges(exploration_id, rel);
 CREATE INDEX IF NOT EXISTS idx_expedges_exp_rel_dst ON exploration_edges(exploration_id, rel, dst_id);
 
+-- 目标前置关系：goal_id 是后置目标，prerequisite_goal_id 是它依赖的目标。
+-- 用独立表而不是 exploration_edges.depends_on，因为 graph_audit 把非 intent 的
+-- depends_on 目标标成 dependency_not_intent；目标前置不是意图依赖。
+CREATE TABLE IF NOT EXISTS goal_prerequisites (
+    exploration_id      BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    goal_id             BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    prerequisite_goal_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (exploration_id, goal_id, prerequisite_goal_id),
+    CHECK (goal_id <> prerequisite_goal_id)
+);
+CREATE INDEX IF NOT EXISTS idx_goal_prereq_goal ON goal_prerequisites(exploration_id, goal_id);
+CREATE INDEX IF NOT EXISTS idx_goal_prereq_dst ON goal_prerequisites(exploration_id, prerequisite_goal_id);
+
 -- 探索充分性豁免：收官审计与探索台账共用。
 -- 为什么不用 fact 承载：事实会被 recent_facts / unconsumed_facts / 证据门 / 覆盖矩阵的
 -- 事实计数当成"结论"消费，豁免会诱导规划者去处理自己刚写的东西。一张小表最干净。

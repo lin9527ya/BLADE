@@ -2814,6 +2814,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		if goal.State != "open" {
 			return 0, warnings, false, false, "", fmt.Errorf("目标 %d 当前状态是 %q：新意图只能服务未达成(open)的目标", goalID, goal.State)
 		}
+		if prereq, perr := t.ts.GoalOpenPrerequisite(goalID); perr != nil {
+			return 0, warnings, false, false, "", fmt.Errorf("目标 %d 的前置校验失败: %w", goalID, perr)
+		} else if prereq > 0 {
+			return 0, warnings, false, false, "", fmt.Errorf("目标 %d 被前置目标 %d 阻塞：先推进前置目标；不要为阻塞目标创建占位/文档/汇总意图。若确有独立的前置准备，改用 goal_unlinked_reason=exploration；若前置关系标错，先 remove", goalID, prereq)
+		}
 	}
 	// 意图可以派生自事实/发现，也可以直接派生自战果（据点/凭据）与已摄入的
 	// AD/云对象：目标本身可能就是“拿到某台机器 Shell”或“拿到某条凭据”，强迫
@@ -3412,6 +3417,7 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 			}
 			progress, _ := t.ts.GoalProgressFor(ids)
 			drift, _ := t.ts.GoalDriftFor(ids)
+			blockedMap, _ := t.ts.GoalOpenPrerequisites(ids)
 			gapSet := map[int64]bool{}
 			if gaps, gerr := t.ts.OpenGoalGapIDs(64); gerr == nil {
 				for _, id := range gaps {
@@ -3441,6 +3447,12 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 						row["last_evidence_age_min"] = d.LastEvidenceAgeMinutes
 					}
 				}
+				if prereqs := blockedMap[g.ID]; len(prereqs) > 0 {
+					row["blocked_by"] = prereqs
+					row["ready"] = false
+				} else {
+					row["ready"] = true
+				}
 				row["starving"] = gapSet[g.ID]
 				if p.Acceptance != "" {
 					row["acceptance"] = clipLine(p.Acceptance, 300)
@@ -3461,6 +3473,43 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 				rows = append(rows, row)
 			}
 			return jsonResult(map[string]any{"goals": rows})
+		})
+}
+
+// setGoalPrerequisite marks a goal as a post-step that depends on another goal
+// (cleanup-after-access, report-after-proof, etc.). A blocked goal is excluded
+// from the goal-gap alarm and add_intent refuses placeholder work for it.
+func (t *ToolSet) setGoalPrerequisite() actool.CoreTool {
+	return t.writeExpTool("set_goal_prerequisite", "标记目标的前置关系：goal 依赖 prerequisite_goal。用于「拿到权限后再清理痕迹/写报告/收尾」这类后置目标。前置目标仍未达成时，该目标被阻塞：不计入目标缺口，add_intent 会被拒绝，不要用文档/汇总/占位意图去填缺口。action=add（默认）或 remove。",
+		obj(map[string]any{
+			"goal_id":              idp("后置目标 id"),
+			"prerequisite_goal_id": idp("前置目标 id"),
+			"action":               str("add（默认）或 remove"),
+		}, "goal_id", "prerequisite_goal_id"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if t.ts == nil {
+				return actool.Errorf("set_goal_prerequisite 需要任务上下文"), nil
+			}
+			var a struct {
+				GoalID       int64  `json:"goal_id"`
+				Prerequisite int64  `json:"prerequisite_goal_id"`
+				Action       string `json:"action"`
+			}
+			_ = json.Unmarshal(in, &a)
+			switch strings.ToLower(strings.TrimSpace(a.Action)) {
+			case "", "add":
+				if err := t.ts.SetGoalPrerequisite(a.GoalID, a.Prerequisite); err != nil {
+					return actool.Errorf("设置目标前置失败: " + err.Error()), nil
+				}
+				return actool.Text(fmt.Sprintf("goal prerequisite set: %d depends on %d", a.GoalID, a.Prerequisite)), nil
+			case "remove":
+				if err := t.ts.DropGoalPrerequisite(a.GoalID, a.Prerequisite); err != nil {
+					return actool.Errorf("移除目标前置失败: " + err.Error()), nil
+				}
+				return actool.Text(fmt.Sprintf("goal prerequisite removed: %d -> %d", a.GoalID, a.Prerequisite)), nil
+			default:
+				return actool.Errorf("action 必须是 add 或 remove"), nil
+			}
 		})
 }
 
@@ -6071,7 +6120,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_worker_traces 只作工具目录保留（defaultUnbound）：规划者用
 		// search_all_worker_traces 已能翻全量轨迹，默认不再重复给。
 		t.listWorkerTraces(),
-		t.listGoals(), t.goalStatus(), t.goalBoard(), t.addIntent(), t.dropIntent(), t.reprioritizeIntents(), t.setExplorationFocus(), t.proveGoal(), t.goalMet(),
+		t.listGoals(), t.goalStatus(), t.goalBoard(), t.setGoalPrerequisite(), t.addIntent(), t.dropIntent(), t.reprioritizeIntents(), t.setExplorationFocus(), t.proveGoal(), t.goalMet(),
 		// 依赖自救：改模式/拆边/重开失败意图。都是显式能力，不是新的默认闸门。
 		t.setDependencyMode(), t.dropDependency(), t.reopenIntent(),
 		// consume_hint：采纳战略提示后把它移出 active 窗口（否则每轮重复出现）。

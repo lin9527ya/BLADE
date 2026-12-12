@@ -45,6 +45,10 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		blocked, err := store.GoalOpenPrerequisites(all)
+		if err != nil {
+			return err
+		}
 		goals = make([]GoalDTO, 0, len(nodes))
 		for _, n := range nodes {
 			g := goalDTO(n)
@@ -54,6 +58,13 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 			}
 			if h := history[n.ID]; h.Total > 0 {
 				g.ProofHistory = &h
+			}
+			if n.State == "open" {
+				ready := len(blocked[n.ID]) == 0
+				g.Ready = &ready
+				for _, id := range blocked[n.ID] {
+					g.BlockedBy = append(g.BlockedBy, i64s(id))
+				}
 			}
 			goals = append(goals, g)
 		}
