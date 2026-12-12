@@ -204,8 +204,16 @@ func TestOASTOpaqueTokenPersistenceAndControlHeaders(t *testing.T) {
 	if len(tok) != 10 {
 		t.Fatalf("unexpected token length %q", tok)
 	}
-	if strings.Contains(tok, "77") || strings.Contains(tok, "ssrf") || strings.Contains(tok, "cb") {
-		t.Fatalf("opaque token contains forbidden marker: %q", tok)
+	// Do not assert against short markers like "77"/"cb": random 10-char
+	// alphanumeric tokens legitimately contain them by chance (~1-2% per run).
+	// The opacity property is that the token is not derived from the label/material.
+	if strings.Contains(tok, "ssrf") {
+		t.Fatalf("opaque token contains forbidden label marker: %q", tok)
+	}
+	for _, r := range tok {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			t.Fatalf("opaque token has non-token character: %q", tok)
+		}
 	}
 
 	// Simulate another worker / restart loading only from shared taskRoot disk state.
