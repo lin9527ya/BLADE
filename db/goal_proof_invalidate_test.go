@@ -9,7 +9,7 @@ import (
 
 func proofGoalWithIntent(t *testing.T, s *ExplorationStore) (goal, intent int64) {
 	t.Helper()
-	goal, err := s.AddGoal(map[string]any{"text": "拿到后台"}, "planner")
+	goal, err := s.AddGoal(map[string]any{"text": "验证登录入口"}, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}

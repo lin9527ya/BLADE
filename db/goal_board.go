@@ -78,18 +78,22 @@ type GoalBoardDigest struct {
 // GoalBoard is the single-goal blackboard workspace. It is a read model only;
 // it does not change graph state or replace goal acceptance.
 type GoalBoard struct {
-	GoalID     int64                 `json:"goal_id"`
-	Text       string                `json:"text"`
-	State      string                `json:"state"`
-	Acceptance string                `json:"acceptance,omitempty"`
-	TargetPct  *float64              `json:"target_pct,omitempty"`
-	BlockedBy  []int64               `json:"blocked_by,omitempty"`
-	Ready      bool                  `json:"ready"`
-	Intents    []GoalBoardIntent     `json:"intents"`
-	Hypotheses []GoalBoardHypothesis `json:"hypotheses"`
-	Evidence   []GoalBoardEvidence   `json:"evidence"`
-	ProofGaps  []GoalBoardProofGap   `json:"proof_gaps"`
-	Digest     GoalBoardDigest       `json:"digest"`
+	GoalID             int64                 `json:"goal_id"`
+	Text               string                `json:"text"`
+	State              string                `json:"state"`
+	Acceptance         string                `json:"acceptance,omitempty"`
+	TargetPct          *float64              `json:"target_pct,omitempty"`
+	BlockedBy          []int64               `json:"blocked_by,omitempty"`
+	Ready              bool                  `json:"ready"`
+	RequiresCapability bool                  `json:"requires_capability"`
+	Capabilities       map[string]int        `json:"capabilities,omitempty"`
+	CapabilityInfo     int                   `json:"capability_info_facts,omitempty"`
+	CapabilityGap      bool                  `json:"capability_gap"`
+	Intents            []GoalBoardIntent     `json:"intents"`
+	Hypotheses         []GoalBoardHypothesis `json:"hypotheses"`
+	Evidence           []GoalBoardEvidence   `json:"evidence"`
+	ProofGaps          []GoalBoardProofGap   `json:"proof_gaps"`
+	Digest             GoalBoardDigest       `json:"digest"`
 }
 
 // SetGoalPrerequisite records that goalID is a post-step of prerequisiteID.
@@ -264,6 +268,14 @@ func (s *ExplorationStore) GoalBoardFor(ctx context.Context, goalID int64, limit
 		} else if ids := blocked[goalID]; len(ids) > 0 {
 			b.BlockedBy = ids
 			b.Ready = false
+		}
+		if cp, cerr := view.GoalCapabilityProgress([]int64{goalID}); cerr != nil {
+			return cerr
+		} else if c, ok := cp[goalID]; ok {
+			b.RequiresCapability = c.RequiresCapability
+			b.Capabilities = c.Capabilities
+			b.CapabilityInfo = c.InfoFacts
+			b.CapabilityGap = c.Gap
 		}
 		progress, err := view.GoalProgressFor([]int64{goalID})
 		if err != nil {

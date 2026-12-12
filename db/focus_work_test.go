@@ -209,10 +209,10 @@ func TestConfirmedFindingSeverityRewardsAndExplorationCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if signals.AncestryBonus[highChild] != 140 || signals.AncestryBonus[medChild] != 80 || signals.AncestryBonus[lowChild] != 30 {
+	if signals.AncestryBonus[highChild] != 140 || signals.AncestryBonus[medChild] != 20 || signals.AncestryBonus[lowChild] != 0 {
 		t.Fatalf("unexpected ancestry bonuses: %+v", signals.AncestryBonus)
 	}
-	if signals.RouteMomentum["rce"] != 80 || signals.RouteMomentum["upload"] != 40 || signals.RouteMomentum["info-leak"] != 0 {
+	if signals.RouteMomentum["rce"] != 80 || signals.RouteMomentum["upload"] != 0 || signals.RouteMomentum["info-leak"] != 0 {
 		t.Fatalf("unexpected route momentum: %+v", signals.RouteMomentum)
 	}
 
@@ -224,7 +224,7 @@ func TestConfirmedFindingSeverityRewardsAndExplorationCount(t *testing.T) {
 	for _, st := range scorecard {
 		hints[st.Route] = st.ROIHint
 	}
-	if hints["rce"] != "high_yield" || hints["upload"] != "promising" || hints["info-leak"] != "" {
+	if hints["rce"] != "high_yield" || hints["upload"] != "" || hints["info-leak"] != "" {
 		t.Fatalf("unexpected route scorecard ROI hints: %+v", hints)
 	}
 

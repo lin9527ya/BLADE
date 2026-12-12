@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -239,6 +240,144 @@ WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
   AND COALESCE(n.payload->>'goal_unlinked_reason','')='exploration'
   AND `+intentClaimableSQL, s.expID).Scan(&cnt)
 	return cnt, err
+}
+
+// GoalCapabilityProgress is the capability-specific slice of a goal's evidence.
+// A capability goal is not making progress because it produced facts; it is
+// making progress only when it has access/credential/foothold or a high/critical
+// confirmed finding reachable from the goal's branches.
+type GoalCapabilityProgress struct {
+	RequiresCapability bool           `json:"requires_capability"`
+	Capabilities       map[string]int `json:"capabilities,omitempty"`
+	HighFindings       int            `json:"high_findings"`
+	Footholds          int            `json:"footholds"`
+	Credentials        int            `json:"credentials"`
+	InfoFacts          int            `json:"info_facts"`
+	Gap                bool           `json:"capability_gap"`
+}
+
+func CapabilityProgressEnable(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "access", "credential", "foothold":
+		return true
+	default:
+		return false
+	}
+}
+
+// GoalCapabilityProgress walks the same forward yields/derived_from reachability
+// used by proof validation (goal -> spawned intent -> evidence), so the read
+// model does not report a capability gap when proof can actually see evidence.
+func (s *ExplorationStore) GoalCapabilityProgress(goalIDs []int64) (map[int64]GoalCapabilityProgress, error) {
+	out := make(map[int64]GoalCapabilityProgress, len(goalIDs))
+	if s == nil || s.db == nil || len(goalIDs) == 0 {
+		return out, nil
+	}
+	for _, id := range goalIDs {
+		if id > 0 {
+			out[id] = GoalCapabilityProgress{Capabilities: map[string]int{}}
+		}
+	}
+	// Goal text determines whether this is a capability goal. Use the goal node,
+	// not the task-level goal (multiple goals can share a task).
+	grows, err := s.db.Query(`SELECT id,payload FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[])`, s.expID, goalIDs)
+	if err != nil {
+		return nil, err
+	}
+	for grows.Next() {
+		var id int64
+		var raw []byte
+		if err := grows.Scan(&id, &raw); err != nil {
+			grows.Close()
+			return nil, err
+		}
+		var p struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		cp := out[id]
+		cp.RequiresCapability = GoalRequiresCapabilityEvidence(p.Text)
+		out[id] = cp
+	}
+	_ = grows.Close()
+
+	rows, err := s.db.Query(`WITH RECURSIVE branch(goal_id,node_id) AS (
+  SELECT g.id,e.dst_id
+  FROM exploration_nodes g
+  JOIN exploration_edges e ON e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
+  WHERE g.exploration_id=$1 AND g.kind='goal' AND g.id=ANY($2::bigint[])
+  UNION
+  SELECT b.goal_id,e.dst_id
+  FROM branch b
+  JOIN exploration_edges e ON e.exploration_id=$1 AND e.src_id=b.node_id
+    AND e.rel IN ('yields','derived_from')
+)
+SELECT DISTINCT b.goal_id,n.kind,n.state,n.payload,COALESCE(f.status,''),LOWER(BTRIM(COALESCE(f.severity,'')))
+FROM branch b
+JOIN exploration_nodes n ON n.id=b.node_id AND n.exploration_id=$1
+LEFT JOIN LATERAL (
+  SELECT status,severity FROM findings WHERE node_id=n.id ORDER BY id DESC LIMIT 1
+) f ON n.kind='finding'
+WHERE n.state <> 'deleted'`, s.expID, goalIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var goalID int64
+		var kind, state, findingStatus, severity string
+		var raw []byte
+		if err := rows.Scan(&goalID, &kind, &state, &raw, &findingStatus, &severity); err != nil {
+			return nil, err
+		}
+		cp := out[goalID]
+		if cp.Capabilities == nil {
+			cp.Capabilities = map[string]int{}
+		}
+		switch kind {
+		case KindFact:
+			if state != "confirmed" {
+				continue
+			}
+			var p struct {
+				Enables []string `json:"enables"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			for _, e := range p.Enables {
+				v := strings.ToLower(strings.TrimSpace(e))
+				switch {
+				case CapabilityProgressEnable(v):
+					cp.Capabilities[v]++
+				case v == "info" || v == "surface":
+					cp.InfoFacts++
+				}
+			}
+		case KindFinding:
+			if FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed") {
+				if tier := NormalizeFindingSeverityTier(severity); tier == "high" || tier == "critical" {
+					cp.HighFindings++
+				}
+			}
+		case KindFoothold:
+			if state == StateLootActive {
+				cp.Footholds++
+			}
+		case KindCredential:
+			if state == StateLootActive {
+				cp.Credentials++
+			}
+		}
+		out[goalID] = cp
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for id, cp := range out {
+		cp.Gap = cp.RequiresCapability && len(cp.Capabilities) == 0 && cp.HighFindings == 0 && cp.Footholds == 0 && cp.Credentials == 0
+		out[id] = cp
+	}
+	return out, nil
 }
 
 // goalStarvingSQL is the single definition of "this goal starves" shared by the

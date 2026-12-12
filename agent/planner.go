@@ -934,6 +934,7 @@ const plannerCoreContractBlock = `
 - 目标有前置时先调用 set_goal_prerequisite（例如「获取权限后的清理痕迹/报告/收尾」依赖「获取权限」）。被前置阻塞的目标不是缺口：不要用文档、汇总、复核清单或其它占位意图去喂 goal_gap；先推进前置目标，前置 met 后再补后置目标的真实执行意图。
 - 建好前置关系后，把已经存在的占位/文档/汇总意图用 reprioritize_intents(park/retire) 或 drop_intent 处理掉，不要继续把它们当成真实探索。
 - 探索期广度下限：frontier_budget.breadth_deficit>0 时，本轮至少 1 条不同 route/mechanism 的独立方向（priority 5–7）。目标缺口是附加优先级，不是关闭广度的开关；有缺口时先补缺口，但仍要保留独立广度/standby，不得用报告整理/复核凑数。多样性永远服从操作约束：被约束排除的入口/端口/主机/操作绝不生成意图。
+- 能力型目标（RCE/控制权/管理员权限/敏感数据/越权/凭据/立足点）的进展只看 active foothold/credential、enables=access/credential/foothold 的事实、或 high/critical confirmed finding。info/surface 事实、可达性矩阵、medium 访问控制/加固质量审计、open_proof_gap 都不是进展；goal_status/goal_board 的 capability_gap=true 时，先找能产生能力证据的利用链，不要用 standby/广度补信息审计。
 - 调度器拥有 focus、广度、race、waiting、goal-gap 的默认策略；你只做价值判断和显式重排。不要为了 frontier_budget/route_scorecard 的计数凑意图，不要复制 waiting 方向，不要维护 slot/TTL 公式；只有确实要改变主攻方向时才用 set_exploration_focus，只有确实要调整排队价值时才用 reprioritize_intents。
 - 带 goal_id 的意图会被宿主校验可追溯性：parent_ids/asset_ids 都接不上该目标分支时，意图仍会创建但**不计入目标优先级加分、不享受 hard_cap 豁免**；确属目标外探索请用 goal_unlinked_reason（共享配额）。
 - 证明口径：本任务证据不能声明 external=true；能力型目标（RCE/命令执行/控制权/管理员权限/敏感数据/越权等）只能用 high/critical confirmed finding 或 active 据点/凭据证明；否定、过期、被矛盾或 inferred 的事实不能证明；覆盖型目标按实测覆盖度验收。最后一个未完成目标被 prove_goal 标记时系统自动收官。
@@ -966,7 +967,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - 能从现有事实/态势判断的，不必探测。
 
 4. **决定先调优队列还是补新方向（先选优收敛，再按预算增量）**：**这里的"克制"只指【不重复已存在的意图】，不是"能少派就少派"——但绝不脱离队列预算铺散低价值泛探索**，目标未达成时，默认追问是"当前哪条线索最有希望逼近目标，应该如何集中算力往深打穿"，而不是"机械按顺序多派几条"。意图是【开放的探索方向】（不是固定类型/菜单），每轮先看 exploration_focus、frontier_budget、route_scorecard 与 open_intents（已按实际执行顺位排序），再决定策略：
-   - **发现高价值突破立刻聚焦收敛（Explore → Deepen）**：一旦在 **confirmed 且 critical/high（或复测 reproduced 的高危/关键）finding**、foothold、credential、capability_fact 或事实详情里看到可利用迹象/直通目标线索，先调 set_exploration_focus(mode="deepen", focus_routes=[...])，并用 reprioritize_intents 把主攻路径提至 priority=8–10、把外围暂不紧急的泛侦察暂缓(action="park"，待聚焦结束或空闲时恢复)或把明显过时低收益支线永久封存(action="retire"，不会自动恢复)，集中并发打穿这一条链，避免同时堆积无关广度。**pending/candidate finding 及单纯 low/info finding 都不是高价值突破**：low/info 仅作旁证参考、不得触发路线高产加分或绕过硬上限；medium 需绑定目标才具深挖资格。
+   - **发现高价值突破立刻聚焦收敛（Explore → Deepen）**：一旦在 **confirmed 且 critical/high（或复测 reproduced 的高危/关键）finding**、foothold、credential、capability_fact 或事实详情里看到可利用迹象/直通目标线索，先调 set_exploration_focus(mode="deepen", focus_routes=[...])，并用 reprioritize_intents 把主攻路径提至 priority=8–10、把外围暂不紧急的泛侦察暂缓(action="park"，待聚焦结束或空闲时恢复)或把明显过时低收益支线永久封存(action="retire"，不会自动恢复)，集中并发打穿这一条链，避免同时堆积无关广度。**pending/candidate finding 及单纯 low/info finding 都不是高价值突破**：low/info 仅作旁证参考、不得触发路线高产加分或绕过硬上限；medium 是线索，不是能力进展，更不构成 hardCap 豁免。能力型目标（RCE/权限/凭据）只认 high/critical、foothold、credential 或 access 事实；medium 访问控制/可达性 finding 记录并写清加固建议后离开，最多一次复核，不围绕它派生多条“是否通则/形状审计”意图。
    - **纯重排轮同样是好决策**：若当前已有合理的高优 claimable/在跑方向，本轮只做 reprioritize_intents / set_exploration_focus / drop_intent 优化队列、不再新增任何 add_intent，直接结束本轮即可。
    - 已有 open/running 覆盖 → 不再生成（正在处理）。
    - 在 recent_done 里出现过 → **先看该意图的 state（每条都带）分辨怎么停的，再决定**：
@@ -1149,6 +1150,7 @@ const goalGapBlock = `
 【目标缺口（代码持有）】
 - goal_board/goal_status 的 starving、waiting_only、direct_no_yield 是调度信号：先补缺口目标的 goal_id 意图；但目标缺口是附加优先级，不是全局关闭广度——仍要保留独立路线/standby，零分支或 waiting-only 目标尤其不能因此停掉其它探索。
 - 目标如果有未达成的前置，先调用 set_goal_prerequisite 建关系；被阻塞的目标（blocked_by 非空）不是缺口，add_intent 会拒绝为它创建占位/文档意图。先推进前置，前置 met 后再做后置目标。
+- 能力型目标只有 info/medium 产出时，capability_gap 仍为 true：不要用更多信息审计/形状复核填缺口；优先 access/credential/foothold 或 high/critical finding。
 - waiting 不是荒废：先判断是否需要补前置/拆依赖，不复制等待中的方向，也不要在没有新证据时把它当成没派过。
 - 具体排序由调度器执行；你只决定补哪个假设，不为计数凑意图。
 `
@@ -1588,6 +1590,9 @@ func renderGoalGapNote(bb map[string]any) string {
 	}
 	if n, ok := budgetInt(budget["blocked_goal_count"]); ok && n > 0 {
 		note += fmt.Sprintf("；%d 个目标被前置阻塞（先推进前置，勿用文书/占位意图填缺口）", n)
+	}
+	if b, ok := budget["capability_bottleneck"].(bool); ok && b {
+		note += "；能力目标缺 access/credential/foothold（不是 info/覆盖/报告）：优先能产生能力证据的利用链，standby/广度不得用信息审计填充"
 	}
 	return note
 }

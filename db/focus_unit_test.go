@@ -74,10 +74,10 @@ func TestFindingSeverityTiersAndBreakthrough(t *testing.T) {
 		{"critical", "high", 140, true, true},
 		{"HIGH", "high", 140, true, true},
 		{"", "high", 140, true, true},
-		{" medium ", "medium", 80, false, true},
-		{"low", "low", 30, false, false},
-		{"INFO", "low", 30, false, false},
-		{"informational", "low", 30, false, false},
+		{" medium ", "medium", 20, false, false},
+		{"low", "low", 0, false, false},
+		{"INFO", "low", 0, false, false},
+		{"informational", "low", 0, false, false},
 	} {
 		if got := NormalizeFindingSeverityTier(tc.sev); got != tc.wantTier {
 			t.Fatalf("NormalizeFindingSeverityTier(%q) = %q, want %q", tc.sev, got, tc.wantTier)

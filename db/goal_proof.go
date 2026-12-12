@@ -229,7 +229,8 @@ func GoalRequiresCapabilityEvidence(text string) bool {
 	if t == "" {
 		return false
 	}
-	for _, neg := range []string{"是否存在", "是否可", "确认是否", "排查", "探测", "评估是否存在", "有无", "whether", "check if", "test if", "probe for"} {
+	for _, neg := range []string{"是否存在", "是否可", "确认是否", "排查", "探测", "评估是否存在", "有无", "whether", "check if", "test if", "probe for",
+		"清理", "痕迹", "收尾"} {
 		if strings.Contains(t, neg) {
 			return false
 		}
@@ -238,6 +239,7 @@ func GoalRequiresCapabilityEvidence(text string) bool {
 		"rce", "远程代码执行", "命令执行", "代码执行", "getshell", "webshell", "反弹shell", "反弹 shell", "reverse shell",
 		"控制权", "管理员权限", "管理员控制权", "域控", "domain admin", "root权限", "root 权限", "提权", "privilege escalation",
 		"立足点", "foothold", "敏感数据", "数据泄露", "高危数据", "越权访问", "越权泄露", "敏感信息泄露",
+		"获取权限", "获取服务器权限", "服务器权限", "id/whoami", "whoami", "shell", "凭据", "cookie", "session",
 	} {
 		if strings.Contains(t, term) {
 			return true

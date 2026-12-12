@@ -134,15 +134,10 @@ func NormalizeFindingSeverityTier(severity string) string {
 
 // ConfirmedFindingIsBreakthroughParent 判断已确认漏洞作为父节点时是否具备硬上限豁免资格：
 // critical/high（及未标定历史）始终豁免，medium 仅在显式关联 open goal 时豁免，low/info 不豁免。
-func ConfirmedFindingIsBreakthroughParent(severity string, goalLinked bool) bool {
-	switch NormalizeFindingSeverityTier(severity) {
-	case "high":
-		return true
-	case "medium":
-		return goalLinked
-	default:
-		return false
-	}
+func ConfirmedFindingIsBreakthroughParent(severity string, _ bool) bool {
+	// Medium findings are clues, not capability progress. They never unlock the
+	// hard-cap exemption; only high/critical findings do.
+	return NormalizeFindingSeverityTier(severity) == "high"
 }
 
 // ValidFindingStatus reports whether s is a known triage state.

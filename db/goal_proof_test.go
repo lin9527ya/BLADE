@@ -183,7 +183,7 @@ func TestProveGoalAcceptsDirectSourceEvidenceAndCountsSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := d.Exploration(main.ExplorationID)
-	goal, err := es.AddGoal(map[string]any{"text": "复用上游凭据"}, "planner")
+	goal, err := es.AddGoal(map[string]any{"text": "复用上游结论"}, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -65,11 +65,16 @@ type frontierBudgetInfo struct {
 	BreadthDeficit       int    `json:"breadth_deficit"`
 	BreadthReason        string `json:"breadth_reason,omitempty"`
 	// 目标缺口：没有 open/running 关联意图的 open goal。缺口是附加优先级，不是全局关闭广度。
-	GoalGapCount     int     `json:"goal_gap_count"`
-	GoalGapIDs       []int64 `json:"goal_gap_ids,omitempty"`
-	GoalWaitingOnly  int     `json:"goal_waiting_only_count"`
-	BlockedGoalCount int     `json:"blocked_goal_count"`
-	BlockedGoalIDs   []int64 `json:"blocked_goal_ids,omitempty"`
+	GoalGapCount         int     `json:"goal_gap_count"`
+	GoalGapIDs           []int64 `json:"goal_gap_ids,omitempty"`
+	GoalWaitingOnly      int     `json:"goal_waiting_only_count"`
+	BlockedGoalCount     int     `json:"blocked_goal_count"`
+	BlockedGoalIDs       []int64 `json:"blocked_goal_ids,omitempty"`
+	CapabilityAccess     int     `json:"capability_access"`
+	CapabilityCredential int     `json:"capability_credential"`
+	CapabilityFoothold   int     `json:"capability_foothold"`
+	CapabilityInfo       int     `json:"capability_info"`
+	CapabilityBottleneck bool    `json:"capability_bottleneck"`
 }
 
 func computeIdleWorkers(workers, running, claimable int) int {
@@ -210,6 +215,25 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	if n, gerr := t.ts.CountBlockedGoals(); gerr == nil {
 		info.BlockedGoalCount = n
 	}
+	if all, gerr := t.ts.ListByKind(db.KindGoal, 100); gerr == nil {
+		ids := make([]int64, 0, len(all))
+		for _, g := range all {
+			if g != nil && g.State == "open" {
+				ids = append(ids, g.ID)
+			}
+		}
+		if cp, cerr := t.ts.GoalCapabilityProgress(ids); cerr == nil {
+			for _, c := range cp {
+				info.CapabilityAccess += c.Capabilities["access"]
+				info.CapabilityCredential += c.Capabilities["credential"]
+				info.CapabilityFoothold += c.Capabilities["foothold"]
+				info.CapabilityInfo += c.InfoFacts
+				if c.Gap {
+					info.CapabilityBottleneck = true
+				}
+			}
+		}
+	}
 	if counts, cerr := t.ts.LiveRouteIntentCounts(); cerr == nil {
 		reserve, liveRoutes, dominantLive, dominantRoute, deficit := computeBreadthState(info.Workers, counts, info.IdleWorkers)
 		info.BreadthReserve = reserve
@@ -256,6 +280,11 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		"goal_gap_count":          b.GoalGapCount,
 		"goal_waiting_only_count": b.GoalWaitingOnly,
 		"blocked_goal_count":      b.BlockedGoalCount,
+		"capability_access":       b.CapabilityAccess,
+		"capability_credential":   b.CapabilityCredential,
+		"capability_foothold":     b.CapabilityFoothold,
+		"capability_info":         b.CapabilityInfo,
+		"capability_bottleneck":   b.CapabilityBottleneck,
 	}
 	if len(b.GoalGapIDs) > 0 {
 		m["goal_gap_ids"] = b.GoalGapIDs

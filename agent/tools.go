@@ -2865,8 +2865,12 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			}
 			// Legacy standalone finding nodes have no findings row; their node
 			// state is the only signal left, so treat state=confirmed as confirmed.
+			// Medium findings are clues, not capability progress: they may be
+			// recorded, but they must not unlock the hard-cap/route-backlog bypass
+			// for a capability goal (or any goal). Only high/critical findings and
+			// active footholds/credentials count as breakthroughs.
 			if (status == "" && n.State == "confirmed" || db.FindingConfirmedForDisplay(status)) &&
-				db.ConfirmedFindingIsBreakthroughParent(severity, goalID > 0) {
+				db.ConfirmedFindingIsBreakthroughParent(severity, false) {
 				breakthroughParent = true
 			} else {
 				hasNonBreakthroughFindingParent = true
@@ -3417,6 +3421,7 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 			}
 			progress, _ := t.ts.GoalProgressFor(ids)
 			drift, _ := t.ts.GoalDriftFor(ids)
+			capProgress, _ := t.ts.GoalCapabilityProgress(ids)
 			blockedMap, _ := t.ts.GoalOpenPrerequisites(ids)
 			gapSet := map[int64]bool{}
 			if gaps, gerr := t.ts.OpenGoalGapIDs(64); gerr == nil {
@@ -3454,6 +3459,16 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 					row["ready"] = true
 				}
 				row["starving"] = gapSet[g.ID]
+				if cp, ok := capProgress[g.ID]; ok {
+					row["requires_capability"] = cp.RequiresCapability
+					if len(cp.Capabilities) > 0 {
+						row["capabilities"] = cp.Capabilities
+					}
+					row["capability_gap"] = cp.Gap
+					if cp.InfoFacts > 0 {
+						row["capability_info_facts"] = cp.InfoFacts
+					}
+				}
 				if p.Acceptance != "" {
 					row["acceptance"] = clipLine(p.Acceptance, 300)
 				}

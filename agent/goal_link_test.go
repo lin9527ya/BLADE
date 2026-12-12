@@ -249,16 +249,15 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 		t.Fatalf("expected unlinked medium finding child to be blocked at hardCap, got: %s", medUnlinkedOut)
 	}
 
-	// Confirmed medium finding explicitly linked to an open goal bypasses hardCap —
-	// but the goal link must be host-verified: attach it to a fact yielded by a
-	// goal branch, so GoalBranchReachability can trace it.
+	// Confirmed medium finding remains a clue, not capability progress: even with
+	// a host-verified goal branch it must not bypass hardCap.
 	branchFact, err := ts.AddFactGraph(map[string]any{"summary": "后台入口已确认"}, "worker", nil, seed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	medLinkedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"围绕目标的中危验证","goal_id":%d,"parent_ids":[%d,%d],"priority":5}`, goalID, medNode, branchFact))
-	if !strings.HasPrefix(medLinkedOut, "intent created:") {
-		t.Fatalf("expected goal-linked medium finding child to bypass hardCap, got: %s", medLinkedOut)
+	if !strings.Contains(medLinkedOut, "硬上限") {
+		t.Fatalf("expected goal-linked medium finding child to stay at hardCap, got: %s", medLinkedOut)
 	}
 
 	// Confirmed high finding bypasses hardCap unconditionally.

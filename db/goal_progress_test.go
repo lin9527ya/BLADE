@@ -121,7 +121,7 @@ func TestFindingSignalsSeparateConfirmedCandidatesAndClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sig.AncestryBonus[confirmedIntent] != 140 || sig.AncestryBonus[candidateIntent] != 40 || sig.AncestryBonus[pendingIntent] != 20 || sig.AncestryBonus[closedIntent] != 0 {
+	if sig.AncestryBonus[confirmedIntent] != 140 || sig.AncestryBonus[candidateIntent] != 10 || sig.AncestryBonus[pendingIntent] != 5 || sig.AncestryBonus[closedIntent] != 0 {
 		t.Fatalf("ancestry=%+v", sig.AncestryBonus)
 	}
 	card, err := es.RouteScorecard(10)

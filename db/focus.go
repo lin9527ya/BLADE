@@ -584,9 +584,9 @@ func confirmedFindingSeverityExpr(findingAlias, nodeAlias string) string {
 func confirmedFindingAncestryBonus(severity string) float64 {
 	switch NormalizeFindingSeverityTier(severity) {
 	case "low":
-		return 30
+		return 0
 	case "medium":
-		return 80
+		return 20
 	default:
 		return 140
 	}
@@ -621,7 +621,12 @@ yields AS (
     COUNT(*) FILTER (WHERE dst.kind='foothold' AND dst.state='active') AS footholds,
     COUNT(*) FILTER (WHERE dst.kind='credential' AND dst.state='active') AS credentials,
     COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
-      AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0) AS capabilities
+      AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements_text(
+          CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END
+        ) AS en(value)
+        WHERE lower(btrim(en.value)) IN ('access','credential','foothold')
+      )) AS capabilities
   FROM exploration_edges e
   JOIN exploration_nodes dst ON dst.id=e.dst_id AND dst.exploration_id=e.exploration_id
   LEFT JOIN LATERAL (
@@ -640,14 +645,13 @@ SELECT r.route,
   COUNT(*) FILTER (WHERE r.state='negative') AS negative,
   COALESCE(SUM(y.findings),0)::int AS findings,
   COALESCE(SUM(y.high_findings),0)::int AS high_findings,
-  COALESCE(SUM(y.medium_findings),0)::int AS medium_findings,
   COALESCE(SUM(y.footholds),0)::int AS footholds,
   COALESCE(SUM(y.credentials),0)::int AS credentials,
   COALESCE(SUM(y.capabilities),0)::int AS capabilities
 FROM routed r
 LEFT JOIN yields y ON y.intent_id=r.id
 GROUP BY r.route
-ORDER BY (COALESCE(SUM(y.high_findings),0)*3 + COALESCE(SUM(y.footholds),0)*3 + COALESCE(SUM(y.credentials),0)*2 + COALESCE(SUM(y.medium_findings),0) + COALESCE(SUM(y.capabilities),0)) DESC,
+ORDER BY (COALESCE(SUM(y.high_findings),0)*3 + COALESCE(SUM(y.footholds),0)*3 + COALESCE(SUM(y.credentials),0)*2 + COALESCE(SUM(y.capabilities),0)) DESC,
          (COUNT(*) FILTER (WHERE r.state IN ('open','running'))) DESC,
          intents DESC, r.route
 LIMIT $2`, s.expID, limit, ParkReasonFocus)
@@ -658,15 +662,15 @@ LIMIT $2`, s.expID, limit, ParkReasonFocus)
 	out := make([]RouteScoreStat, 0, limit)
 	for rows.Next() {
 		var r RouteScoreStat
-		var highFindings, mediumFindings int
+		var highFindings int
 		if err := rows.Scan(&r.Route, &r.Intents, &r.Open, &r.Running, &r.PausedDeferred,
-			&r.Done, &r.NoOutput, &r.Negative, &r.Findings, &highFindings, &mediumFindings, &r.Footholds, &r.Credentials, &r.Capabilities); err != nil {
+			&r.Done, &r.NoOutput, &r.Negative, &r.Findings, &highFindings, &r.Footholds, &r.Credentials, &r.Capabilities); err != nil {
 			return nil, err
 		}
 		switch {
 		case highFindings+r.Footholds+r.Credentials > 0:
 			r.ROIHint = "high_yield"
-		case mediumFindings+r.Capabilities > 0:
+		case r.Capabilities > 0:
 			r.ROIHint = "promising"
 		case r.Done >= 3 && r.NoOutput+r.Negative == r.Done:
 			r.ROIHint = "stalled"
@@ -918,10 +922,10 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 			case FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed"):
 				bonus = confirmedFindingAncestryBonus(findingSeverity)
 			case findingStatus == FindingOpenProofGap:
-				// A candidate is worth verifying, not worth treating as a breakthrough.
-				bonus = 40
+				// An unresolved candidate is not progress toward a capability goal.
+				bonus = 10
 			case findingStatus == FindingPending || findingStatus == FindingInProgress:
-				bonus = 20
+				bonus = 5
 			}
 		case KindFoothold, KindCredential:
 			if state == StateLootActive {
@@ -939,8 +943,25 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 					Enables  []string `json:"enables"`
 				}
 				_ = json.Unmarshal(raw, &p)
-				if p.Polarity != "negative" && (len(p.Enables) > 0 || strings.EqualFold(p.Origin, "proposal")) {
-					bonus = 80
+				if p.Polarity != "negative" {
+					hasCapability := false
+					hasSurface := false
+					for _, en := range p.Enables {
+						if CapabilityProgressEnable(en) {
+							hasCapability = true
+						}
+						if strings.EqualFold(strings.TrimSpace(en), "surface") {
+							hasSurface = true
+						}
+					}
+					switch {
+					case hasCapability:
+						bonus = 80
+					case hasSurface:
+						bonus = 20
+					case strings.EqualFold(p.Origin, "proposal"):
+						bonus = 40
+					}
 				}
 			}
 		}
@@ -971,10 +992,13 @@ yields AS (
       (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`)
         AND `+dstSevExpr+` NOT IN ('medium','low','info','informational'))
       OR (dst.kind IN ('foothold','credential') AND dst.state='active')) AS breakthroughs,
-    COUNT(*) FILTER (WHERE
-      (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`) AND `+dstSevExpr+` = 'medium')
-      OR (dst.kind='fact' AND dst.state='confirmed'
-        AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END), 0) > 0)) AS capabilities,
+    COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
+      AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements_text(
+          CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END
+        ) AS en(value)
+        WHERE lower(btrim(en.value)) IN ('access','credential','foothold')
+      )) AS capabilities,
     COUNT(*) FILTER (WHERE
       (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`))
       OR (dst.kind IN ('foothold','credential') AND dst.state='active')
