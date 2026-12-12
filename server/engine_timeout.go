@@ -50,7 +50,164 @@ const (
 	// woken, and the per-goal re-wake period afterwards (throttle, not a
 	// heartbeat). var for tests, which cannot wait ten minutes.
 	defaultGoalGapWakeAfter = 10 * time.Minute
+	// driftSweepInterval is the fallback cadence of the goal-drift corrector.
+	// Unlike goal_gap it watches goals that *are* producing work, just the wrong
+	// kind (info/surface/medium instead of access/credential/foothold).
+	driftSweepInterval = 30 * time.Second
 )
+
+// Drift correction thresholds. vars so tests can shrink them.
+var (
+	driftWakeAfter   = 2 * time.Minute
+	driftRewakeAfter = 10 * time.Minute
+	// driftMinCheckInterval bounds event-driven assessments: worker settles can
+	// be frequent, and the assessment runs several read queries.
+	driftMinCheckInterval = 10 * time.Second
+)
+
+// driftCorrectionState is the per-task clock. The signature intentionally uses
+// only reason kinds and goal ids — never counts that change with every info fact,
+// which would reset "since" forever and never fire.
+type driftCorrectionState struct {
+	sig       string
+	since     time.Time
+	last      time.Time
+	lastCheck time.Time
+	wakes     int
+}
+
+type driftCorrectionTracker struct {
+	mu sync.Mutex
+	st driftCorrectionState
+}
+
+// maybeWakeDriftCorrection evaluates one task and, when the same drift signature
+// has persisted past driftWakeAfter (and the re-wake cooldown elapsed), queues a
+// single drift_correction trigger for the next planner round. It never mutates
+// the graph; the Planner remains free to park/retire or change route itself.
+func (e *Engine) maybeWakeDriftCorrection(t *Task) {
+	if e == nil || t == nil || t.Store == nil {
+		return
+	}
+	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
+		return
+	}
+	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		return
+	}
+	v, _ := e.driftSeen.LoadOrStore(t.ID, &driftCorrectionTracker{})
+	tr, _ := v.(*driftCorrectionTracker)
+	if tr == nil {
+		return
+	}
+	now := time.Now()
+	tr.mu.Lock()
+	if !tr.st.lastCheck.IsZero() && now.Sub(tr.st.lastCheck) < driftMinCheckInterval {
+		tr.mu.Unlock()
+		return
+	}
+	tr.st.lastCheck = now
+	tr.mu.Unlock()
+
+	assess, err := t.Store.DriftCorrectionFor(8)
+	if err != nil {
+		log.Printf("[drift] task %s assess: %v", t.ID, err)
+		return
+	}
+	// The task may have paused/ended while the assessment query ran.
+	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
+		return
+	}
+	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		return
+	}
+
+	sig := driftCorrectionSignature(assess)
+	tr.mu.Lock()
+	if !assess.Active {
+		tr.st.sig = ""
+		tr.st.since = time.Time{}
+		tr.st.wakes = 0
+		tr.mu.Unlock()
+		return
+	}
+	if sig != tr.st.sig {
+		tr.st.sig = sig
+		tr.st.since = now
+		tr.mu.Unlock()
+		return
+	}
+	if tr.st.since.IsZero() {
+		tr.st.since = now
+		tr.mu.Unlock()
+		return
+	}
+	if now.Sub(tr.st.since) < driftWakeAfter {
+		tr.mu.Unlock()
+		return
+	}
+	if !tr.st.last.IsZero() && now.Sub(tr.st.last) < driftRewakeAfter {
+		tr.mu.Unlock()
+		return
+	}
+	tr.st.last = now
+	tr.st.wakes++
+	wakes := tr.st.wakes
+	tr.mu.Unlock()
+
+	detail := formatDriftCorrectionDetail(assess, wakes)
+	log.Printf("[drift] task %s wake planner (第 %d 次): %s", t.ID, wakes, detail)
+	if e.m != nil {
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "drift_correction", Summary: detail})
+	}
+	t.NotifyDriftCorrection(detail)
+}
+
+func driftCorrectionSignature(a db.DriftCorrectionAssessment) string {
+	var b strings.Builder
+	for _, r := range a.Reasons {
+		b.WriteString("t:")
+		b.WriteString(r)
+		b.WriteByte(';')
+	}
+	for _, g := range a.Goals {
+		b.WriteString("g")
+		b.WriteString(strconv.FormatInt(g.GoalID, 10))
+		b.WriteByte(':')
+		for i, r := range g.Reasons {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(r)
+		}
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+func formatDriftCorrectionDetail(a db.DriftCorrectionAssessment, wakes int) string {
+	var b strings.Builder
+	b.WriteString("检测到能力目标持续产出错误类型的证据：")
+	for _, g := range a.Goals {
+		age := "从未有证明证据"
+		if g.LastEvidenceAge >= 0 {
+			age = fmt.Sprintf("最近证据 %d 分钟前", g.LastEvidenceAge)
+		}
+		fmt.Fprintf(&b, "goal-%d「%s」info/surface=%d，medium finding=%d，high finding=%d，access/credential/foothold 事实=%d，foothold=%d，credential=%d，%s，直接零产出分支=%d（%s）；",
+			g.GoalID, clipGapText(g.Text, 60), g.InfoFacts, g.MediumFindings, g.HighFindings, g.CapabilityFacts, g.Footholds, g.Credentials, age, g.DirectNoYield, strings.Join(g.Reasons, ","))
+	}
+	for _, r := range a.Reasons {
+		if r == "off_goal_yield_share" {
+			fmt.Fprintf(&b, "任务级：未绑定目标的 live 意图 %d 条，未绑定分支产出了 %d/%d 条证据（%.0f%%）；",
+				a.OffGoalLiveIntents, int(a.UnlinkedYieldShare*float64(a.YieldedFacts)+0.5), a.YieldedFacts, a.UnlinkedYieldShare*100)
+		}
+	}
+	fmt.Fprintf(&b, "这是第 %d 次纠偏。", wakes)
+	if wakes >= 2 {
+		b.WriteString("连续纠偏仍未出现能力证据：不要重复同一审计路线，考虑 abandon_goal 或更换利用链，并在计划中说明当前路线为何无法产出 access/credential/foothold。")
+	}
+	return b.String()
+}
 
 // ---------- settling 状态 ----------
 
@@ -134,6 +291,7 @@ func (e *Engine) taskDeadline(t *Task) int64 {
 // plannerLoop, workerDispatcher and deadlineCoordinator resume instead of being
 // stranded behind the previous terminal settling latch.
 func (e *Engine) resetTerminalRevival(taskID string) {
+	e.driftSeen.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.goalDrainIntents.Delete(taskID)
 	e.coordStarted.Delete(taskID)
@@ -258,6 +416,7 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	var lastBlockedSweep time.Time // 零值 → 首轮立即扫一次；签名变化才唤醒 planner
 	var lastRaceSweep time.Time    // 同上，赛马崩溃窗口修复
 	var lastGoalGapSweep time.Time // 同上，目标断粮检查
+	var lastDriftSweep time.Time   // 同上，能力目标偏离检查
 	for {
 		select {
 		case <-ctx.Done():
@@ -325,6 +484,12 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if time.Since(lastGoalGapSweep) >= goalGapSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
 			lastGoalGapSweep = time.Now()
 			e.sweepStarvingGoals(t)
+		}
+		// 能力目标偏离检查：目标有产出但产出类型不对（info/surface/medium），
+		// 或大量产出走未绑定目标分支。按签名+冷却唤醒，不是周期心跳。
+		if time.Since(lastDriftSweep) >= driftSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
+			lastDriftSweep = time.Now()
+			e.maybeWakeDriftCorrection(t)
 		}
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；
@@ -585,6 +750,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, why string, fallback s
 		e.cancelWatchersForTask(t.ID)
 		e.completionWarn.Delete(t.ID)
 		e.blockedSignature.Delete(t.ID)
+		e.driftSeen.Delete(t.ID)
 		e.budgetStage.Delete(t.ID)
 		e.notifyTaskSettled(t.ID)
 		e.emitPrunedIntentsOnGoalDone(t, pruned)

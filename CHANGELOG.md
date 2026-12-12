@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 主动纠偏：能力目标持续产出 info/medium 时唤醒 Planner
+
+0.9.49 把“进展”收紧到 access/credential/foothold/high finding，但读模型仍是被动的：Planner 继续围绕 medium 可达性/形状审计派意图时，只有 `standby_deficit` 和每轮提示，没有主动纠偏事件。
+
+- **漂移读模型**：新增 `DriftCorrectionFor`，只检查能力缺口目标（`RequiresCapability && Gap`），识别 `info_only`、`medium_only`、`no_live_progress`、`evidence_stale`，并统计未绑定目标分支的产出占比；`GoalCapabilityProgress` 增加 `MediumFindings`（不改变 Gap 语义）。
+- **每任务纠偏状态机**：`server/engine_timeout.go` 新增 `maybeWakeDriftCorrection`，同签名持续 `driftWakeAfter` 才唤醒，`driftRewakeAfter` 内不重复；worker 结算/finding 通过 `driftDirty` 触发立即评估，协调器 30 秒兜底。连续纠偏无效时在 detail 中升级措辞。
+- **Planner 强提示**：新增 `drift_correction` 触发（优先级 3），要求停止新增 info/surface/medium 审计、先 `reprioritize_intents` 处理偏离支线、为每个能力缺口目标给出能产生 access/credential/foothold 的下一跳；`renderGoalGapNote` 同时常驻显示 info 与 capability 的计数失衡。
+- **边界**：不自动 park/retire/drop，不自动改目标或节点状态，不改变 goal gap/proof/前置语义；纠偏只影响 Planner 的下一轮决策。
+
 ## [0.9.48] - 2026-12-12
 
 ### 目标前置：后置目标不再伪装成“缺口”

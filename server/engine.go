@@ -193,8 +193,11 @@ type Engine struct {
 	// 必须按任务隔离：Engine 是共享的，若只用一张 map，任务 A 的扫描会把任务 B
 	// 的条目当成"已不 starving"清掉。
 	goalGapSeen sync.Map // taskID -> *goalGapTracker
-	egressMu    sync.Mutex
-	egressHits  map[string][]time.Time
+	// driftSeen 纠偏检查器状态：taskID -> *driftCorrectionTracker。按任务隔离，
+	// 避免一个任务的扫描清掉另一个任务的时钟。
+	driftSeen  sync.Map
+	egressMu   sync.Mutex
+	egressHits map[string][]time.Time
 	// egressRotating 按任务出口组串行：同组只允许一个切换，不同组可以并行。
 	egressRotating map[string]bool
 	// rotateEgressHook 仅测试注入：默认走 e.m.RotateEgress（真实 Clash 控制器）。
@@ -544,6 +547,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.egressWarn.Delete(taskID)
 	e.egressRecovery.Delete(taskID)
 	e.blockedSignature.Delete(taskID)
+	e.driftSeen.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.decomposing.Delete(taskID)
 	e.settling.Delete(taskID)
@@ -1933,6 +1937,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			t.NotifyWorkers()
 		}
 		e.endPlannerRun(t.ID, roundSeq, roundCancel)
+		// 事件驱动纠偏：worker 结算/finding 刚被本轮消费，能力目标若继续只产
+		// info/medium，立刻评估一次；签名+冷却保证不会每轮重复唤醒。
+		if err == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) && !e.isSettling(t.ID) && t.takeDriftDirty() {
+			e.maybeWakeDriftCorrection(t)
+		}
 		if leftover := e.drainAllPlannerSteer(t.ID); len(leftover) > 0 && !stoppedByUser && !contextReset && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
 			t.NotifyUrgentTrigger(agent.TriggerEvent{
 				Kind:         "human_chat",

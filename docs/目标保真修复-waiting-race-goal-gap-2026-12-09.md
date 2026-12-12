@@ -58,3 +58,38 @@
 - 新增测试：`db/goal_proof_predicates_test.go`、`agent/goalmet_test.go` 的 no-intent/external/capability/coverage 用例、`server/goals_test.go` 覆盖目标百分比。
 
 验证：`go test ./db ./agent ./server` 全量通过；`go vet ./...`、`gofmt -l` 通过。
+
+## 第三批：主动纠偏（0.9.50）
+
+前两批把能力目标的进展定义和目标缺口读模型收紧后，Planner 仍可能在“有产出”时继续走错：能力目标只有 info/surface 事实或 medium 访问控制发现，`standby_deficit` 又诱导补信息审计。被动读模型不会叫醒 Planner，因此增加主动纠偏层。
+
+### 触发
+
+- **事件**：worker 结算意图、报告 finding、人工确认 finding 时，`Task.driftDirty` 置位；下一轮规划结束后立即评估一次，不等待定时器。
+- **定时**：每任务 `deadlineCoordinator` 每 30 秒兜底评估一次；事件评估有 10 秒最小间隔，避免每轮查库。
+- 两者都走 `Engine.maybeWakeDriftCorrection`，按任务隔离状态，不新增全局心跳。
+
+### 判定
+
+只检查 `RequiresCapability && Gap` 的 open goal：
+
+- `info_only`：目标分支有 confirmed info/surface 事实；
+- `medium_only`：有 confirmed medium finding、没有 high/critical；
+- `no_live_progress`：目标无 live 分支或有直接零产出分支；
+- `evidence_stale`：目标创建 ≥ 10 分钟且最近证明证据 ≥ 15 分钟（无证明时用目标年龄）；
+- 任务级 `off_goal_yield_share`：存在上述能力缺口目标，且未绑定目标分支产出占比 ≥ 50%（至少 4 条产出）。
+
+跳过 blocked goal；跳过纯无 live 且无 info/medium 的目标（那是 `goal_gap` 的职责）；非能力目标（报告/覆盖）不参与。
+
+### 状态机
+
+- 首次观测只开始计时；同签名（reason 集合 + goal ids，不含会随每条事实变化的计数）持续 `driftWakeAfter` 后唤醒一次；
+- 唤醒后 `driftRewakeAfter` 内不重复；连续多次纠偏仍在漂移时，detail 升级为“考虑 abandon_goal 或更换利用链”；
+- 出现 access/credential/foothold 或 high finding 后 assessment 立即 inactive，状态清空；
+- 任务暂停/终态/收尾不评估；终态清理 `driftSeen`，避免复活任务沿用旧时钟。
+
+### 提示
+
+`drift_correction` 触发以优先级 3 进入下一轮，渲染为强指令：禁止新增只产出 info/surface/medium 的审计、不得用它们填 standby/广度、先用 `reprioritize_intents` 处理偏离支线、每个能力缺口目标给出能产生 access/credential/foothold 的具体下一跳或说明缺什么证据。`renderGoalGapNote` 同时常驻显示“已有 N 条 info/surface，capability 合计 0 条”，即使本轮不是纠偏唤醒也能看到。
+
+纠偏只改规划方向，不自动 park/retire/drop、不自动证明/放弃目标、不改变 proof、前置或能力判定语义。

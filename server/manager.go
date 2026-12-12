@@ -128,8 +128,12 @@ type Task struct {
 	pendingDropped           int
 	runningHint              atomic.Int32
 	claimableHint            atomic.Int32
-	workerCapHint            atomic.Int32
-	urgentWake               atomic.Bool
+	// driftDirty marks that a worker settle/finding happened since the last
+	// active drift assessment; plannerLoop consumes it after a round so the
+	// corrector does not have to wait for the 30s coordinator sweep.
+	driftDirty    atomic.Bool
+	workerCapHint atomic.Int32
+	urgentWake    atomic.Bool
 	// focusCheckedAt (unix 秒) 限制 focus 生命周期检查的频率：dispatcher 的 800ms
 	// ticker 每次都调，但真正读 focus 的 DB 查询每 focusCheckEvery 才做一次。
 	focusCheckedAt atomic.Int64
@@ -3680,6 +3684,7 @@ func (t *Task) HasUrgentTrigger() bool {
 // cannot tell "done" from "nothing was written", which are opposite signals for
 // the next round. Mid-priority completion events use leading-edge + 5s coalescing.
 func (t *Task) NotifyDone(intentID int64, state string) {
+	t.markDriftDirty()
 	if intentID <= 0 {
 		t.Notify()
 		return
@@ -3740,9 +3745,34 @@ func (t *Task) NotifyGoalGap(detail string) {
 	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "goal_gap", Detail: detail})
 }
 
+// NotifyDriftCorrection wakes the planner because a capability goal keeps
+// producing info/medium output instead of access/credential/foothold evidence.
+// Like goal_gap this is a platform observation, not an operator message, so it
+// is debounced rather than urgent.
+func (t *Task) NotifyDriftCorrection(detail string) {
+	if t == nil || strings.TrimSpace(detail) == "" {
+		return
+	}
+	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "drift_correction", Detail: detail})
+}
+
+// markDriftDirty records a worker settle/finding for the event-driven arm of the
+// drift corrector. It is intentionally cheap and never blocks.
+func (t *Task) markDriftDirty() {
+	if t != nil {
+		t.driftDirty.Store(true)
+	}
+}
+
+// takeDriftDirty consumes the pending event flag exactly once.
+func (t *Task) takeDriftDirty() bool {
+	return t != nil && t.driftDirty.CompareAndSwap(true, false)
+}
+
 // NotifyFinding records that a worker reported a finding on intentID (summary),
 // then wakes the planner immediately — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
+	t.markDriftDirty()
 	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 }
 
@@ -3753,6 +3783,7 @@ func (t *Task) NotifyFindingConfirmed(nodeID int64, summary string) {
 	if t == nil {
 		return
 	}
+	t.markDriftDirty()
 	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "finding", FactID: nodeID, Detail: summary})
 }
 

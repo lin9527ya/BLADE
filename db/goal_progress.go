@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 )
 
 // GoalBranchReachability reports whether any of the given candidate nodes can
@@ -250,6 +252,7 @@ type GoalCapabilityProgress struct {
 	RequiresCapability bool           `json:"requires_capability"`
 	Capabilities       map[string]int `json:"capabilities,omitempty"`
 	HighFindings       int            `json:"high_findings"`
+	MediumFindings     int            `json:"medium_findings"`
 	Footholds          int            `json:"footholds"`
 	Credentials        int            `json:"credentials"`
 	InfoFacts          int            `json:"info_facts"`
@@ -355,8 +358,11 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 			}
 		case KindFinding:
 			if FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed") {
-				if tier := NormalizeFindingSeverityTier(severity); tier == "high" || tier == "critical" {
+				switch NormalizeFindingSeverityTier(severity) {
+				case "high", "critical":
 					cp.HighFindings++
+				case "medium":
+					cp.MediumFindings++
 				}
 			}
 		case KindFoothold:
@@ -377,6 +383,158 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 		cp.Gap = cp.RequiresCapability && len(cp.Capabilities) == 0 && cp.HighFindings == 0 && cp.Footholds == 0 && cp.Credentials == 0
 		out[id] = cp
 	}
+	return out, nil
+}
+
+// DriftCorrectionGoal is one capability goal that keeps producing the wrong kind
+// of evidence: info/surface facts or medium findings instead of access,
+// credentials, a foothold or a high/critical confirmed finding.
+type DriftCorrectionGoal struct {
+	GoalID          int64
+	Text            string
+	InfoFacts       int
+	CapabilityFacts int
+	HighFindings    int
+	MediumFindings  int
+	Footholds       int
+	Credentials     int
+	LastEvidenceAge int // minutes, -1 = no proves edge yet
+	DirectNoYield   int
+	Reasons         []string
+}
+
+// DriftCorrectionAssessment is the read-only input for the active goal-drift
+// corrector. It is deliberately separate from starvation (goal_gap): a goal can
+// have plenty of live output and still drift when that output cannot become
+// capability evidence.
+type DriftCorrectionAssessment struct {
+	Active             bool
+	Goals              []DriftCorrectionGoal
+	Reasons            []string
+	OffGoalLiveIntents int
+	UnlinkedYieldShare float64
+	YieldedFacts       int
+}
+
+// DriftCorrectionFor identifies capability goals whose live branches keep
+// producing info/surface facts or medium findings, plus task-wide off-goal yield
+// skew. It never mutates the graph and never changes proof/scheduling semantics.
+func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessment, error) {
+	var out DriftCorrectionAssessment
+	if s == nil || s.db == nil {
+		return out, nil
+	}
+	if limit <= 0 {
+		limit = 8
+	}
+	nodes, err := s.ListByKind(KindGoal, 100)
+	if err != nil {
+		return out, err
+	}
+	ids := make([]int64, 0, len(nodes))
+	text := make(map[int64]string, len(nodes))
+	created := make(map[int64]time.Time, len(nodes))
+	for _, n := range nodes {
+		if n == nil || n.State != "open" {
+			continue
+		}
+		var payload struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(n.Payload, &payload)
+		ids = append(ids, n.ID)
+		text[n.ID] = strings.TrimSpace(payload.Text)
+		created[n.ID] = n.CreatedAt
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	caps, err := s.GoalCapabilityProgress(ids)
+	if err != nil {
+		return out, err
+	}
+	drifts, err := s.GoalDriftFor(ids)
+	if err != nil {
+		return out, err
+	}
+	const (
+		minGoalAge      = 5 * time.Minute
+		staleGoalAge    = 10 * time.Minute
+		staleEvidence   = 15 * time.Minute
+		offGoalShareMin = 0.5
+		minYieldedFacts = 4
+	)
+	now := time.Now()
+	for _, id := range ids {
+		cp := caps[id]
+		d := drifts[id]
+		if !cp.RequiresCapability || !cp.Gap || d.Blocked {
+			continue
+		}
+		age := now.Sub(created[id])
+		if age < minGoalAge {
+			continue
+		}
+		// A goal with no live branch and no wrong-type evidence is starvation's
+		// job (goal_gap), not this corrector's.
+		if d.NoLive && cp.InfoFacts == 0 && cp.MediumFindings == 0 {
+			continue
+		}
+		reasons := make([]string, 0, 4)
+		if cp.InfoFacts > 0 {
+			reasons = append(reasons, "info_only")
+		}
+		if cp.MediumFindings > 0 && cp.HighFindings == 0 {
+			reasons = append(reasons, "medium_only")
+		}
+		if d.NoLive || d.DirectNoYield > 0 {
+			reasons = append(reasons, "no_live_progress")
+		}
+		evidenceAge := d.LastEvidenceAgeMinutes
+		if evidenceAge < 0 {
+			evidenceAge = int(age / time.Minute)
+		}
+		if age >= staleGoalAge && time.Duration(evidenceAge)*time.Minute >= staleEvidence {
+			reasons = append(reasons, "evidence_stale")
+		}
+		if len(reasons) == 0 {
+			continue
+		}
+		capFacts := 0
+		for _, n := range cp.Capabilities {
+			capFacts += n
+		}
+		sort.Strings(reasons)
+		out.Goals = append(out.Goals, DriftCorrectionGoal{
+			GoalID:          id,
+			Text:            text[id],
+			InfoFacts:       cp.InfoFacts,
+			CapabilityFacts: capFacts,
+			HighFindings:    cp.HighFindings,
+			MediumFindings:  cp.MediumFindings,
+			Footholds:       cp.Footholds,
+			Credentials:     cp.Credentials,
+			LastEvidenceAge: evidenceAge,
+			DirectNoYield:   d.DirectNoYield,
+			Reasons:         reasons,
+		})
+		if len(out.Goals) >= limit {
+			break
+		}
+	}
+	share, yielded, serr := s.UnlinkedYieldShare()
+	if serr == nil {
+		out.UnlinkedYieldShare = share
+		out.YieldedFacts = yielded
+	}
+	if n, nerr := s.CountIntentsWithoutGoal(); nerr == nil {
+		out.OffGoalLiveIntents = n
+	}
+	if len(out.Goals) > 0 && out.YieldedFacts >= minYieldedFacts && out.UnlinkedYieldShare >= offGoalShareMin {
+		out.Reasons = append(out.Reasons, "off_goal_yield_share")
+	}
+	sort.Slice(out.Goals, func(i, j int) bool { return out.Goals[i].GoalID < out.Goals[j].GoalID })
+	out.Active = len(out.Goals) > 0
 	return out, nil
 }
 

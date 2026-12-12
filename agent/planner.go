@@ -759,6 +759,18 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 				detail = "等待重新领取"
 			}
 			eb.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）已退回 open 等待 worker 续跑：%s —— 它的产出尚未结算，不要当成已完成，也不要重复派同一方向。", ev.IntentID, intentSummary(ts, ev.IntentID), detail))
+		case "drift_correction":
+			// 平台自动纠偏：不是图变了，也不是人工提示，而是"有产出但产出类型
+			// 持续错误"。它必须明确到可执行动作，否则模型只会再写一段总结。
+			detail := strings.TrimSpace(ev.Detail)
+			if detail == "" {
+				detail = "能力目标持续只有 info/surface/medium 产出，没有 access/credential/foothold 证据"
+			}
+			eb.WriteString("\n- 【偏离纠偏（平台自动检测，不是人工提示）】" + detail + "\n" +
+				"  本轮落地要求：① 禁止新增只产出 info/surface/medium 的审计意图，也不得用它们填 standby 或凑广度；" +
+				"② 先用 reprioritize_intents 把围绕同一条 medium 发现/同一形状审计的支线 park 或 retire，最多保留一条复核；" +
+				"③ 每个能力缺口目标至少给出一条能产生 access/credential/foothold 的具体下一跳（利用链、凭据复用、提权、横向），或在没有路径时说明缺什么证据/前置；" +
+				"④ 连续多次纠偏仍无能力证据时，考虑 abandon_goal 或更换路线，不要重复同一审计路线；不得自动证明/放弃目标或改节点状态。")
 		default: // "done"
 			head := fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束", ev.IntentID, intentSummary(ts, ev.IntentID))
 			if ev.State != "" {
@@ -1592,7 +1604,12 @@ func renderGoalGapNote(bb map[string]any) string {
 		note += fmt.Sprintf("；%d 个目标被前置阻塞（先推进前置，勿用文书/占位意图填缺口）", n)
 	}
 	if b, ok := budget["capability_bottleneck"].(bool); ok && b {
-		note += "；能力目标缺 access/credential/foothold（不是 info/覆盖/报告）：优先能产生能力证据的利用链，standby/广度不得用信息审计填充"
+		info, _ := budgetInt(budget["capability_info"])
+		access, _ := budgetInt(budget["capability_access"])
+		cred, _ := budgetInt(budget["capability_credential"])
+		foothold, _ := budgetInt(budget["capability_foothold"])
+		note += fmt.Sprintf("；能力目标缺 access/credential/foothold（已有 %d 条 info/surface，access/credential/foothold 合计 %d 条）：信息量不是进展，优先能产生能力证据的利用链，standby/广度不得用信息审计填充",
+			info, access+cred+foothold)
 	}
 	return note
 }
@@ -1964,7 +1981,7 @@ func TriggerPriority(kind string) int {
 	switch kind {
 	case "human_chat":
 		return 4
-	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "goal_gap", "hint", "finding", "contradiction", "scope_request", "race_won":
+	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "goal_gap", "drift_correction", "hint", "finding", "contradiction", "scope_request", "race_won":
 		return 3
 	// race_won：赛马已决出，同组兄弟被取消——这是结论级事件（等同 finding 的信息量），
 	// 立即可唤醒并入档，不必等下一批。
