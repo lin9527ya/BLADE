@@ -230,7 +230,7 @@ FROM generate_series(1, 125) AS gs`, task.ExplorationID); err != nil {
 
 	tools := NewToolSet(ts, "planner")
 	tools.SetTaskID(task.ID)
-	bb := tools.blackboardDeltaData(0, 20, "")
+	bb := tools.blackboardDeltaData(20, "")
 
 	for _, forbid := range []string{"cold_digests", "folded_intents", "related_tasks", "attention_status", "task", "campaign", "asset_scope"} {
 		if _, exists := bb[forbid]; exists {

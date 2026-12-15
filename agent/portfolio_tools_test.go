@@ -49,7 +49,7 @@ func TestReprioritizeAndFocusTools(t *testing.T) {
 
 	// Delta overview must surface priority, schedule, focus, budget, and scorecard.
 	ver, _ := ts.BlackboardVersion(t.Context())
-	delta := tools.blackboardDeltaData(0, 20, ver.Cursor())
+	delta := tools.blackboardDeltaData(20, ver.Cursor())
 	openRows, _ := delta["open_intents"].([]map[string]any)
 	if len(openRows) == 0 || openRows[0]["id"] != highID || openRows[0]["priority"] != 10 {
 		t.Fatalf("delta open_intents missing dispatch head / priority: %+v", delta["open_intents"])

@@ -65,7 +65,6 @@ type Planner struct {
 	hotSurface          string
 	hotExpID            int64
 	hotContextSeg       int
-	hotLastNodeCursor   int64
 	hotLastChangeCursor string
 	proxyAddr           string                  // recording proxy for WebFetch (empty = direct)
 	proxyCACert         string                  // recording proxy's CA cert path (HTTPS verify)
@@ -1448,7 +1447,6 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	var s *agentcore.Session
 	keepSession := false
 	useDelta := false
-	var prevNodeCursor int64
 	var prevChangeCursor string
 	notePrefix := ""
 	if resumePlannerSession() {
@@ -1458,15 +1456,14 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			_ = s.Resume(opts.SessionID)
 			notePrefix = "【注意】下方态势是本轮刚从探索图取的**权威快照**；历史消息里的旧态势只作背景，冲突时一律以本轮为准。\n\n"
 		}
-	} else if hs, hts, hexp, hnode, hchange := p.takeHotSession(); hs != nil && hts != nil {
+	} else if hs, hts, hexp, hchange := p.takeHotSession(); hs != nil && hts != nil {
 		s = hs
 		// 复用会话的工具闭包绑定的是热会话首轮的 ToolSet：本轮在那个对象上重装依赖并
 		// 重置轮级状态，后续的 quota / GoalMet / 写回统计才属于「本轮」。
 		tsx = hts
 		wireToolSet(tsx)
 		keepSession = true
-		if p.useBoundedView() && hexp == ts.ID() && len(s.Messages()) > 0 && llm.LastBoundaryIndex(s.Messages()) < 0 && (hnode > 0 || hchange != "") {
-			prevNodeCursor = hnode
+		if p.useBoundedView() && hexp == ts.ID() && len(s.Messages()) > 0 && llm.LastBoundaryIndex(s.Messages()) < 0 && hchange != "" {
 			prevChangeCursor = hchange
 			if p.shouldUseDelta() {
 				useDelta = true
@@ -1481,24 +1478,24 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	var bb map[string]any
 	situation := ""
 	if useDelta {
-		bb = tsx.blackboardDeltaData(prevNodeCursor, 30, prevChangeCursor)
+		bb = tsx.blackboardDeltaData(30, prevChangeCursor)
 		if resync, _ := bb["resync_required"].(bool); resync {
 			situation = renderGraphOverview(bb, true)
 		} else {
 			situation = renderGraphDeltaOverview(bb)
 		}
 	} else if p.useBoundedView() {
-		if keepSession && (prevNodeCursor > 0 || prevChangeCursor != "") {
-			bb = tsx.blackboardViewData(prevNodeCursor, 30, prevChangeCursor)
+		if keepSession && prevChangeCursor != "" {
+			bb = tsx.blackboardViewData(30, prevChangeCursor)
 		} else {
-			bb = tsx.blackboardViewData(0, 20)
+			bb = tsx.blackboardViewData(20)
 		}
 		situation = renderGraphOverview(bb, true)
 	} else {
 		bb = tsx.graphOverviewData() // 有界视图关闭：预取完整态势
 		situation = renderGraphOverview(bb, false)
 	}
-	nextNodeCursor, nextChangeCursor := extractBlackboardCursors(bb, prevNodeCursor, prevChangeCursor)
+	nextChangeCursor := extractBlackboardCursor(bb, prevChangeCursor)
 	budgetBanner := renderFrontierBudgetBanner(bb)
 	situational := renderTriggers(ts, triggers) + budgetBanner + situation
 	if tc.Final {
@@ -1552,7 +1549,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			adoptedCleanup = cleanup
 		}
 		staticOverhead := StaticOverheadTokens(opts.SystemPrompt, visibleToolSchemas(opts.Tools, opts.DeferredTools))
-		p.parkHotSessionWithOverhead(s, tsx, input, runText, ts.ID(), contextSeg, nextNodeCursor, nextChangeCursor, staticOverhead, adoptedCleanup)
+		p.parkHotSessionWithOverhead(s, tsx, input, runText, ts.ID(), contextSeg, nextChangeCursor, staticOverhead, adoptedCleanup)
 		if adoptedCleanup != nil {
 			releaseRoundResources = false
 		}
@@ -1703,44 +1700,42 @@ func (p *Planner) shouldUseDelta() bool {
 	return p.hotRounds%plannerFullReconcileEvery != 0
 }
 
-func extractBlackboardCursors(bb map[string]any, fallbackNode int64, fallbackChange string) (int64, string) {
+func extractBlackboardCursor(bb map[string]any, fallbackChange string) string {
 	if bb == nil {
-		return fallbackNode, fallbackChange
+		return fallbackChange
 	}
-	// Only the revision change feed advances the planner between rounds. The old
-	// node-id cursor is intentionally no longer read (it missed in-place updates).
 	changeCursor := fallbackChange
 	if c, ok := bb["change_cursor"].(string); ok && c != "" {
 		changeCursor = c
 	}
-	return fallbackNode, changeCursor
+	return changeCursor
 }
 
 // takeHotSession 取出可复用的热会话；没有 / 超轮数 / 超空闲 / 任务已暂停或删除时返回 nil。
-func (p *Planner) takeHotSession() (*agentcore.Session, *ToolSet, int64, int64, string) {
+func (p *Planner) takeHotSession() (*agentcore.Session, *ToolSet, int64, string) {
 	p.hotMu.Lock()
 	defer p.hotMu.Unlock()
 	// 没有配套 ToolSet 的热会话不可复用：它的工具闭包绑定在哪个对象上无从得知，
 	// 无法重置本轮额度（见 Plan 里 wireToolSet 的说明）。直接丢弃、走冷路径。
 	if p.hot == nil || p.hotTools == nil {
 		p.closeHotLocked()
-		return nil, nil, 0, 0, ""
+		return nil, nil, 0, ""
 	}
 	if p.hotRounds >= plannerHotMaxRounds || time.Since(p.hotLastUsed) > plannerHotIdleTTL {
 		p.closeHotLocked()
-		return nil, nil, 0, 0, ""
+		return nil, nil, 0, ""
 	}
-	return p.hot, p.hotTools, p.hotExpID, p.hotLastNodeCursor, p.hotLastChangeCursor
+	return p.hot, p.hotTools, p.hotExpID, p.hotLastChangeCursor
 }
 
 // parkHotSession 保留或折叠热会话作为下一轮的前缀：在安全窗口内不调用 Reset()，
 // 保留 Turn 1 完整黑板前缀及后续增量对话吃满 KV 缓存；超出消息/token 阈值时折叠并重置游标，
 // 让下轮重建干净基准快照，确保上下文体积始终有界。
-func (p *Planner) parkHotSession(s *agentcore.Session, tools *ToolSet, roundInput, lastText string, expID int64, contextSeg int, nextNodeCursor int64, nextChangeCursor string, cleanups ...func()) {
-	p.parkHotSessionWithOverhead(s, tools, roundInput, lastText, expID, contextSeg, nextNodeCursor, nextChangeCursor, 0, cleanups...)
+func (p *Planner) parkHotSession(s *agentcore.Session, tools *ToolSet, roundInput, lastText string, expID int64, contextSeg int, nextChangeCursor string, cleanups ...func()) {
+	p.parkHotSessionWithOverhead(s, tools, roundInput, lastText, expID, contextSeg, nextChangeCursor, 0, cleanups...)
 }
 
-func (p *Planner) parkHotSessionWithOverhead(s *agentcore.Session, tools *ToolSet, roundInput, lastText string, expID int64, contextSeg int, nextNodeCursor int64, nextChangeCursor string, staticOverhead int, cleanups ...func()) {
+func (p *Planner) parkHotSessionWithOverhead(s *agentcore.Session, tools *ToolSet, roundInput, lastText string, expID int64, contextSeg int, nextChangeCursor string, staticOverhead int, cleanups ...func()) {
 	if s == nil || tools == nil {
 		return
 	}
@@ -1754,7 +1749,6 @@ func (p *Planner) parkHotSessionWithOverhead(s *agentcore.Session, tools *ToolSe
 	if !withinWindow {
 		s.Reset()
 		s.AppendMessages(hotPrefixMessages(roundInput, lastText)...)
-		nextNodeCursor = 0
 		nextChangeCursor = ""
 	}
 	p.hotMu.Lock()
@@ -1770,7 +1764,6 @@ func (p *Planner) parkHotSessionWithOverhead(s *agentcore.Session, tools *ToolSe
 	p.hotLastUsed = time.Now()
 	p.hotExpID = expID
 	p.hotContextSeg = contextSeg
-	p.hotLastNodeCursor = nextNodeCursor
 	p.hotLastChangeCursor = nextChangeCursor
 }
 
@@ -2032,5 +2025,5 @@ func (p *Planner) closeHotLocked() {
 	}
 	p.hotCleanup = nil
 	p.hot, p.hotTools, p.hotRounds = nil, nil, 0
-	p.hotExpID, p.hotContextSeg, p.hotLastNodeCursor, p.hotLastChangeCursor = 0, 0, 0, ""
+	p.hotExpID, p.hotContextSeg, p.hotLastChangeCursor = 0, 0, ""
 }

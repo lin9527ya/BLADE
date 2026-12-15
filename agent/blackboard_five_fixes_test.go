@@ -244,7 +244,7 @@ func TestDeltaIntentSummaryPreservesBranchDimensions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := tools.blackboardDeltaData(0, 30, version.Cursor())
+	view := tools.blackboardDeltaData(30, version.Cursor())
 	rows, ok := view["open_intents"].([]map[string]any)
 	if !ok {
 		t.Fatalf("delta missing intent window: %v", view)
@@ -356,7 +356,7 @@ func TestCompleteLeadsKeepBoundedAddressablePreviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, view := range []map[string]any{tools.graphOverviewData(), tools.blackboardDeltaData(0, 20, version.Cursor())} {
+	for _, view := range []map[string]any{tools.graphOverviewData(), tools.blackboardDeltaData(20, version.Cursor())} {
 		rows, _ := view["recent_leads"].([]map[string]any)
 		if len(rows) != 12 || rows[0]["text_truncated"] != true || rows[0]["read_more"] == nil {
 			t.Fatal("overview should send addressable lead previews, not full long bodies")

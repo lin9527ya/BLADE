@@ -88,7 +88,7 @@ func TestBlackboardDeltaCoreAndWorkerSituationData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	delta := tools.blackboardDeltaData(0, 20, baseVer.Cursor())
+	delta := tools.blackboardDeltaData(20, baseVer.Cursor())
 	bb, _ := delta["blackboard"].(map[string]any)
 	if bb == nil || bb["incremental_delta"] != true {
 		t.Fatalf("expected incremental_delta=true, got %+v", bb)

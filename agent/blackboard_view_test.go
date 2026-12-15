@@ -110,10 +110,10 @@ func TestBlackboardProjectionReadMetadata(t *testing.T) {
 		goals  int
 		state  string
 	}{
-		{"initial", tools.blackboardViewData(0, 1), latest.Cursor(), 20, "truncated"},
-		{"forward", tools.blackboardViewData(0, 1, base.Cursor()), firstChange.Cursor(), 20, "truncated"},
-		{"delta", tools.blackboardDeltaData(0, 1, base.Cursor()), firstChange.Cursor(), goalCount, "complete"},
-		{"resync", tools.blackboardDeltaData(0, 1, stale.Cursor()), latest.Cursor(), 20, "truncated"},
+		{"initial", tools.blackboardViewData(1), latest.Cursor(), 20, "truncated"},
+		{"forward", tools.blackboardViewData(1, base.Cursor()), firstChange.Cursor(), 20, "truncated"},
+		{"delta", tools.blackboardDeltaData(1, base.Cursor()), firstChange.Cursor(), goalCount, "complete"},
+		{"resync", tools.blackboardDeltaData(1, stale.Cursor()), latest.Cursor(), 20, "truncated"},
 		{"detail", tools.graphOverviewData(), latest.Cursor(), goalCount, "complete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

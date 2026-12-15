@@ -90,7 +90,7 @@ func TestPlannerHotSessionOwnsToolResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.hotLastUsed = time.Now().Add(-plannerHotIdleTTL - time.Second)
-	if session, _, _, _, _ := p.takeHotSession(); session != nil || resources[2].closes.Load() != 1 {
+	if session, _, _, _ := p.takeHotSession(); session != nil || resources[2].closes.Load() != 1 {
 		t.Fatal("TTL did not release owned resources")
 	}
 	if _, _, err := p.Plan(t.Context(), task.ID, d.Assets(), d.Exploration(task.ExplorationID), "fixture", nil, nil); err != nil {

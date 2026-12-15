@@ -54,7 +54,7 @@ func TestOverviewExcludesDeletedIntents(t *testing.T) {
 	if got, _ := data["intents_total"].(int); got != 0 {
 		t.Fatalf("intents_total = %d, want 0 (deleted excluded)", got)
 	}
-	view := tools.blackboardViewData(0, 20)
+	view := tools.blackboardViewData(20)
 	totals, _ := view["totals"].(map[string]any)
 	states, _ := totals["intents"].(map[string]int)
 	if _, ok := states["deleted"]; ok {

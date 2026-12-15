@@ -96,7 +96,7 @@ func TestBlackboardDeltaKeepsRecallWindowsWithoutStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delta := NewToolSet(ts, "planner").blackboardDeltaData(0, 20, v.Cursor())
+	delta := NewToolSet(ts, "planner").blackboardDeltaData(20, v.Cursor())
 	if facts, _ := delta["attention_oldest_facts"].([]map[string]any); len(facts) != 1 {
 		t.Fatalf("delta attention_oldest_facts=%+v", delta["attention_oldest_facts"])
 	}

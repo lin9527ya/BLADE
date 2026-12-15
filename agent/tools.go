@@ -742,14 +742,12 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 		obj(map[string]any{
 			"detail":        map[string]any{"type": "boolean", "description": "true=完整态势；默认 false=有界黑板视图"},
 			"change_cursor": str("真实变更游标ev1，覆盖旧节点更新/删除、边和证据；用上次change_cursor，跨任务拒绝，过期需resync"),
-			"after":         intp("旧版节点新增游标：只返回 id>after，不含更新/删除；新调用用change_cursor"),
-			"limit":         intp("事件窗口 1..100，默认 20"),
+			"limit":         intp("变更窗口 1..100，默认 20"),
 		}),
 		func(_ context.Context, raw json.RawMessage) (actool.Result, error) {
 			var a struct {
 				ChangeCursor string `json:"change_cursor"`
 				Detail       bool   `json:"detail"`
-				After        int64  `json:"after"`
 				Limit        int    `json:"limit"`
 			}
 			_ = json.Unmarshal(raw, &a)
@@ -759,7 +757,7 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 			if !t.useBoundedView() {
 				return jsonResult(t.graphOverviewData()) // 关闭有界视图：默认即全量
 			}
-			return jsonResult(t.blackboardViewData(a.After, a.Limit, a.ChangeCursor))
+			return jsonResult(t.blackboardViewData(a.Limit, a.ChangeCursor))
 		})
 }
 
@@ -768,17 +766,15 @@ func (t *ToolSet) blackboardView() actool.CoreTool {
 		"有界黑板视图：真实总数、活动意图（含 contract）、最近知识、路线聚合与增量事件。窗口不是全量；更早的详情用 graph_overview(detail=true) / list_facts / list_worker_traces 翻页。",
 		obj(map[string]any{
 			"change_cursor": str("真实变更游标ev1，覆盖旧节点更新/删除、边和证据；用上次change_cursor，跨任务拒绝，过期需resync"),
-			"after":         intp("旧版节点新增游标：只返回 id>after，不含更新/删除；新调用用change_cursor"),
-			"limit":         intp("事件窗口 1..100，默认 20"),
+			"limit":         intp("变更窗口 1..100，默认 20"),
 		}),
 		func(_ context.Context, raw json.RawMessage) (actool.Result, error) {
 			var a struct {
 				ChangeCursor string `json:"change_cursor"`
-				After        int64  `json:"after"`
 				Limit        int    `json:"limit"`
 			}
 			_ = json.Unmarshal(raw, &a)
-			return jsonResult(t.blackboardViewData(a.After, a.Limit, a.ChangeCursor))
+			return jsonResult(t.blackboardViewData(a.Limit, a.ChangeCursor))
 		})
 }
 
@@ -835,25 +831,22 @@ func (t *ToolSet) graphOverviewDataForWorker() map[string]any {
 // pre-fetched situation block and the blackboard_view tool. It keeps the real
 // totals separate from display windows, adds revision/event cursor/route
 // aggregation, and drops bulky derived sections that are one detail call away.
-func (t *ToolSet) blackboardViewData(after int64, limit int, cursor ...string) map[string]any {
-	return t.blackboardViewInternal(after, limit, false, cursor...)
+func (t *ToolSet) blackboardViewData(limit int, cursor ...string) map[string]any {
+	return t.blackboardViewInternal(limit, false, cursor...)
 }
 
 // blackboardDeltaData builds a lightweight incremental projection for warm Planner
 // hot sessions whose Turn 1 already holds the full baseline snapshot. Falls back
 // seamlessly to the full view when change history requires a resync.
-func (t *ToolSet) blackboardDeltaData(after int64, limit int, cursor ...string) map[string]any {
-	return t.blackboardViewInternal(after, limit, true, cursor...)
+func (t *ToolSet) blackboardDeltaData(limit int, cursor ...string) map[string]any {
+	return t.blackboardViewInternal(limit, true, cursor...)
 }
 
-func (t *ToolSet) blackboardViewInternal(after int64, limit int, deltaOnly bool, cursor ...string) map[string]any {
+func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...string) map[string]any {
 	if !t.ts.InReadSnapshot() {
 		return t.snapshotProjection(func(view *ToolSet) map[string]any {
-			return view.blackboardViewInternal(after, limit, deltaOnly, cursor...)
+			return view.blackboardViewInternal(limit, deltaOnly, cursor...)
 		})
-	}
-	if after < 0 {
-		after = 0
 	}
 	if limit <= 0 {
 		limit = 20
@@ -870,7 +863,7 @@ func (t *ToolSet) blackboardViewInternal(after int64, limit int, deltaOnly bool,
 		return map[string]any{"read_status": db.ReadStatus{State: "unknown"}, "error": cerr.Error()}
 	}
 	if deltaOnly && !changes.Resync {
-		return t.blackboardDeltaCore(after, limit, changes)
+		return t.blackboardDeltaCore(limit, changes)
 	}
 	// Full bounded path: used on Turn 1, explicit full view, resync, and every 5th reconcile round.
 	out := t.graphOverviewDataInternalWithAttention(true)

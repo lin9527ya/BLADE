@@ -570,7 +570,7 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	}
 }
 
-func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.BlackboardChanges) map[string]any {
+func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) map[string]any {
 	out := map[string]any{}
 	// Delta rounds are 4 out of 5 wakes by default and deliberately stay small
 	// (see blackboard_optimization_test: full-only keys must not leak in). The

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // BumpRound advances this exploration's planner-round counter and returns the
@@ -192,7 +193,32 @@ ORDER BY e.src_id`, s.expID, RelCovers, KindDigest, StateDigestActive)
 // definition but runs as a recursive SQL walk over edges, so callers no longer
 // load every node (with its payload) just to decide which covered members to
 // fold. Cycles terminate because UNION deduplicates.
+type hotSetCacheEntry struct {
+	revision int64
+	ids      map[int64]bool
+}
+
+var hotSetCache sync.Map // exploration id -> hotSetCacheEntry
+
+func cloneIDSet(in map[int64]bool) map[int64]bool {
+	out := make(map[int64]bool, len(in))
+	for id := range in {
+		out[id] = true
+	}
+	return out
+}
+
 func (s *ExplorationStore) HotNodeIDs() (map[int64]bool, error) {
+	var revision int64
+	if s.db.InReadSnapshot() {
+		if err := s.db.QueryRow(`SELECT revision FROM blackboard_versions WHERE exploration_id=$1`, s.expID).Scan(&revision); err == nil {
+			if v, ok := hotSetCache.Load(s.expID); ok {
+				if e, ok := v.(hotSetCacheEntry); ok && e.revision == revision {
+					return cloneIDSet(e.ids), nil
+				}
+			}
+		}
+	}
 	rows, err := s.db.Query(`
 WITH RECURSIVE live AS (
   SELECT id FROM exploration_nodes
@@ -217,7 +243,13 @@ SELECT e.dst_id FROM exploration_edges e JOIN live l ON e.src_id=l.id WHERE e.ex
 		}
 		out[id] = true
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if s.db.InReadSnapshot() {
+		hotSetCache.Store(s.expID, hotSetCacheEntry{revision: revision, ids: cloneIDSet(out)})
+	}
+	return out, nil
 }
 
 // CountCoveredIntents 是当前被 active digest 覆盖的 intent 节点数。
