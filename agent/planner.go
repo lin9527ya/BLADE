@@ -66,6 +66,7 @@ type Planner struct {
 	hotExpID            int64
 	hotContextSeg       int
 	hotLastChangeCursor string
+	hotSectionHashes    map[string]string
 	proxyAddr           string                  // recording proxy for WebFetch (empty = direct)
 	proxyCACert         string                  // recording proxy's CA cert path (HTTPS verify)
 	proxyFn             func() (string, string) // dynamic resolver (proxy-pool failover); nil = static
@@ -1487,8 +1488,10 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	} else if p.useBoundedView() {
 		if keepSession && prevChangeCursor != "" {
 			bb = tsx.blackboardViewData(30, prevChangeCursor)
+			bb, _ = p.diffFullReconcileView(bb)
 		} else {
 			bb = tsx.blackboardViewData(20)
+			p.resetSectionHashes()
 		}
 		situation = renderGraphOverview(bb, true)
 	} else {
@@ -1750,6 +1753,7 @@ func (p *Planner) parkHotSessionWithOverhead(s *agentcore.Session, tools *ToolSe
 		s.Reset()
 		s.AppendMessages(hotPrefixMessages(roundInput, lastText)...)
 		nextChangeCursor = ""
+		p.resetSectionHashes()
 	}
 	p.hotMu.Lock()
 	defer p.hotMu.Unlock()
@@ -2026,4 +2030,5 @@ func (p *Planner) closeHotLocked() {
 	p.hotCleanup = nil
 	p.hot, p.hotTools, p.hotRounds = nil, nil, 0
 	p.hotExpID, p.hotContextSeg, p.hotLastChangeCursor = 0, 0, ""
+	p.hotSectionHashes = nil
 }
