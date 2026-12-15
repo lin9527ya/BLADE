@@ -858,12 +858,26 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	if len(cursor) > 0 {
 		changeCursor = cursor[0]
 	}
+	version, verr := t.ts.BlackboardVersion(context.Background())
+	cacheKey := ""
+	if verr == nil {
+		cacheKey = fmt.Sprintf("%d|%d|%s|%s|%d|%t|%s|%d", t.ts.ID(), t.taskID, t.worker, version.Epoch, version.Revision, deltaOnly, changeCursor, limit)
+		if cached := projectionCacheGet(cacheKey); cached != nil {
+			return cached
+		}
+	}
 	changes, cerr := t.ts.BlackboardChanges(context.Background(), changeCursor, limit)
 	if cerr != nil {
 		return map[string]any{"read_status": db.ReadStatus{State: "unknown"}, "error": cerr.Error()}
 	}
 	if deltaOnly && !changes.Resync {
-		return t.blackboardDeltaCore(limit, changes)
+		out := t.blackboardDeltaCore(limit, changes)
+		if cacheKey != "" && out["error"] == nil {
+			if status, _ := out["read_status"].(map[string]any); status == nil || status["state"] == "complete" {
+				projectionCachePut(cacheKey, out)
+			}
+		}
+		return out
 	}
 	// Full bounded path: used on Turn 1, explicit full view, resync, and every 5th reconcile round.
 	out := t.graphOverviewDataInternalWithAttention(true)
@@ -999,6 +1013,11 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	out["changes_status"] = changes.Status
 	out["resync_required"] = changes.Resync
 	t.projectionContract(out)
+	if cacheKey != "" && out["error"] == nil {
+		if status, _ := out["read_status"].(map[string]any); status == nil || status["state"] == "complete" {
+			projectionCachePut(cacheKey, out)
+		}
+	}
 	return out
 }
 

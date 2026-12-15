@@ -196,9 +196,16 @@ ORDER BY e.src_id`, s.expID, RelCovers, KindDigest, StateDigestActive)
 type hotSetCacheEntry struct {
 	revision int64
 	ids      map[int64]bool
+	at       uint64
 }
 
-var hotSetCache sync.Map // exploration id -> hotSetCacheEntry
+var (
+	hotSetCacheMu sync.Mutex
+	hotSetCache   = map[int64]hotSetCacheEntry{}
+	hotSetClock   uint64
+)
+
+const hotSetCacheMax = 256
 
 func cloneIDSet(in map[int64]bool) map[int64]bool {
 	out := make(map[int64]bool, len(in))
@@ -212,11 +219,16 @@ func (s *ExplorationStore) HotNodeIDs() (map[int64]bool, error) {
 	var revision int64
 	if s.db.InReadSnapshot() {
 		if err := s.db.QueryRow(`SELECT revision FROM blackboard_versions WHERE exploration_id=$1`, s.expID).Scan(&revision); err == nil {
-			if v, ok := hotSetCache.Load(s.expID); ok {
-				if e, ok := v.(hotSetCacheEntry); ok && e.revision == revision {
-					return cloneIDSet(e.ids), nil
-				}
+			hotSetCacheMu.Lock()
+			e, ok := hotSetCache[s.expID]
+			if ok && e.revision == revision {
+				hotSetClock++
+				e.at = hotSetClock
+				hotSetCache[s.expID] = e
+				hotSetCacheMu.Unlock()
+				return cloneIDSet(e.ids), nil
 			}
+			hotSetCacheMu.Unlock()
 		}
 	}
 	rows, err := s.db.Query(`
@@ -247,7 +259,20 @@ SELECT e.dst_id FROM exploration_edges e JOIN live l ON e.src_id=l.id WHERE e.ex
 		return nil, err
 	}
 	if s.db.InReadSnapshot() {
-		hotSetCache.Store(s.expID, hotSetCacheEntry{revision: revision, ids: cloneIDSet(out)})
+		hotSetCacheMu.Lock()
+		hotSetClock++
+		hotSetCache[s.expID] = hotSetCacheEntry{revision: revision, ids: cloneIDSet(out), at: hotSetClock}
+		if len(hotSetCache) > hotSetCacheMax {
+			var oldestKey int64
+			var oldest uint64
+			for k, e := range hotSetCache {
+				if oldest == 0 || e.at < oldest {
+					oldestKey, oldest = k, e.at
+				}
+			}
+			delete(hotSetCache, oldestKey)
+		}
+		hotSetCacheMu.Unlock()
 	}
 	return out, nil
 }

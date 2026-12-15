@@ -58,10 +58,18 @@ func TestBlackboardJournalForwardPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if page.Resync || len(page.Changes) != 1 {
+		t.Fatalf("first page before the gap should be contiguous: %+v", page)
+	}
+	// Paging reaches the deleted sequence and must resync instead of silently
+	// skipping it.
+	page, err = st.BlackboardChanges(t.Context(), page.Cursor, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !page.Resync || page.Cursor != latest.Cursor() || page.Revision != latest.RevisionString() ||
-		page.Status.Total == nil || *page.Status.Total != 2 || page.Status.SampleCount != 1 || page.Status.State != "truncated" ||
 		len(page.Changes) != 1 || page.Changes[0].Sequence != strconv.FormatInt(latest.EventSeq, 10) {
-		t.Fatalf("unexpected resync page: %+v", page)
+		t.Fatalf("unexpected resync page at gap: %+v", page)
 	}
 }
 

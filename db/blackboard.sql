@@ -495,8 +495,9 @@ BEGIN
    IF NEW.payload IS NULL THEN NEW.payload='{}'::jsonb; END IF;
    IF NOT (NEW.payload ? 'schema_version') THEN
      NEW.payload=NEW.payload||'{"schema_version":1}'::jsonb;
-   ELSIF jsonb_typeof(NEW.payload->'schema_version')<>'number' THEN
-     RAISE EXCEPTION 'node payload.schema_version must be numeric' USING ERRCODE='22023';
+   ELSIF jsonb_typeof(NEW.payload->'schema_version')<>'number'
+      OR (NEW.payload->>'schema_version') <> '1' THEN
+     RAISE EXCEPTION 'unsupported node payload.schema_version % (want 1)', NEW.payload->'schema_version' USING ERRCODE='22023';
    END IF;
  END IF;
  RETURN NEW;

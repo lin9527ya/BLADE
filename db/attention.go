@@ -94,3 +94,32 @@ func (s *ExplorationStore) OldestUnresolved(limit int) ([]AttentionUnresolved, e
 	}
 	return out, rows.Err()
 }
+
+// OldestFindings returns the oldest confirmed findings for the recall window.
+// Newest-first finding_list can miss an old confirmed result entirely; this lane
+// keeps that finding visible even when focus is filled by fresher work.
+func (s *ExplorationStore) OldestFindings(limit int) ([]AttentionUnresolved, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`SELECT id, kind, state, COALESCE(payload->>'summary',''), created_at
+FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='finding' AND state='confirmed'
+ORDER BY id ASC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AttentionUnresolved{}
+	for rows.Next() {
+		var u AttentionUnresolved
+		if err := rows.Scan(&u.ID, &u.Kind, &u.State, &u.Summary, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}

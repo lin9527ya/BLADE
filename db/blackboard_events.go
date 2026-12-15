@@ -130,23 +130,54 @@ func (s *ExplorationStore) BlackboardChanges(ctx context.Context, cursor string,
 			return out, errors.New("invalid blackboard change cursor")
 		}
 	}
-	// Sequences are unique and contiguous at publication. This exact page
-	// total also detects missing history anywhere after the supplied cursor.
-	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4`, s.expID, version.Epoch, after, version.EventSeq).Scan(&total); err != nil {
-		return out, err
+	// Sequences are unique and contiguous at publication, so the remaining
+	// count is known from the counters without scanning the whole range. A gap
+	// inside the fetched page is still detected and forces a full resync; a gap
+	// further ahead is caught when the reader pages up to it.
+	total := version.EventSeq - after
+	if total < 0 {
+		total = 0
 	}
-	if cursor != "" && total != version.EventSeq-after {
-		out.Resync = true
+	queryChanges := func(q string, args ...any) ([]BlackboardChange, error) {
+		rows, err := s.db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		return scanBlackboardChanges(rows)
 	}
-	if cursor == "" || out.Resync {
-		out.Cursor = version.Cursor()
-		rows, err := s.db.QueryContext(ctx, `SELECT seq,COALESCE(revision,seq),entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 ORDER BY seq DESC LIMIT $3`, s.expID, version.Epoch, limit)
+	latest := cursor == "" || out.Resync
+	if !latest {
+		changes, err := queryChanges(`SELECT seq,COALESCE(revision,seq),entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4 ORDER BY seq LIMIT $5`, s.expID, version.Epoch, after, version.EventSeq, limit)
 		if err != nil {
 			return out, err
 		}
-		defer rows.Close()
-		changes, err := scanBlackboardChanges(rows)
+		gap := len(changes) == 0 && after < version.EventSeq
+		expect := after + 1
+		for _, c := range changes {
+			seq, _ := strconv.ParseInt(c.Sequence, 10, 64)
+			if seq != expect {
+				gap = true
+				break
+			}
+			expect++
+		}
+		if gap {
+			out.Resync = true
+			latest = true
+		} else {
+			out.Changes = changes
+			current := version
+			current.EventSeq = after
+			if len(changes) > 0 {
+				current.EventSeq, _ = strconv.ParseInt(changes[len(changes)-1].Sequence, 10, 64)
+			}
+			out.Cursor = current.Cursor()
+		}
+	}
+	if latest {
+		out.Cursor = version.Cursor()
+		changes, err := queryChanges(`SELECT seq,COALESCE(revision,seq),entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 ORDER BY seq DESC LIMIT $3`, s.expID, version.Epoch, limit)
 		if err != nil {
 			return out, err
 		}
@@ -154,22 +185,6 @@ func (s *ExplorationStore) BlackboardChanges(ctx context.Context, cursor string,
 			changes[i], changes[j] = changes[j], changes[i]
 		}
 		out.Changes = changes
-	} else {
-		rows, err := s.db.QueryContext(ctx, `SELECT seq,COALESCE(revision,seq),entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4 ORDER BY seq LIMIT $5`, s.expID, version.Epoch, after, version.EventSeq, limit)
-		if err != nil {
-			return out, err
-		}
-		defer rows.Close()
-		out.Changes, err = scanBlackboardChanges(rows)
-		if err != nil {
-			return out, err
-		}
-		current := version
-		current.EventSeq = after
-		if len(out.Changes) > 0 {
-			current.EventSeq, _ = strconv.ParseInt(out.Changes[len(out.Changes)-1].Sequence, 10, 64)
-		}
-		out.Cursor = current.Cursor()
 	}
 	s.enrichChanges(ctx, out.Changes)
 	out.Status = ReadSetStatus(total, len(out.Changes), "blackboard_view(change_cursor)")

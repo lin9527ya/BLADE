@@ -86,6 +86,18 @@ func (t *ToolSet) populateAttentionWindows(out map[string]any, tracking *db.Lead
 		out["attention_oldest_facts"] = formatOldestUnconsumedFacts(facts)
 	}
 
+	if findings, err := t.ts.OldestFindings(5); err != nil {
+		errs = append(errs, "oldest_findings: "+err.Error())
+	} else if len(findings) > 0 {
+		rows := make([]map[string]any, 0, len(findings))
+		for _, f := range findings {
+			rows = append(rows, map[string]any{
+				"id": f.ID, "kind": f.Kind, "state": f.State,
+				"summary": clipLine(f.Summary, 160), "age_min": ageMin(f.CreatedAt),
+			})
+		}
+		out["attention_oldest_findings"] = rows
+	}
 	if unresolved, err := t.ts.OldestUnresolved(5); err != nil {
 		errs = append(errs, "oldest_unresolved: "+err.Error())
 	} else if len(unresolved) > 0 {
