@@ -611,6 +611,44 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		out["drift"] = drift
 	}
+	// Advisory breadth/depth signals: facts only, no prescription. The planner
+	// decides whether to deepen a productive route, switch width, or keep waiting.
+	if stats, err := t.ts.RouteScorecard(12); err == nil && len(stats) > 0 {
+		hint := map[string]any{}
+		var stalled, productive, dormant []string
+		for _, r := range stats {
+			if r.Route == "" {
+				continue
+			}
+			switch r.ROIHint {
+			case "stalled":
+				if len(stalled) < 5 {
+					stalled = append(stalled, r.Route)
+				}
+			case "high_yield", "promising":
+				if len(productive) < 5 {
+					productive = append(productive, r.Route)
+				}
+			}
+			if r.Intents > 0 && r.Open+r.Running == 0 {
+				if len(dormant) < 5 {
+					dormant = append(dormant, r.Route)
+				}
+			}
+		}
+		if len(stalled) > 0 {
+			hint["stalled_routes"] = stalled
+		}
+		if len(productive) > 0 {
+			hint["productive_routes"] = productive
+		}
+		if len(dormant) > 0 {
+			hint["routes_without_live_intent"] = dormant
+		}
+		if len(hint) > 0 {
+			out["exploration_hint"] = hint
+		}
+	}
 }
 
 func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) map[string]any {

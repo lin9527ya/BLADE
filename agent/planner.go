@@ -1101,7 +1101,7 @@ func liveGoalAnchor(ts *db.ExplorationStore, fallback string) string {
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
 func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart string) {
 	codeStaticTail := plannerCoreContractBlock + coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
 	fullVars := PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}
 
 	// ① 全局覆盖（agent_prompts 当前版本）。先剥离标准「任务目标：{{.Goal}}」使主干留在
@@ -1154,7 +1154,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	out := body + extraRendered + plannerCoreContractBlock +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
 	return out
 }
 
@@ -1196,6 +1196,12 @@ const historyEvidenceBlock = `
 - 引用事实必须落到黑板节点 id / 证据 id；没有节点支撑的陈述只能写作假设（hypothesis）或 inferred，不能当作已观测事实。
 - 标为过期/被替代/有矛盾/无结构化来源的证据，不得继续用来证明目标；不确定时先查再判断。
 - 窗口或预算裁剪后未显示的条目不代表不存在：用 list_facts / blackboard_query / node_detail 回查，不要凭记忆补全。`
+
+const explorationHintBlock = `
+
+【广度/深度信号（仅作参考，不强制轮换）】
+- exploration_hint 给出当前观测：productive_routes（近期有高价值/capability 产出的路线）、stalled_routes（多次执行无产出）、routes_without_live_intent（有历史但当前没有活跃意图的路线），配合 frontier_budget 的空闲槽位/广度缺口/目标缺口一起看。
+- 你可以继续加码高产出或高价值深挖链，也可以在空闲槽位且存在独立未覆盖面时铺开广度；连续无产出的路线先核对 stop_condition 与前提是否变化，再决定换角度、换路线或收敛。平台不会自动替你切换广度/深度。`
 
 const blackboardViewBlock = `
 
