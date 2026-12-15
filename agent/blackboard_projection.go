@@ -645,6 +645,16 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		if len(dormant) > 0 {
 			hint["routes_without_live_intent"] = dormant
 		}
+		if costs, cerr := t.ts.RouteCostStats(5); cerr == nil && len(costs) > 0 {
+			rows := make([]map[string]any, 0, len(costs))
+			for _, c := range costs {
+				rows = append(rows, map[string]any{
+					"route": c.Route, "tokens": c.InputTokens + c.OutputTokens + c.CacheRead + c.CacheWrite,
+					"cache_hit_rate": math.Round(c.CacheHitRate*100) / 100,
+				})
+			}
+			hint["route_cost"] = rows
+		}
 		if len(hint) > 0 {
 			out["exploration_hint"] = hint
 		}

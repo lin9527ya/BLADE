@@ -4,20 +4,31 @@ package db
 // It is meant for replay/regression comparisons: run it before and after
 // prompt/projection/evidence changes on the same recorded task.
 type TaskEvaluation struct {
-	ExplorationID                  int64 `json:"exploration_id"`
-	FactsTotal                     int   `json:"facts_total"`
-	FactsObserved                  int   `json:"facts_observed"`
-	FactsObservedUnanchored        int   `json:"facts_observed_unanchored"`
-	FactsInferred                  int   `json:"facts_inferred"`
-	FindingsConfirmed              int   `json:"findings_confirmed"`
-	FindingsOther                  int   `json:"findings_other"`
-	IntentsTotal                   int   `json:"intents_total"`
-	IntentsLive                    int   `json:"intents_live"`
-	DuplicateLiveIntentSummaries   int   `json:"duplicate_live_intent_summaries"`
-	ContradictionsTotal            int   `json:"contradictions_total"`
-	ContradictionsUnresolved       int   `json:"contradictions_unresolved"`
-	GoalProofEdges                 int   `json:"goal_proof_edges"`
-	ProofsOnUnanchoredObservations int   `json:"proofs_on_unanchored_observations"`
+	ExplorationID                  int64   `json:"exploration_id"`
+	FactsTotal                     int     `json:"facts_total"`
+	FactsObserved                  int     `json:"facts_observed"`
+	FactsObservedUnanchored        int     `json:"facts_observed_unanchored"`
+	FactsInferred                  int     `json:"facts_inferred"`
+	FindingsConfirmed              int     `json:"findings_confirmed"`
+	FindingsOther                  int     `json:"findings_other"`
+	IntentsTotal                   int     `json:"intents_total"`
+	IntentsLive                    int     `json:"intents_live"`
+	DuplicateLiveIntentSummaries   int     `json:"duplicate_live_intent_summaries"`
+	ContradictionsTotal            int     `json:"contradictions_total"`
+	ContradictionsUnresolved       int     `json:"contradictions_unresolved"`
+	GoalProofEdges                 int     `json:"goal_proof_edges"`
+	ProofsOnUnanchoredObservations int     `json:"proofs_on_unanchored_observations"`
+	InputTokens                    int64   `json:"input_tokens"`
+	OutputTokens                   int64   `json:"output_tokens"`
+	CacheReadTokens                int64   `json:"cache_read_tokens"`
+	CacheWriteTokens               int64   `json:"cache_write_tokens"`
+	CacheHitRate                   float64 `json:"cache_hit_rate"`
+	StaleOrContestedFacts          int     `json:"stale_or_contested_facts"`
+	ProofsOnStaleEvidence          int     `json:"proofs_on_stale_evidence"`
+	IntentsWithStopCondition       int     `json:"intents_with_stop_condition"`
+	IntentsWithHypothesis          int     `json:"intents_with_hypothesis"`
+	ZeroYieldDoneIntents           int     `json:"zero_yield_done_intents"`
+	CompletionWaivers              int     `json:"completion_waivers"`
 }
 
 func (s *ExplorationStore) Evaluate() (*TaskEvaluation, error) {
@@ -54,6 +65,40 @@ WHERE e.exploration_id=$1 AND e.rel='proves' AND g.kind='goal' AND f.kind='fact'
 		if err := s.db.QueryRow(q.sql, s.expID).Scan(q.dst); err != nil {
 			return nil, err
 		}
+	}
+	extra := []struct {
+		sql string
+		dst *int
+	}{
+		{`SELECT COUNT(*) FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.kind='fact' AND (
+  EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=n.exploration_id AND e.rel='contradicts' AND (e.src_id=n.id OR e.dst_id=n.id))
+  OR EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=n.exploration_id AND e.rel='supersedes' AND e.dst_id=n.id)
+  OR (COALESCE(n.payload->'evidence_meta'->>'valid_until','')<>'' AND blackboard_time(n.payload->'evidence_meta'->>'valid_until')<=now()))`, &e.StaleOrContestedFacts},
+		{`SELECT COUNT(*) FROM exploration_edges e
+JOIN exploration_nodes g ON g.id=e.dst_id AND g.exploration_id=e.exploration_id
+JOIN exploration_nodes f ON f.id=e.src_id AND f.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel='proves' AND g.kind='goal' AND f.kind='fact' AND (
+  EXISTS(SELECT 1 FROM exploration_edges c WHERE c.exploration_id=f.exploration_id AND c.rel='contradicts' AND (c.src_id=f.id OR c.dst_id=f.id))
+  OR EXISTS(SELECT 1 FROM exploration_edges s WHERE s.exploration_id=f.exploration_id AND s.rel='supersedes' AND s.dst_id=f.id)
+  OR (COALESCE(f.payload->'evidence_meta'->>'valid_until','')<>'' AND blackboard_time(f.payload->'evidence_meta'->>'valid_until')<=now()))`, &e.ProofsOnStaleEvidence},
+		{`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state<>'deleted' AND COALESCE(payload->>'stop_condition','')<>''`, &e.IntentsWithStopCondition},
+		{`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state<>'deleted' AND COALESCE(payload->>'hypothesis','')<>''`, &e.IntentsWithHypothesis},
+		{`SELECT COUNT(*) FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state IN ('done','negative','no_output')
+  AND NOT EXISTS(SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id WHERE e.exploration_id=$1 AND e.src_id=n.id AND e.rel='yields' AND d.kind IN ('fact','finding','foothold','credential'))`, &e.ZeroYieldDoneIntents},
+		{`SELECT COUNT(*) FROM completion_waivers WHERE exploration_id=$1`, &e.CompletionWaivers},
+	}
+	for _, q := range extra {
+		if err := s.db.QueryRow(q.sql, s.expID).Scan(q.dst); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(input_tokens),0)::bigint, COALESCE(SUM(output_tokens),0)::bigint,
+COALESCE(SUM(cache_read_tokens),0)::bigint, COALESCE(SUM(cache_write_tokens),0)::bigint
+FROM activity WHERE exploration_id=$1`, s.expID).Scan(&e.InputTokens, &e.OutputTokens, &e.CacheReadTokens, &e.CacheWriteTokens); err != nil {
+		return nil, err
+	}
+	if den := e.InputTokens + e.CacheReadTokens + e.CacheWriteTokens; den > 0 {
+		e.CacheHitRate = float64(e.CacheReadTokens) / float64(den)
 	}
 	return e, nil
 }

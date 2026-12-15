@@ -15,6 +15,8 @@ func main() {
 	dsn := flag.String("dsn", os.Getenv("BLADE_PG_DSN"), "PostgreSQL DSN (default: BLADE_PG_DSN)")
 	expID := flag.Int64("exploration", 0, "exploration id")
 	taskID := flag.Int64("task", 0, "task id (resolves its exploration)")
+	timeline := flag.Bool("timeline", false, "print merged blackboard/activity timeline instead of metrics")
+	timelineLimit := flag.Int("timeline-limit", 200, "max timeline rows")
 	flag.Parse()
 	if *dsn == "" {
 		if v, _, err := db.DSN(); err == nil {
@@ -41,7 +43,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "exploration or task id required")
 		os.Exit(2)
 	}
-	eval, err := d.Exploration(*expID).Evaluate()
+	store := d.Exploration(*expID)
+	if *timeline {
+		rows, err := store.Timeline(*timelineLimit)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "timeline:", err)
+			os.Exit(1)
+		}
+		b, _ := json.MarshalIndent(rows, "", "  ")
+		fmt.Println(string(b))
+		return
+	}
+	eval, err := store.Evaluate()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "evaluate:", err)
 		os.Exit(1)
