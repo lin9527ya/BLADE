@@ -858,6 +858,15 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	if len(cursor) > 0 {
 		changeCursor = cursor[0]
 	}
+	version, verr := t.ts.BlackboardVersion(context.Background())
+	cacheKey := ""
+	if verr == nil {
+		cacheKey = fmt.Sprintf("%d|%d|%s|%s|%d|%t|%s|%d", t.ts.ID(), t.taskID, t.worker, version.Epoch, version.Revision, deltaOnly, changeCursor, limit)
+		if cached := projectionCacheGet(cacheKey); cached != nil {
+			t.overlayExternalProjection(cached, deltaOnly)
+			return cached
+		}
+	}
 	changes, cerr := t.ts.BlackboardChanges(context.Background(), changeCursor, limit)
 	if cerr != nil {
 		return map[string]any{"read_status": db.ReadStatus{State: "unknown"}, "error": cerr.Error()}
@@ -865,6 +874,9 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	if deltaOnly && !changes.Resync {
 		out := t.blackboardDeltaCore(limit, changes)
 		applyProjectionBudget(out)
+		if cacheKey != "" && out["error"] == nil {
+			projectionCachePut(cacheKey, out)
+		}
 		return out
 	}
 	// Full bounded path: used on Turn 1, explicit full view, resync, and every 5th reconcile round.
@@ -1001,6 +1013,9 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	out["resync_required"] = changes.Resync
 	t.projectionContract(out)
 	applyProjectionBudget(out)
+	if cacheKey != "" && out["error"] == nil {
+		projectionCachePut(cacheKey, out)
+	}
 	return out
 }
 
