@@ -92,8 +92,8 @@ func hiddenMembersFor(store *db.ExplorationStore) func(int64) bool {
 		return func(int64) bool { return false }
 	}
 	var hot map[int64]bool
-	if cg, _, err := loadColdGraph(store); err == nil {
-		hot = cg.hotSet()
+	if h, err := store.HotNodeIDs(); err == nil {
+		hot = h
 	}
 	return func(id int64) bool { _, c := covered[id]; return c && !hot[id] }
 }

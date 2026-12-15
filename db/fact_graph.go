@@ -77,7 +77,7 @@ func (s *ExplorationStore) AddFactGraphWake(payload map[string]any, origin strin
 			return 0, nil, fmt.Errorf("fact origin must be an intent")
 		}
 	}
-	raw, err := json.Marshal(payload)
+	raw, err := marshalNodePayload(KindFact, payload)
 	if err != nil {
 		return 0, nil, err
 	}

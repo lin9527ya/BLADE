@@ -991,61 +991,13 @@ func (t *ToolSet) blackboardViewInternal(after int64, limit int, deltaOnly bool,
 		}
 	}
 
-	// Incremental events. With a cursor we page forward (oldest first) and ask
-	// for one extra row to report has_more. Without a cursor the first view shows
-	// the LATEST page; has_earlier says older history exists but is behind the
-	// forward-only cursor, so it must not be reported as has_more.
-	events := make([]map[string]any, 0, limit)
-	hasMore, hasEarlier := false, false
-	probe := limit + 1
-	nextCursor := after
-	eventsDeduped := false
-	nodes, err := t.ts.NodesChangedSince(after, probe)
-	if err == nil {
-		if len(nodes) > limit {
-			if after == 0 {
-				nodes = nodes[1:] // drop the oldest, keep the latest page
-				hasEarlier = true
-			} else {
-				nodes = nodes[:limit]
-				hasMore = true
-			}
-		}
-		if len(nodes) > 0 {
-			nextCursor = nodes[len(nodes)-1].ID
-		}
-		// When the caller asks for the default initial bounded view (after==0,
-		// limit>=10) and structured blackboard_events (changes) are already present,
-		// avoid duplicating 20 legacy node snapshots on top of changes.
-		if after == 0 && limit >= 10 && len(changes.Changes) > 0 {
-			eventsDeduped = true
-		} else {
-			for _, n := range nodes {
-				m := compactNode(n)
-				m["kind"] = n.Kind
-				if s, ok := m["summary"].(string); ok {
-					m["summary"] = clipLine(s, 80)
-				}
-				events = append(events, m)
-			}
-		}
-	}
-	revision, _ := t.ts.MaxNodeID()
 	out["totals"] = totals
-	out["events"] = events
 	out["routes"] = routes
+	// The revision change feed is the only incremental cursor; the old node-id
+	// cursor could not see updates to existing nodes and is gone.
 	bbMeta := map[string]any{
-		"node_revision":      revision,
-		"revision":           changes.Revision,
-		"legacy_node_cursor": true,
-		"cursor":             after,
-		"has_more":           hasMore,
-		"has_earlier":        hasEarlier,
-		"next_cursor":        nextCursor,
-		"window_note":        "有界黑板视图：totals 与 routes 基于完整图统计，意图/知识列表是当前窗口；折叠列表已省略（计数看 folded_*_total），关联任务见 related_tasks_summary。更早详情用 graph_overview(detail=true) 或 list_facts/blackboard_query 查。",
-	}
-	if eventsDeduped {
-		bbMeta["events_omitted_in_favor_of_changes"] = true
+		"revision":    changes.Revision,
+		"window_note": "有界黑板视图：totals 与 routes 基于完整图统计，意图/知识列表是当前窗口；折叠列表已省略（计数看 folded_*_total），关联任务见 related_tasks_summary。更早详情用 graph_overview(detail=true) 或 list_facts/blackboard_query 查。",
 	}
 	out["blackboard"] = bbMeta
 	out["changes"] = changes.Changes
@@ -1316,10 +1268,10 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	// Render-time hot set (ancestor of a live intent / fact under a live intent).
 	// §6 revival check: a covered member that revived (now hot) must NOT stay folded
 	// — hidden() only folds a member out when it is covered AND still cold. Computed
-	// every round (cheap for real graph sizes); nil map degrades safely.
+	// in SQL from edge structure alone; nil map degrades safely.
 	var hotAtRender map[int64]bool
-	if cg, _, err := loadColdGraph(t.ts); err == nil {
-		hotAtRender = cg.hotSet()
+	if hot, err := t.ts.HotNodeIDs(); err == nil {
+		hotAtRender = hot
 	}
 	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	const openIntentsCap = 30
@@ -2067,6 +2019,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	if health := t.graphHealth(); len(health) > 0 {
 		out["graph_health"] = health
 	}
+	t.appendFocus(out)
 	return out
 }
 

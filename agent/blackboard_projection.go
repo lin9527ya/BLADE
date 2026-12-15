@@ -685,8 +685,8 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	covered, _ := t.ts.CoveredMembers()
 	var hotAtRender map[int64]bool
 	if len(covered) > 0 {
-		if cg, _, err := loadColdGraph(t.ts); err == nil {
-			hotAtRender = cg.hotSet()
+		if hot, err := t.ts.HotNodeIDs(); err == nil {
+			hotAtRender = hot
 		}
 	}
 	coldHidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
@@ -817,55 +817,14 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 		out["ruled_out"] = ruled
 	}
 
-	// Incremental events + cursor metadata.
-	events := make([]map[string]any, 0, limit)
-	hasMore, hasEarlier := false, false
-	probe := limit + 1
-	nextCursor := after
-	eventsDeduped := false
-	if nodes, err := t.ts.NodesChangedSince(after, probe); err == nil {
-		if len(nodes) > limit {
-			if after == 0 {
-				nodes = nodes[1:]
-				hasEarlier = true
-			} else {
-				nodes = nodes[:limit]
-				hasMore = true
-			}
-		}
-		if len(nodes) > 0 {
-			nextCursor = nodes[len(nodes)-1].ID
-		}
-		if after == 0 && limit >= 10 && len(changes.Changes) > 0 {
-			eventsDeduped = true
-		} else {
-			for _, n := range nodes {
-				m := compactNode(n)
-				m["kind"] = n.Kind
-				if s, ok := m["summary"].(string); ok {
-					m["summary"] = clipLine(s, 80)
-				}
-				events = append(events, m)
-			}
-		}
-	}
-	revision, _ := t.ts.MaxNodeID()
 	out["totals"] = totals
 	t.populateDriftSignals(out)
-	out["events"] = events
+	// The revision change feed is the only incremental cursor; the old node-id
+	// cursor could not see updates to existing nodes and is gone.
 	bbMeta := map[string]any{
-		"node_revision":      revision,
-		"revision":           changes.Revision,
-		"legacy_node_cursor": true,
-		"cursor":             after,
-		"has_more":           hasMore,
-		"has_earlier":        hasEarlier,
-		"next_cursor":        nextCursor,
-		"incremental_delta":  true,
-		"window_note":        "轻量增量黑板视图：汇总自变化游标以来的变更、最新统计与未接手/线索队列；每 5 轮自动执行完整有界对账。",
-	}
-	if eventsDeduped {
-		bbMeta["events_omitted_in_favor_of_changes"] = true
+		"revision":          changes.Revision,
+		"incremental_delta": true,
+		"window_note":       "轻量增量黑板视图：汇总自变化游标以来的变更、最新统计与未接手/线索队列；每 5 轮自动执行完整有界对账。",
 	}
 	out["blackboard"] = bbMeta
 	out["changes"] = changes.Changes
@@ -873,6 +832,7 @@ func (t *ToolSet) blackboardDeltaCore(after int64, limit int, changes db.Blackbo
 	out["change_cursor"] = changes.Cursor
 	out["changes_status"] = changes.Status
 	out["resync_required"] = false
+	t.appendFocus(out)
 	t.projectionContractDelta(out)
 	return out
 }

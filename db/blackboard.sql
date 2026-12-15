@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS blackboard_events (
 );
 CREATE INDEX IF NOT EXISTS idx_blackboard_events_created ON blackboard_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_blackboard_events_exp_epoch_seq ON blackboard_events(exploration_id,epoch,seq);
+ALTER TABLE blackboard_outbox ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE blackboard_events ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
 INSERT INTO blackboard_versions(exploration_id) SELECT id FROM explorations ON CONFLICT DO NOTHING;
 
 CREATE OR REPLACE FUNCTION blackboard_init_version() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -72,9 +74,26 @@ BEGIN
  RETURN NEW;
 END $$;
 
+CREATE OR REPLACE FUNCTION blackboard_semantic_diff(oldp JSONB, newp JSONB) RETURNS JSONB LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE k TEXT; ov JSONB; nv JSONB; out JSONB='{}'::jsonb;
+BEGIN
+ oldp=COALESCE(oldp,'{}'::jsonb); newp=COALESCE(newp,'{}'::jsonb);
+ -- Only safe, decision-relevant semantic fields. Full payload/evidence bodies
+ -- stay out of the event log so secrets and large outputs are not duplicated.
+ FOREACH k IN ARRAY ARRAY['summary','confidence','polarity','route','goal_id','vulnclass','severity','schema_version'] LOOP
+   ov=oldp->k; nv=newp->k;
+   IF ov IS DISTINCT FROM nv AND nv IS NOT NULL AND nv<>'null'::jsonb THEN
+     IF jsonb_typeof(nv)='string' THEN nv=to_jsonb(left(nv#>>'{}',240)); END IF;
+     IF jsonb_typeof(ov)='string' THEN ov=to_jsonb(left(ov#>>'{}',240)); END IF;
+     out=out||jsonb_build_object(k,jsonb_build_object('old',ov,'new',nv));
+   END IF;
+ END LOOP;
+ RETURN out;
+END $$;
+
 CREATE OR REPLACE FUNCTION blackboard_capture() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE before_row JSONB; after_row JSONB; r JSONB; old_exp BIGINT; new_exp BIGINT; e BIGINT;
- entity_kind TEXT; obj TEXT; n BIGINT; src BIGINT; dst BIGINT; rel TEXT; fields TEXT[];
+ entity_kind TEXT; obj TEXT; n BIGINT; src BIGINT; dst BIGINT; rel TEXT; fields TEXT[]; sem JSONB;
 BEGIN
  IF current_setting('blade.graph_migration',true)='on' THEN RETURN NULL; END IF;
  IF current_setting('blade.writer_protocol',true) IS DISTINCT FROM '2' THEN
@@ -95,15 +114,16 @@ BEGIN
  src=NULLIF(r->>'src_id','')::bigint;dst=NULLIF(r->>'dst_id','')::bigint;rel=r->>'rel';
  obj=CASE WHEN entity_kind='edge' THEN src::text||':'||rel||':'||dst::text WHEN entity_kind='anchor' THEN n::text||':'||(r->>'asset_id') ELSE COALESCE(r->>'id','') END;
  SELECT COALESCE(array_agg(k),'{}') INTO fields FROM unnest(ARRAY['payload','state','priority','owner','semantic_outcome','semantic_note','delete_reason','content_version','attrs','status','confidence','evidence_version','report_evidence_version','role','position','asset_ids','logical_session_id','execution_generation']) AS k WHERE before_row->k IS DISTINCT FROM after_row->k;
+ sem=CASE WHEN entity_kind='node' THEN blackboard_semantic_diff(before_row->'payload',after_row->'payload') ELSE '{}'::jsonb END;
  FOR e IN SELECT DISTINCT exp FROM unnest(ARRAY[old_exp,new_exp]) AS exp WHERE exp IS NOT NULL LOOP
-   INSERT INTO blackboard_outbox(transaction_id,exploration_id,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code)
-   VALUES(txid_current(),e,entity_kind,obj,lower(TG_OP),n,src,dst,rel,before_row->>'state',after_row->>'state',NULLIF(r->>'content_version','')::bigint,fields,NULLIF(current_setting('blade.graph_operation',true),''),NULLIF(current_setting('blade.graph_reason',true),''));
+   INSERT INTO blackboard_outbox(transaction_id,exploration_id,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code,semantic_diff)
+   VALUES(txid_current(),e,entity_kind,obj,lower(TG_OP),n,src,dst,rel,before_row->>'state',after_row->>'state',NULLIF(r->>'content_version','')::bigint,fields,NULLIF(current_setting('blade.graph_operation',true),''),NULLIF(current_setting('blade.graph_reason',true),''),sem);
  END LOOP;
  RETURN NULL;
 END $$;
 
 CREATE OR REPLACE FUNCTION blackboard_flush() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE e BIGINT; r RECORD; v BIGINT; ep TEXT;
+DECLARE e BIGINT; r RECORD; ep TEXT; g BIGINT; base BIGINT; n BIGINT;
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM blackboard_outbox WHERE transaction_id=txid_current()) THEN RETURN NULL; END IF;
  -- All tasks in one transaction take version locks in the same order, after business locks.
@@ -111,10 +131,56 @@ BEGIN
    INSERT INTO blackboard_versions(exploration_id) VALUES(e) ON CONFLICT DO NOTHING;
    PERFORM 1 FROM blackboard_versions WHERE exploration_id=e FOR UPDATE;
  END LOOP;
- FOR r IN SELECT * FROM blackboard_outbox WHERE transaction_id=txid_current() ORDER BY exploration_id,id LOOP
-   UPDATE blackboard_versions SET revision=revision+1 WHERE exploration_id=r.exploration_id RETURNING revision,epoch INTO v,ep;
-   INSERT INTO blackboard_events(exploration_id,seq,epoch,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code)
-   VALUES(r.exploration_id,v,ep,r.entity,r.object_key,r.operation,r.node_id,r.src_id,r.dst_id,r.relation,r.old_state,r.new_state,r.content_version,r.changed_fields,r.operation_id,r.reason_code);
+ -- Coalesce every object touched in this transaction into one published event:
+ -- repeated UPDATEs of the same node no longer flood the change feed or push the
+ -- version forward once per row. A create+delete pair inside one transaction has
+ -- no net effect and publishes nothing.
+ FOR e IN SELECT DISTINCT exploration_id FROM blackboard_outbox WHERE transaction_id=txid_current() ORDER BY exploration_id LOOP
+   SELECT count(*) INTO g FROM (
+     SELECT o.entity, o.object_key,
+       (array_agg(o.operation ORDER BY o.id))[1] AS first_op,
+       (array_agg(o.operation ORDER BY o.id DESC))[1] AS last_op
+     FROM blackboard_outbox o
+     WHERE o.transaction_id=txid_current() AND o.exploration_id=e
+     GROUP BY o.entity, o.object_key
+   ) c WHERE NOT (c.first_op='insert' AND c.last_op='delete');
+   IF g=0 THEN CONTINUE; END IF;
+   UPDATE blackboard_versions SET revision=revision+g WHERE exploration_id=e RETURNING revision-g, epoch INTO base, ep;
+   n=0;
+   FOR r IN
+     SELECT s.entity, s.object_key,
+       CASE WHEN s.last_op='delete' THEN 'delete' WHEN s.first_op='insert' THEN 'insert' ELSE s.last_op END AS operation,
+       s.node_id, s.src_id, s.dst_id, s.relation, s.old_state, s.new_state, s.content_version,
+       COALESCE((SELECT array_agg(DISTINCT u.fld ORDER BY u.fld)
+                 FROM blackboard_outbox o2, LATERAL unnest(o2.changed_fields) AS u(fld)
+                 WHERE o2.transaction_id=txid_current() AND o2.exploration_id=e
+                   AND o2.entity=s.entity AND o2.object_key=s.object_key), '{}') AS changed_fields,
+       s.operation_id, s.reason_code, s.semantic_diff
+     FROM (
+       SELECT o.entity, o.object_key, min(o.id) AS first_id,
+         (array_agg(o.operation ORDER BY o.id))[1] AS first_op,
+         (array_agg(o.operation ORDER BY o.id DESC))[1] AS last_op,
+         (array_agg(o.node_id ORDER BY o.id DESC) FILTER (WHERE o.node_id IS NOT NULL))[1] AS node_id,
+         (array_agg(o.src_id ORDER BY o.id DESC) FILTER (WHERE o.src_id IS NOT NULL))[1] AS src_id,
+         (array_agg(o.dst_id ORDER BY o.id DESC) FILTER (WHERE o.dst_id IS NOT NULL))[1] AS dst_id,
+         (array_agg(o.relation ORDER BY o.id DESC) FILTER (WHERE o.relation IS NOT NULL))[1] AS relation,
+         (array_agg(o.old_state ORDER BY o.id))[1] AS old_state,
+         (array_agg(o.new_state ORDER BY o.id DESC))[1] AS new_state,
+         (array_agg(o.content_version ORDER BY o.id DESC) FILTER (WHERE o.content_version IS NOT NULL))[1] AS content_version,
+         (array_agg(o.operation_id ORDER BY o.id DESC) FILTER (WHERE o.operation_id IS NOT NULL))[1] AS operation_id,
+         (array_agg(o.reason_code ORDER BY o.id DESC) FILTER (WHERE o.reason_code IS NOT NULL))[1] AS reason_code,
+         COALESCE((array_agg(o.semantic_diff ORDER BY o.id DESC) FILTER (WHERE o.semantic_diff IS NOT NULL AND o.semantic_diff <> '{}'::jsonb))[1], '{}'::jsonb) AS semantic_diff
+       FROM blackboard_outbox o
+       WHERE o.transaction_id=txid_current() AND o.exploration_id=e
+       GROUP BY o.entity, o.object_key
+     ) s
+     WHERE NOT (s.first_op='insert' AND s.last_op='delete')
+     ORDER BY s.first_id
+   LOOP
+     n = n + 1;
+     INSERT INTO blackboard_events(exploration_id,seq,epoch,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code,semantic_diff)
+     VALUES(e,base+n,ep,r.entity,r.object_key,r.operation,r.node_id,r.src_id,r.dst_id,r.relation,r.old_state,r.new_state,r.content_version,r.changed_fields,r.operation_id,r.reason_code,r.semantic_diff);
+   END LOOP;
  END LOOP;
  DELETE FROM blackboard_outbox WHERE transaction_id=txid_current();
  PERFORM set_config('blade.graph_tx_sealed','on',true);
@@ -396,3 +462,39 @@ LEFT JOIN exploration_edges edge ON edge.exploration_id=g.exploration_id AND edg
 LEFT JOIN LATERAL (SELECT id,evidence_version,status,evidence FROM findings
     WHERE n.kind='finding' AND node_id=n.id AND exploration_id=n.exploration_id
     ORDER BY id DESC LIMIT 1) f ON true;
+
+-- Payload schema stamping for core kinds: raw inserts that bypass the Go store
+-- helpers still get schema_version=1 so every reader can rely on the contract.
+CREATE OR REPLACE FUNCTION blackboard_payload_schema() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.kind IN ('fact','intent','finding','foothold','credential') THEN
+   IF NEW.payload IS NULL THEN NEW.payload='{}'::jsonb; END IF;
+   IF NOT (NEW.payload ? 'schema_version') THEN
+     NEW.payload=NEW.payload||'{"schema_version":1}'::jsonb;
+   ELSIF jsonb_typeof(NEW.payload->'schema_version')<>'number' THEN
+     RAISE EXCEPTION 'node payload.schema_version must be numeric' USING ERRCODE='22023';
+   END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='trg_blackboard_payload_schema' AND tgrelid='exploration_nodes'::regclass) THEN
+   CREATE TRIGGER trg_blackboard_payload_schema BEFORE INSERT OR UPDATE OF payload, kind ON exploration_nodes FOR EACH ROW EXECUTE FUNCTION blackboard_payload_schema();
+ END IF;
+END $$;
+
+-- Trigram indexes for in-task blackboard search (QueryBlackboard). pg_trgm is
+-- optional: on deployments where the extension cannot be installed, search
+-- still works through the ILIKE scan, only slower.
+DO $$ BEGIN
+  BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'pg_trgm unavailable, blackboard search indexes skipped: %', SQLERRM;
+  END;
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname='pg_trgm') THEN
+    EXECUTE 'CREATE INDEX IF NOT EXISTS idx_expnodes_summary_trgm ON exploration_nodes USING gin ((COALESCE(payload->>''summary'','''')) gin_trgm_ops)';
+    EXECUTE 'CREATE INDEX IF NOT EXISTS idx_expnodes_detail_trgm ON exploration_nodes USING gin ((COALESCE(payload->>''detail'','''')) gin_trgm_ops)';
+    EXECUTE 'CREATE INDEX IF NOT EXISTS idx_expnodes_hypothesis_trgm ON exploration_nodes USING gin ((COALESCE(payload->>''hypothesis'','''')) gin_trgm_ops)';
+  END IF;
+END $$;

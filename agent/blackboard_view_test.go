@@ -51,8 +51,18 @@ func TestBlackboardViewBoundedAndDetail(t *testing.T) {
 	if !foundRoute {
 		t.Fatalf("routes 应按 contract.route 聚合: %+v", compact["routes"])
 	}
-	if _, ok := compact["events"]; !ok {
-		t.Fatalf("默认视图应带 events: %+v", compact)
+	if _, ok := compact["changes"]; !ok {
+		t.Fatalf("默认视图应带 changes: %+v", compact)
+	}
+	if board, _ := compact["blackboard"].(map[string]any); board != nil {
+		for _, legacy := range []string{"next_cursor", "node_revision", "legacy_node_cursor", "events"} {
+			if _, ok := compact[legacy]; ok {
+				t.Fatalf("旧节点游标 %s 不应再出现: %+v", legacy, compact)
+			}
+			if _, ok := board[legacy]; ok {
+				t.Fatalf("旧节点游标 %s 不应再出现在 blackboard 元数据: %+v", legacy, board)
+			}
+		}
 	}
 	if _, ok := compact["folded_intents"]; ok {
 		t.Fatal("有界视图不该带 folded_intents（完整态势才有）")
@@ -128,33 +138,33 @@ func TestBlackboardProjectionReadMetadata(t *testing.T) {
 	}
 }
 
-// The legacy after/next_cursor pair tracks node IDs, independently of change_cursor.
+// Updates to an existing node must be visible through the revision change feed;
+// the removed node-id cursor only saw newly created nodes.
 func TestBlackboardViewEventCursor(t *testing.T) {
 	tools, ts, _ := newToolWorker(t)
+	var lastID int64
 	for i := 0; i < 3; i++ {
-		if _, err := ts.AddNode(db.KindFact, map[string]any{"summary": "观察 " + string(rune('A'+i))}, 0, "confirmed", "work#1", nil); err != nil {
+		id, err := ts.AddNode(db.KindFact, map[string]any{"summary": "观察 " + string(rune('A'+i))}, 0, "confirmed", "work#1", nil)
+		if err != nil {
 			t.Fatal(err)
 		}
+		lastID = id
 	}
 	out := callTool(t, tools.PlannerTools(), "blackboard_view", `{"limit":1}`)
 	var first map[string]any
 	if err := json.Unmarshal([]byte(out), &first); err != nil {
 		t.Fatalf("blackboard_view 不是 JSON: %v", err)
 	}
-	bb, _ := first["blackboard"].(map[string]any)
-	if bb == nil {
-		t.Fatalf("缺 blackboard 元数据: %s", out)
+	cursor, _ := first["change_cursor"].(string)
+	if cursor == "" {
+		t.Fatalf("缺 change_cursor: %s", out)
 	}
-	if bb["has_more"] != false || bb["has_earlier"] != true {
-		t.Fatalf("首屏应取最新一页并标记 has_earlier: %s", out)
+	if err := ts.SetNodeState(lastID, "dismissed"); err != nil {
+		t.Fatal(err)
 	}
-	next, _ := bb["next_cursor"].(float64)
-	if next <= 0 {
-		t.Fatalf("next_cursor 应为节点 id: %+v", bb)
-	}
-	second := callTool(t, tools.PlannerTools(), "blackboard_view", `{"after":`+jsonNumber(next)+`,"limit":10}`)
-	if strings.Contains(second, `"has_more":true`) {
-		t.Fatalf("游标之后不该再有更多: %s", second)
+	second := callTool(t, tools.PlannerTools(), "blackboard_view", `{"limit":10,"change_cursor":"`+cursor+`"}`)
+	if !strings.Contains(second, `"operation":"update"`) {
+		t.Fatalf("对旧节点的更新应出现在增量变更里: %s", second)
 	}
 }
 

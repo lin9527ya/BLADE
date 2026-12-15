@@ -187,6 +187,39 @@ ORDER BY e.src_id`, s.expID, RelCovers, KindDigest, StateDigestActive)
 	return out, rows.Err()
 }
 
+// HotNodeIDs returns the render-time hot set: live intents, every ancestor of a
+// live intent, and direct children of a live intent. It mirrors the cold-graph
+// definition but runs as a recursive SQL walk over edges, so callers no longer
+// load every node (with its payload) just to decide which covered members to
+// fold. Cycles terminate because UNION deduplicates.
+func (s *ExplorationStore) HotNodeIDs() (map[int64]bool, error) {
+	rows, err := s.db.Query(`
+WITH RECURSIVE live AS (
+  SELECT id FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind=$2 AND state IN ('open','running','paused')
+), up(id) AS (
+  SELECT id FROM live
+  UNION
+  SELECT e.src_id FROM exploration_edges e JOIN up ON e.dst_id=up.id WHERE e.exploration_id=$1
+)
+SELECT id FROM up
+UNION
+SELECT e.dst_id FROM exploration_edges e JOIN live l ON e.src_id=l.id WHERE e.exploration_id=$1`, s.expID, KindIntent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // CountCoveredIntents 是当前被 active digest 覆盖的 intent 节点数。
 func (s *ExplorationStore) CountCoveredIntents() (int, error) {
 	var n int

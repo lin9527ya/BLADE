@@ -46,6 +46,10 @@ type BlackboardChange struct {
 	Confidence     string `json:"confidence,omitempty"`
 	Status         string `json:"status,omitempty"`
 	DetailRequired bool   `json:"detail_required,omitempty"`
+	// SemanticDiff carries safe old/new values for decision-relevant payload
+	// fields (summary, confidence, polarity, route, ...). Full payload bodies
+	// stay out of the event log.
+	SemanticDiff map[string]any `json:"semantic_diff,omitempty"`
 }
 
 type BlackboardChanges struct {
@@ -120,7 +124,7 @@ func (s *ExplorationStore) BlackboardChanges(ctx context.Context, cursor string,
 	}
 	if cursor == "" || out.Resync {
 		out.Cursor = version.Cursor()
-		rows, err := s.db.QueryContext(ctx, `SELECT seq,entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,'') FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 ORDER BY seq DESC LIMIT $3`, s.expID, version.Epoch, limit)
+		rows, err := s.db.QueryContext(ctx, `SELECT seq,entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 ORDER BY seq DESC LIMIT $3`, s.expID, version.Epoch, limit)
 		if err != nil {
 			return out, err
 		}
@@ -134,7 +138,7 @@ func (s *ExplorationStore) BlackboardChanges(ctx context.Context, cursor string,
 		}
 		out.Changes = changes
 	} else {
-		rows, err := s.db.QueryContext(ctx, `SELECT seq,entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,'') FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4 ORDER BY seq LIMIT $5`, s.expID, version.Epoch, after, version.Revision, limit)
+		rows, err := s.db.QueryContext(ctx, `SELECT seq,entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4 ORDER BY seq LIMIT $5`, s.expID, version.Epoch, after, version.Revision, limit)
 		if err != nil {
 			return out, err
 		}
@@ -161,8 +165,15 @@ func scanBlackboardChanges(rows RowSet) ([]BlackboardChange, error) {
 		var row BlackboardChange
 		var seq int64
 		var fields []byte
-		if err := rows.Scan(&seq, &row.Entity, &row.ObjectKey, &row.Operation, &row.NodeID, &row.SourceID, &row.TargetID, &row.Relation, &row.Before, &row.After, &row.ContentVersion, &fields, &row.OperationID, &row.ReasonCode); err != nil {
+		var diff []byte
+		if err := rows.Scan(&seq, &row.Entity, &row.ObjectKey, &row.Operation, &row.NodeID, &row.SourceID, &row.TargetID, &row.Relation, &row.Before, &row.After, &row.ContentVersion, &fields, &row.OperationID, &row.ReasonCode, &diff); err != nil {
 			return nil, err
+		}
+		if len(diff) > 0 {
+			var m map[string]any
+			if json.Unmarshal(diff, &m) == nil && len(m) > 0 {
+				row.SemanticDiff = m
+			}
 		}
 		row.Sequence = strconv.FormatInt(seq, 10)
 		if err := json.Unmarshal(fields, &row.Fields); err != nil {
@@ -315,6 +326,18 @@ FROM findings WHERE node_id=ANY($1::bigint[]) ORDER BY node_id,id DESC`, finding
 			}
 			p := payloads[*c.NodeID]
 			if p == nil {
+				// Node row can be gone/changed after publish; fall back to the
+				// semantic diff captured in the event itself.
+				if c.Summary == "" {
+					c.Summary = diffNewString(c.SemanticDiff, "summary")
+				}
+				if c.Confidence == "" {
+					c.Confidence = diffNewString(c.SemanticDiff, "confidence")
+				}
+				if c.Polarity == "" {
+					c.Polarity = diffNewString(c.SemanticDiff, "polarity")
+				}
+				c.DetailRequired = changeNeedsDetail(*c)
 				continue
 			}
 			if v, ok := p["summary"].(string); ok {
@@ -351,4 +374,13 @@ func changeNeedsDetail(c BlackboardChange) bool {
 		}
 	}
 	return false
+}
+
+func diffNewString(diff map[string]any, field string) string {
+	entry, ok := diff[field].(map[string]any)
+	if !ok {
+		return ""
+	}
+	v, _ := entry["new"].(string)
+	return truncateUTF8(strings.TrimSpace(v), 240)
 }

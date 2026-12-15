@@ -1,0 +1,232 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Focus assembly: instead of asking the planner to read every overlapping
+// window and infer what matters, rank candidates from the already-built
+// projection by goal linkage, freshness and unresolved follow-ups, then pack
+// the best ones into one token-bounded section. Windows and drill-down tools
+// stay available; focus only decides what is shown first.
+const (
+	focusMaxItems = 12
+	focusMaxChars = 2400 // ~800 tokens at 3 chars/token
+)
+
+type focusCandidate struct {
+	key   string
+	id    int64
+	kind  string
+	rank  int
+	row   map[string]any
+	why   []string
+	score int
+}
+
+func anyID(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, true
+	case int:
+		return int64(x), true
+	case float64:
+		return int64(x), true
+	case json.Number:
+		n, err := x.Int64()
+		return n, err == nil
+	}
+	return 0, false
+}
+
+func numericField(row map[string]any, key string) float64 {
+	switch x := row[key].(type) {
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case float64:
+		return x
+	}
+	return 0
+}
+
+func (t *ToolSet) appendFocus(out map[string]any) {
+	if out == nil {
+		return
+	}
+	goalIDs := map[int64]bool{}
+	if goals, ok := out["goals"].([]map[string]any); ok {
+		for _, g := range goals {
+			if id, ok := anyID(g["id"]); ok {
+				goalIDs[id] = true
+			}
+		}
+	}
+	activeGoal, _ := anyID(out["active_goal_id"])
+
+	specs := []struct {
+		key  string
+		kind string
+		base int
+	}{
+		{"running_intents", "intent", 45},
+		{"open_intents", "intent", 32},
+		{"waiting_intent_list", "intent", 20},
+		{"paused_intents", "intent", 14},
+		{"unconsumed_facts", "fact", 26},
+		{"branch_review_facts", "fact", 20},
+		{"recent_leads", "lead", 30},
+		{"finding_list", "finding", 36},
+	}
+	seen := map[string]bool{}
+	var cands []focusCandidate
+	add := func(specKey, kind string, base int, row map[string]any) {
+		summary := strings.TrimSpace(asText(row["summary"]))
+		if summary == "" {
+			summary = strings.TrimSpace(asText(row["detail"]))
+		}
+		if summary == "" && row["text"] != nil {
+			summary = strings.TrimSpace(asText(row["text"]))
+		}
+		if summary == "" {
+			return
+		}
+		idText := fmt.Sprint(row["id"])
+		key := kind + ":" + idText
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		c := focusCandidate{key: key, kind: kind, row: row, score: base}
+		if id, ok := anyID(row["id"]); ok {
+			c.id = id
+		}
+		c.why = append(c.why, "kind="+kind)
+		if st := strings.TrimSpace(asText(row["state"])); st != "" {
+			c.why = append(c.why, "state="+st)
+		}
+		if kind == "intent" {
+			if p := numericField(row, "priority"); p > 0 {
+				if p > 10 {
+					p = 10
+				}
+				c.score += int(p) * 2
+			}
+		}
+		if (kind == "intent" || kind == "fact") && goalLinked(row, goalIDs, activeGoal) {
+			c.score += 35
+			c.why = append(c.why, "on_goal")
+		}
+		if ids, ok := row["asset_ids"].([]any); ok && len(ids) > 0 {
+			c.score += 8
+		}
+		if ids, ok := row["asset_ids"].([]int64); ok && len(ids) > 0 {
+			c.score += 8
+		}
+		if enables, ok := row["enables"].([]any); ok && len(enables) > 0 {
+			c.score += 8
+			c.why = append(c.why, "enables")
+		}
+		if leads := numericField(row, "open_leads"); leads > 0 {
+			c.score += 12
+			c.why = append(c.why, "open_leads")
+		}
+		switch strings.ToLower(strings.TrimSpace(asText(row["confidence"]))) {
+		case "observed", "confirmed", "high":
+			c.score += 8
+		}
+		age := numericField(row, "age_min")
+		if age > 0 {
+			switch {
+			case age <= 15:
+				c.score += 8
+			case age <= 60:
+				c.score += 4
+			}
+		}
+		cands = append(cands, c)
+	}
+	rowsOf := func(key string) []map[string]any {
+		rows, _ := out[key].([]map[string]any)
+		return rows
+	}
+	for _, sp := range specs {
+		for _, row := range rowsOf(sp.key) {
+			add(sp.key, sp.kind, sp.base, row)
+		}
+	}
+
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].id > cands[j].id
+	})
+
+	items := make([]map[string]any, 0, focusMaxItems)
+	used := 0
+	for _, c := range cands {
+		if len(items) >= focusMaxItems {
+			break
+		}
+		summary := strings.TrimSpace(asText(c.row["summary"]))
+		if summary == "" {
+			summary = strings.TrimSpace(asText(c.row["detail"]))
+		}
+		if summary == "" {
+			summary = strings.TrimSpace(asText(c.row["text"]))
+		}
+		summary = clipLine(summary, 160)
+		why := strings.Join(c.why, ",")
+		cost := len(summary) + len(why) + 64
+		if len(items) > 0 && used+cost > focusMaxChars {
+			continue
+		}
+		item := map[string]any{
+			"id": c.row["id"], "kind": c.kind, "summary": summary, "score": c.score, "why": why,
+		}
+		if v, ok := c.row["state"]; ok {
+			item["state"] = v
+		}
+		for _, field := range []string{"route", "asset_ids", "enables", "confidence", "open_leads", "age_min", "parents", "from_fact", "from_intent", "contract"} {
+			if v, ok := c.row[field]; ok && v != nil {
+				item[field] = v
+			}
+		}
+		items = append(items, item)
+		used += cost
+	}
+	if len(items) > 0 {
+		out["focus"] = items
+	}
+	out["focus_note"] = "按目标关联度、新鲜度、未解决线索排序的聚焦窗口（最多 12 条、约 800 token 预算）；未入选条目用 blackboard_query/node_detail 查。"
+}
+
+func goalLinked(row map[string]any, goalIDs map[int64]bool, activeGoal int64) bool {
+	if activeGoal > 0 {
+		if id, ok := anyID(row["goal_id"]); ok && id == activeGoal {
+			return true
+		}
+	}
+	for _, field := range []string{"parents", "parent_ids"} {
+		switch ids := row[field].(type) {
+		case []int64:
+			for _, id := range ids {
+				if goalIDs[id] || (activeGoal > 0 && id == activeGoal) {
+					return true
+				}
+			}
+		case []any:
+			for _, raw := range ids {
+				if id, ok := anyID(raw); ok && (goalIDs[id] || (activeGoal > 0 && id == activeGoal)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

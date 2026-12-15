@@ -152,7 +152,7 @@ func (t *ToolSet) assetDossier() actool.CoreTool {
 func (t *ToolSet) blackboardQuery() actool.CoreTool {
 	return t.readExpTool("blackboard_query",
 		"按过滤条件查询本任务黑板（只读）：kind/state/route/q/asset_id/limit/offset。\n"+
-			"route 匹配意图 contract.route 或 risk_area；q 搜索 summary/detail/hypothesis；asset_id 按锚点过滤。\n"+
+			"route 匹配意图 contract.route 或 risk_area；q 搜索 summary/detail/hypothesis（summary 命中优先），支持 % 和 _ 字面量；asset_id 按锚点过滤。\n"+
 			"用于查看窗口外的历史、某条路线的全部意图/事实、某资产相关的结论，而不是翻流水账。",
 		obj(map[string]any{
 			"kind":     str("可选：intent/fact/finding/goal/...；留空=全部"),

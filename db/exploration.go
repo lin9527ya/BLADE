@@ -218,7 +218,10 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
-	raw, _ := json.Marshal(payload)
+	raw, err := marshalNodePayload(kind, payload)
+	if err != nil {
+		return 0, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -271,7 +274,7 @@ func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, ancho
 // placeholder for waiting_since would make every downstream age calculation
 // read nonsense).
 func (s *ExplorationStore) addWaitingNode(payload map[string]any, priority int, origin string, anchors []int64) (int64, error) {
-	raw, err := json.Marshal(payload)
+	raw, err := marshalNodePayload(KindIntent, payload)
 	if err != nil {
 		return 0, err
 	}
@@ -455,7 +458,10 @@ func (s *ExplorationStore) AddIntentGraph(payload map[string]any, priority int, 
 		return 0, fmt.Errorf("spawns 边必须同时提供 payload goal_id")
 	}
 
-	raw, _ := json.Marshal(payload)
+	raw, err := marshalNodePayload(KindIntent, payload)
+	if err != nil {
+		return 0, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -1856,11 +1862,13 @@ func (s *ExplorationStore) QueryBlackboard(q BlackboardQuery) ([]*Node, int, err
 		ph := add(route)
 		where = append(where, "(COALESCE(n.payload->'contract'->>'route','')="+ph+" OR COALESCE(n.payload->>'risk_area','')="+ph+")")
 	}
+	var queryPh string
 	if text := strings.TrimSpace(q.Q); text != "" {
-		ph := add("%" + text + "%")
-		where = append(where, "(COALESCE(n.payload->>'summary','') ILIKE "+ph+
-			" OR COALESCE(n.payload->>'detail','') ILIKE "+ph+
-			" OR COALESCE(n.payload->>'hypothesis','') ILIKE "+ph+")")
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
+		queryPh = add("%" + escaped + "%")
+		where = append(where, "(COALESCE(n.payload->>'summary','') ILIKE "+queryPh+
+			" OR COALESCE(n.payload->>'detail','') ILIKE "+queryPh+
+			" OR COALESCE(n.payload->>'hypothesis','') ILIKE "+queryPh+")")
 	}
 	whereSQL := strings.Join(where, " AND ")
 	var total int
@@ -1869,8 +1877,16 @@ func (s *ExplorationStore) QueryBlackboard(q BlackboardQuery) ([]*Node, int, err
 	}
 	lim := add(limit)
 	off := add(offset)
+	orderBy := "n.id DESC"
+	if queryPh != "" {
+		// Rank a summary hit above a hypothesis hit above a detail-only hit so a
+		// keyword search surfaces the node that is actually about the query first.
+		orderBy = "(CASE WHEN COALESCE(n.payload->>'summary','') ILIKE " + queryPh + " THEN 3 ELSE 0 END" +
+			" + CASE WHEN COALESCE(n.payload->>'hypothesis','') ILIKE " + queryPh + " THEN 2 ELSE 0 END" +
+			" + CASE WHEN COALESCE(n.payload->>'detail','') ILIKE " + queryPh + " THEN 1 ELSE 0 END) DESC, n.id DESC"
+	}
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes n WHERE `+whereSQL+
-		` ORDER BY n.id DESC LIMIT `+lim+` OFFSET `+off, args...)
+		` ORDER BY `+orderBy+` LIMIT `+lim+` OFFSET `+off, args...)
 	if err != nil {
 		return nil, 0, err
 	}

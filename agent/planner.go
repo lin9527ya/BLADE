@@ -1707,28 +1707,13 @@ func extractBlackboardCursors(bb map[string]any, fallbackNode int64, fallbackCha
 	if bb == nil {
 		return fallbackNode, fallbackChange
 	}
-	nodeCursor := fallbackNode
-	if meta, ok := bb["blackboard"].(map[string]any); ok {
-		switch v := meta["next_cursor"].(type) {
-		case int64:
-			if v > nodeCursor {
-				nodeCursor = v
-			}
-		case int:
-			if int64(v) > nodeCursor {
-				nodeCursor = int64(v)
-			}
-		case float64:
-			if int64(v) > nodeCursor {
-				nodeCursor = int64(v)
-			}
-		}
-	}
+	// Only the revision change feed advances the planner between rounds. The old
+	// node-id cursor is intentionally no longer read (it missed in-place updates).
 	changeCursor := fallbackChange
 	if c, ok := bb["change_cursor"].(string); ok && c != "" {
 		changeCursor = c
 	}
-	return nodeCursor, changeCursor
+	return fallbackNode, changeCursor
 }
 
 // takeHotSession 取出可复用的热会话；没有 / 超轮数 / 超空闲 / 任务已暂停或删除时返回 nil。
