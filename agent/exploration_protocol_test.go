@@ -86,7 +86,7 @@ func TestLinkedFactRetainsIndependentBranchPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := tools.graphOverviewData()
-	rows, _ := view["branch_review_facts"].([]map[string]any)
+	rows := focusLane(view, "branch_review")
 	found := false
 	for _, row := range rows {
 		if row["id"] == f {
@@ -99,7 +99,10 @@ func TestLinkedFactRetainsIndependentBranchPreview(t *testing.T) {
 	if !found {
 		t.Fatal("a child intent hid the whole parent fact")
 	}
-	if _, ok := tools.graphOverviewDataForWorker()["branch_review_facts"]; ok {
-		t.Fatal("worker received planner's followup queue")
+	if _, ok := view["branch_review_facts"]; ok {
+		t.Fatal("branch_review_facts should be folded into focus")
+	}
+	if _, ok := tools.graphOverviewDataForWorker()["focus"]; ok {
+		t.Fatal("worker received planner's focus queue")
 	}
 }

@@ -54,3 +54,33 @@ func containsSub(s, sub string) bool {
 	}
 	return false
 }
+
+// focusLane filters focus items carrying the given lane annotation.
+func focusLane(view map[string]any, lane string) []map[string]any {
+	items, _ := view["focus"].([]map[string]any)
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		lanes, _ := it["lanes"].(string)
+		for _, got := range splitLanes(lanes) {
+			if got == lane {
+				out = append(out, it)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func splitLanes(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i <= len(s); i++ {
+		if i == len(s) || s[i] == ',' {
+			if i > start {
+				out = append(out, s[start:i])
+			}
+			start = i + 1
+		}
+	}
+	return out
+}

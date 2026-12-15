@@ -27,9 +27,9 @@ func TestOptionalLeadIDsCreateAndTraceWithoutExtraParents(t *testing.T) {
 	if !ok || stats.Adopted != 1 || stats.Pending != 1 {
 		t.Fatalf("tracking wrong: %+v", view["lead_tracking"])
 	}
-	pending := view["recent_leads"].([]map[string]any)
+	pending := focusLane(view, "lead")
 	if len(pending) != 1 || pending[0]["id"] != db.ExplorationLeadID(fact, 1) {
-		t.Fatal("independent pending branch hidden")
+		t.Fatalf("independent pending branch hidden: %+v", pending)
 	}
 	id := lootNodeID(t, out)
 	linked := callTool(t, tools.PlannerTools(), "link_intent_source", fmt.Sprintf(`{"intent_id":%d,"lead_ids":["L%d-1"]}`, id, fact))

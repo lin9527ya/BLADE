@@ -21,7 +21,7 @@ type focusCandidate struct {
 	key   string
 	id    int64
 	kind  string
-	rank  int
+	lane  string
 	row   map[string]any
 	why   []string
 	score int
@@ -71,20 +71,21 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 	specs := []struct {
 		key  string
 		kind string
+		lane string
 		base int
 	}{
-		{"running_intents", "intent", 45},
-		{"open_intents", "intent", 32},
-		{"waiting_intent_list", "intent", 20},
-		{"paused_intents", "intent", 14},
-		{"unconsumed_facts", "fact", 26},
-		{"branch_review_facts", "fact", 20},
-		{"recent_leads", "lead", 30},
-		{"finding_list", "finding", 36},
+		{"running_intents", "intent", "work", 45},
+		{"open_intents", "intent", "work", 32},
+		{"waiting_intent_list", "intent", "work", 20},
+		{"paused_intents", "intent", "work", 14},
+		{"unconsumed_facts", "fact", "unconsumed", 26},
+		{"branch_review_facts", "fact", "branch_review", 20},
+		{"recent_leads", "lead", "lead", 30},
+		{"finding_list", "finding", "finding", 36},
 	}
 	seen := map[string]bool{}
 	var cands []focusCandidate
-	add := func(specKey, kind string, base int, row map[string]any) {
+	add := func(specKey, kind, lane string, base int, row map[string]any) {
 		summary := strings.TrimSpace(asText(row["summary"]))
 		if summary == "" {
 			summary = strings.TrimSpace(asText(row["detail"]))
@@ -101,7 +102,7 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 			return
 		}
 		seen[key] = true
-		c := focusCandidate{key: key, kind: kind, row: row, score: base}
+		c := focusCandidate{key: key, kind: kind, lane: lane, row: row, score: base}
 		if id, ok := anyID(row["id"]); ok {
 			c.id = id
 		}
@@ -117,10 +118,13 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 				c.score += int(p) * 2
 			}
 		}
+		lanes := []string{lane}
 		if (kind == "intent" || kind == "fact") && goalLinked(row, goalIDs, activeGoal) {
 			c.score += 35
 			c.why = append(c.why, "on_goal")
+			lanes = append(lanes, "goal")
 		}
+		c.lane = strings.Join(lanes, ",")
 		if ids, ok := row["asset_ids"].([]any); ok && len(ids) > 0 {
 			c.score += 8
 		}
@@ -156,7 +160,7 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 	}
 	for _, sp := range specs {
 		for _, row := range rowsOf(sp.key) {
-			add(sp.key, sp.kind, sp.base, row)
+			add(sp.key, sp.kind, sp.lane, sp.base, row)
 		}
 	}
 
@@ -169,9 +173,10 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 
 	items := make([]map[string]any, 0, focusMaxItems)
 	used := 0
-	for _, c := range cands {
-		if len(items) >= focusMaxItems {
-			break
+	picked := map[string]bool{}
+	pick := func(c focusCandidate, force bool) bool {
+		if picked[c.key] || len(items) >= focusMaxItems {
+			return false
 		}
 		summary := strings.TrimSpace(asText(c.row["summary"]))
 		if summary == "" {
@@ -183,27 +188,53 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 		summary = clipLine(summary, 160)
 		why := strings.Join(c.why, ",")
 		cost := len(summary) + len(why) + 64
-		if len(items) > 0 && used+cost > focusMaxChars {
-			continue
+		if !force && len(items) > 0 && used+cost > focusMaxChars {
+			return false
 		}
 		item := map[string]any{
-			"id": c.row["id"], "kind": c.kind, "summary": summary, "score": c.score, "why": why,
+			"id": c.row["id"], "kind": c.kind, "summary": summary, "score": c.score, "why": why, "lanes": c.lane,
 		}
 		if v, ok := c.row["state"]; ok {
 			item["state"] = v
 		}
-		for _, field := range []string{"route", "asset_ids", "enables", "confidence", "open_leads", "age_min", "parents", "from_fact", "from_intent", "contract"} {
+		for _, field := range []string{"route", "asset_ids", "enables", "confidence", "open_leads", "age_min", "parents", "from_fact", "from_intent", "contract", "text", "text_truncated", "read_more", "detail_excerpt"} {
 			if v, ok := c.row[field]; ok && v != nil {
 				item[field] = v
 			}
 		}
 		items = append(items, item)
 		used += cost
+		picked[c.key] = true
+		return true
+	}
+	// Reserve the best item of every lane first: a flood of high-scoring
+	// unconsumed facts must not hide branch-review or lead work completely.
+	seenLane := map[string]bool{}
+	for _, c := range cands {
+		primary := strings.SplitN(c.lane, ",", 2)[0]
+		if seenLane[primary] {
+			continue
+		}
+		seenLane[primary] = true
+		pick(c, true)
+	}
+	for _, c := range cands {
+		if len(items) >= focusMaxItems {
+			break
+		}
+		pick(c, false)
 	}
 	if len(items) > 0 {
 		out["focus"] = items
 	}
-	out["focus_note"] = "按目标关联度、新鲜度、未解决线索排序的聚焦窗口（最多 12 条、约 800 token 预算）；未入选条目用 blackboard_query/node_detail 查。"
+	// The focus layer now owns the "what should I look at next" selection for
+	// unconsumed facts, branch reviews and pending leads. Their old flat sections
+	// are removed from planner views so the same rows are not sent two or three
+	// times; drill down with blackboard_query / list_leads when needed.
+	delete(out, "unconsumed_facts")
+	delete(out, "branch_review_facts")
+	delete(out, "recent_leads")
+	out["focus_note"] = "按目标关联度、新鲜度、未解决线索排序的聚焦窗口（最多 12 条、约 800 token 预算）；lanes 标明来源（work/goal/unconsumed/branch_review/lead/finding）。最老未处理条目另见 attention_oldest_*；其余用 blackboard_query/list_leads 查。"
 }
 
 func goalLinked(row map[string]any, goalIDs map[int64]bool, activeGoal int64) bool {

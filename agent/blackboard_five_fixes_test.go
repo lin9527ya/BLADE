@@ -357,9 +357,12 @@ func TestCompleteLeadsKeepBoundedAddressablePreviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, view := range []map[string]any{tools.graphOverviewData(), tools.blackboardDeltaData(20, version.Cursor())} {
-		rows, _ := view["recent_leads"].([]map[string]any)
-		if len(rows) != 12 || rows[0]["text_truncated"] != true || rows[0]["read_more"] == nil {
-			t.Fatal("overview should send addressable lead previews, not full long bodies")
+		if _, exists := view["recent_leads"]; exists {
+			t.Fatal("recent_leads should be folded into focus")
+		}
+		rows := focusLane(view, "lead")
+		if len(rows) == 0 || len(rows) > 12 || rows[0]["text_truncated"] != true || rows[0]["read_more"] == nil {
+			t.Fatalf("overview should send addressable lead previews through focus, got %+v", rows)
 		}
 		if len([]rune(rows[0]["text"].(string))) > maxLeadPreviewRunes+1 {
 			t.Fatal("overview lead text exceeded the preview bound")

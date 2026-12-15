@@ -16,14 +16,16 @@ type BlackboardVersion struct {
 	ExplorationID int64  `json:"exploration_id"`
 	Epoch         string `json:"epoch"`
 	Revision      int64  `json:"-"`
+	EventSeq      int64  `json:"-"`
 }
 
 func (v BlackboardVersion) Cursor() string {
-	return fmt.Sprintf("ev1:%d:%s:%d", v.ExplorationID, v.Epoch, v.Revision)
+	return fmt.Sprintf("ev2:%d:%s:%d", v.ExplorationID, v.Epoch, v.EventSeq)
 }
 
 type BlackboardChange struct {
 	Sequence       string   `json:"seq"`
+	Revision       string   `json:"revision,omitempty"`
 	Entity         string   `json:"entity"`
 	Kind           string   `json:"kind,omitempty"`
 	ObjectKey      string   `json:"object_key"`
@@ -54,6 +56,7 @@ type BlackboardChange struct {
 
 type BlackboardChanges struct {
 	Revision string             `json:"revision"`
+	EventSeq string             `json:"event_seq"`
 	Cursor   string             `json:"change_cursor"`
 	Changes  []BlackboardChange `json:"changes"`
 	Status   ReadStatus         `json:"read_status"`
@@ -62,7 +65,7 @@ type BlackboardChanges struct {
 
 func (s *ExplorationStore) BlackboardVersion(ctx context.Context) (BlackboardVersion, error) {
 	v := BlackboardVersion{ExplorationID: s.expID}
-	err := s.db.QueryRowContext(ctx, `SELECT epoch,revision FROM blackboard_versions WHERE exploration_id=$1`, s.expID).Scan(&v.Epoch, &v.Revision)
+	err := s.db.QueryRowContext(ctx, `SELECT epoch,revision,event_seq FROM blackboard_versions WHERE exploration_id=$1`, s.expID).Scan(&v.Epoch, &v.Revision, &v.EventSeq)
 	if err == sql.ErrNoRows {
 		// Creation installs the row; a missing row means nothing was ever published,
 		// so an explicit empty baseline is accurate and read-only-safe. A stored
@@ -96,35 +99,49 @@ func (s *ExplorationStore) BlackboardChanges(ctx context.Context, cursor string,
 		return out, err
 	}
 	out.Revision = strconv.FormatInt(version.Revision, 10)
+	out.EventSeq = strconv.FormatInt(version.EventSeq, 10)
 	after := int64(0)
 	if cursor != "" {
 		parts := strings.Split(cursor, ":")
-		if len(parts) != 4 || parts[0] != "ev1" {
+		if len(parts) != 4 {
 			return out, errors.New("invalid blackboard change cursor")
 		}
 		board, berr := strconv.ParseInt(parts[1], 10, 64)
-		sequence, serr := strconv.ParseInt(parts[3], 10, 64)
-		if berr != nil || serr != nil || sequence < 0 || board != s.expID {
+		if berr != nil || board != s.expID {
 			return out, errors.New("cursor does not belong to this blackboard")
 		}
-		if parts[2] != version.Epoch || sequence > version.Revision {
+		switch parts[0] {
+		case "ev1":
+			// Pre-split cursors pointed at a revision that also served as the
+			// event sequence; after the migration the two are no longer
+			// interchangeable, so force one full resync instead of guessing.
 			out.Resync = true
-		} else {
-			after = sequence
+		case "ev2":
+			sequence, serr := strconv.ParseInt(parts[3], 10, 64)
+			if serr != nil || sequence < 0 {
+				return out, errors.New("invalid blackboard change cursor")
+			}
+			if parts[2] != version.Epoch || sequence > version.EventSeq {
+				out.Resync = true
+			} else {
+				after = sequence
+			}
+		default:
+			return out, errors.New("invalid blackboard change cursor")
 		}
 	}
 	// Sequences are unique and contiguous at publication. This exact page
 	// total also detects missing history anywhere after the supplied cursor.
 	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4`, s.expID, version.Epoch, after, version.Revision).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4`, s.expID, version.Epoch, after, version.EventSeq).Scan(&total); err != nil {
 		return out, err
 	}
-	if cursor != "" && total != version.Revision-after {
+	if cursor != "" && total != version.EventSeq-after {
 		out.Resync = true
 	}
 	if cursor == "" || out.Resync {
 		out.Cursor = version.Cursor()
-		rows, err := s.db.QueryContext(ctx, `SELECT seq,entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 ORDER BY seq DESC LIMIT $3`, s.expID, version.Epoch, limit)
+		rows, err := s.db.QueryContext(ctx, `SELECT seq,COALESCE(revision,seq),entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 ORDER BY seq DESC LIMIT $3`, s.expID, version.Epoch, limit)
 		if err != nil {
 			return out, err
 		}
@@ -138,7 +155,7 @@ func (s *ExplorationStore) BlackboardChanges(ctx context.Context, cursor string,
 		}
 		out.Changes = changes
 	} else {
-		rows, err := s.db.QueryContext(ctx, `SELECT seq,entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4 ORDER BY seq LIMIT $5`, s.expID, version.Epoch, after, version.Revision, limit)
+		rows, err := s.db.QueryContext(ctx, `SELECT seq,COALESCE(revision,seq),entity,object_key,operation,node_id,src_id,dst_id,COALESCE(relation,''),COALESCE(old_state,''),COALESCE(new_state,''),content_version,to_json(changed_fields),COALESCE(operation_id,''),COALESCE(reason_code,''),COALESCE(semantic_diff,'{}'::jsonb) FROM blackboard_events WHERE exploration_id=$1 AND epoch=$2 AND seq>$3 AND seq<=$4 ORDER BY seq LIMIT $5`, s.expID, version.Epoch, after, version.EventSeq, limit)
 		if err != nil {
 			return out, err
 		}
@@ -148,9 +165,9 @@ func (s *ExplorationStore) BlackboardChanges(ctx context.Context, cursor string,
 			return out, err
 		}
 		current := version
-		current.Revision = after
+		current.EventSeq = after
 		if len(out.Changes) > 0 {
-			current.Revision, _ = strconv.ParseInt(out.Changes[len(out.Changes)-1].Sequence, 10, 64)
+			current.EventSeq, _ = strconv.ParseInt(out.Changes[len(out.Changes)-1].Sequence, 10, 64)
 		}
 		out.Cursor = current.Cursor()
 	}
@@ -163,12 +180,13 @@ func scanBlackboardChanges(rows RowSet) ([]BlackboardChange, error) {
 	out := make([]BlackboardChange, 0)
 	for rows.Next() {
 		var row BlackboardChange
-		var seq int64
+		var seq, revision int64
 		var fields []byte
 		var diff []byte
-		if err := rows.Scan(&seq, &row.Entity, &row.ObjectKey, &row.Operation, &row.NodeID, &row.SourceID, &row.TargetID, &row.Relation, &row.Before, &row.After, &row.ContentVersion, &fields, &row.OperationID, &row.ReasonCode, &diff); err != nil {
+		if err := rows.Scan(&seq, &revision, &row.Entity, &row.ObjectKey, &row.Operation, &row.NodeID, &row.SourceID, &row.TargetID, &row.Relation, &row.Before, &row.After, &row.ContentVersion, &fields, &row.OperationID, &row.ReasonCode, &diff); err != nil {
 			return nil, err
 		}
+		row.Revision = strconv.FormatInt(revision, 10)
 		if len(diff) > 0 {
 			var m map[string]any
 			if json.Unmarshal(diff, &m) == nil && len(m) > 0 {

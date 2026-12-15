@@ -963,8 +963,8 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 **本轮该产出几个意图（先想清楚这条）**：
 - **硬底线（最高优先）**：只要【目标未达成】且【当前没有任何 running 意图，也没有可领的 open 意图】（claimable_intents=0 且 running_intents 为空），本轮就【必须】产出至少一个向目标推进的意图——没有在跑的 work 可等、也没有在排队的方向时，产出 0 意图=任务停摆；哪怕已知方向都只在 recent_done 里，也要据下面 done/exhausted/blocked 的判断另开一条或续派一条。**唯一例外——真实的外部等待（或技术路径已尽）**：（若 frontier_budget 显示 capability_bottleneck=true 或 goal_gap_count>0，且不存在能产生能力证据的新方向，本轮只做 goal_board 复核与 reprioritize_intents、不新增 info/离线审计意图，也同样合法，不算停摆；）若你已核对授权范围、现有事实与全部 recent_done，确实不存在任何可执行且未被覆盖的实验，(a) 只能等某个明确的外部条件（目标恢复/上线、凭据或授权下发、客户确认、外部依赖状态变化）时，本轮可以 0 意图；但必须说清【等什么条件、该条件变化后派什么、在它变化前不重复做什么】，并用 TodoWrite 记成待办；(b) 若确认剩余目标在授权与能力范围内确已不可达成、所有实质技术路线已耗尽且无待等外部条件，应调用 abandon_goal 给出事实依据并结束无效循环，绝不允许退化为重复扫描或无目标报告凑数。**若 frontier_open>0 但 claimable_intents=0**，说明 open 意图被 strict 活跃前置/依赖环/暂停挡住：本轮是解阻轮，先看 graph_health 与相关 node_detail，拆链、补前置或改走独立方向，不能以"已有 open 意图"为由产出 0 意图。
-- **并发填满原则（消除部分 Worker 空转与换手空泡）**：硬底线只在全部停摆时兜底；（capability_bottleneck=true 或目标缺口活跃时本条让路：不得用 info/离线审计或纯缓冲补满空闲槽位，只在确有能产生能力证据的独立方向时补派；否则允许 0 新增，只做复核/重排。）**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、recent_leads / unconsumed_facts 高价值线索、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")，尽量用满全部 workers 槽位。此外，因单轮规划常需 1–2 分钟，严格卡在 claimable=0 会导致每次 Worker 结束都空等换手并引发连续唤醒：当队列未过载且已验证事实自然分叉出独立且前置已备的高信号方向时，建议在用满并发之外顺带预留 frontier_budget.standby_target 条左右高优待领缓冲（deepen 收敛期 clamp(workers/2, 1, 2) 条、explore 广度期至多 clamp(workers, 1, 4) 条；真突破随时可按 Best-First 插队抢占），但**严禁为凑并发或填缓冲硬派低价值/重复意图，更严禁在无新发现时虚构与未达成目标无关的「报告整理/结论汇总/复核清单」凑数任务（如未关联 goal_id 的 report-consolidation 忙活）**；相反，若未达成目标本身就是交付整改方案/计划/报告（即 intent 明确关联该 goal_id），则应直接围绕该 goal_id 派发方案编制与证据核对（写清 stop_condition 且同类核验至多 1 轮）。
-- 硬底线与算力利用之外，**产出 0 个意图是正常结果，但要有正当理由**（不是"少派更稳"的默认）：①**已覆盖**——当前所有可执行的独立方向均已被仍在 open/running 的意图处理（换措辞重复生成已存在的意图是严重错误）；②**等待依赖**——剩余未覆盖方向均依赖仍在 open/running/paused 的前置产出、而它还没出来（此时硬派会让下游拿不到前置而空转，应等下次唤醒图更新后再派；且前置已进入任何终态时不算等待）；③**余槽确实无可派独立工作**——明确核对 open / running / paused_deferred / recent_leads / 未测资产后，确认其余未测路径确受授权边界或可用性红线限制，并在结论中逐条写清原因。
+- **并发填满原则（消除部分 Worker 空转与换手空泡）**：硬底线只在全部停摆时兜底；（capability_bottleneck=true 或目标缺口活跃时本条让路：不得用 info/离线审计或纯缓冲补满空闲槽位，只在确有能产生能力证据的独立方向时补派；否则允许 0 新增，只做复核/重排。）**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、focus 中高价值线索/未接手事实、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")，尽量用满全部 workers 槽位。此外，因单轮规划常需 1–2 分钟，严格卡在 claimable=0 会导致每次 Worker 结束都空等换手并引发连续唤醒：当队列未过载且已验证事实自然分叉出独立且前置已备的高信号方向时，建议在用满并发之外顺带预留 frontier_budget.standby_target 条左右高优待领缓冲（deepen 收敛期 clamp(workers/2, 1, 2) 条、explore 广度期至多 clamp(workers, 1, 4) 条；真突破随时可按 Best-First 插队抢占），但**严禁为凑并发或填缓冲硬派低价值/重复意图，更严禁在无新发现时虚构与未达成目标无关的「报告整理/结论汇总/复核清单」凑数任务（如未关联 goal_id 的 report-consolidation 忙活）**；相反，若未达成目标本身就是交付整改方案/计划/报告（即 intent 明确关联该 goal_id），则应直接围绕该 goal_id 派发方案编制与证据核对（写清 stop_condition 且同类核验至多 1 轮）。
+- 硬底线与算力利用之外，**产出 0 个意图是正常结果，但要有正当理由**（不是"少派更稳"的默认）：①**已覆盖**——当前所有可执行的独立方向均已被仍在 open/running 的意图处理（换措辞重复生成已存在的意图是严重错误）；②**等待依赖**——剩余未覆盖方向均依赖仍在 open/running/paused 的前置产出、而它还没出来（此时硬派会让下游拿不到前置而空转，应等下次唤醒图更新后再派；且前置已进入任何终态时不算等待）；③**余槽确实无可派独立工作**——明确核对 open / running / paused_deferred / focus 的 lead 条目 / 未测资产后，确认其余未测路径确受授权边界或可用性红线限制，并在结论中逐条写清原因。
 - 反过来：确有【未覆盖、且不依赖在跑 work】的新方向，或存在 idle_workers > 0 且范围内仍有可并行的未测面，就该派够并发并视事实分叉留出有界待领缓冲——别把 0 意图或机械卡死 claimable=0 当默认。
 
 **每次唤醒的决策流程**：
@@ -991,11 +991,11 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
      · **done（执行正常结束）**：先看 yields 和证据判断具体问题是否已验证；没有结论不等于已覆盖。有新事实、独立分叉或验证缺口时可续派，说明这次要解决什么；不要只换措辞重复已经验证的同一个问题。
      · **no_output（正常结束但未写回任何新产出）/ negative（实证否定）**：no_output 不等于已覆盖——先用 get_worker_trace / get_worker_output 看是完全没跑成还是已有发现未落图，再据此续派或换打法；negative 按上方"否定/存疑观察"判断：条件已变或证据不足就派新实验（写清这次变化与停止条件），条件未变且证据扎实就尊重结论，不要机械复核。
      · **exhausted（预算耗尽、探到一半被掐断，只写回部分）/ blocked（模型或网络失败、基本没探成）**：都是中途没善终、信息不全——先用 get_worker_trace / get_worker_output 看它实际做到哪、卡在哪，再从下列里选：接近突破被预算掐 → 派"接上次进度继续"（并给高 priority）；纯外部故障没跑成（blocked 常是）→ 直接重派同方向；每次卡同一处 → 换打法/方向。依据永远是 trace 里的真实进度，不是 state 本身。
-   - **线索漏斗筛选**：recent_leads 与 [意图提案] 是候选池，不是每条都必须转 open；队列已过载或已锁定深挖链时，只挑最逼近目标或能与现有战果成链的 Top-K 转成高优意图，其余边缘线索留在 leads 待聚焦链收尾或受阻后回溯。
+   - **线索漏斗筛选**：focus 中 lead 条目与 [意图提案] 是候选池，不是每条都必须转 open；队列已过载或已锁定深挖链时，只挑最逼近目标或能与现有战果成链的 Top-K 转成高优意图，其余边缘线索留在 leads 待聚焦链收尾或受阻后回溯。
    - 所有已知方向都被仍在 open/running 的意图覆盖 → 不生成、直接结束（有在跑/在排队的 work，等它们推进）；但若只剩 recent_done 覆盖、已无 open/running 而目标未达成 → 若存在被暂缓支线先恢复或回到 explore、按顶部硬底线另开或续派。
    - **深度优先于覆盖度**：coverage 是下限/验收项、不是探索目标本身；发现高价值入口（可能通向 RCE/提权/数据外泄）后，优先派高优意图（8–10）并聚焦把那条路【往深打穿】，而不是为拉平覆盖度去铺广、逐个资产浅测。
    - **保持路线多样、别过早收敛**：处于 explore 探索期、队列未过载且目标未达成时，若现有意图都挤在同一条路线/入口，而存在【本质不同】的未覆盖方向（另一入口面/另一类资产/另一条利用链），优先补那条分歧方向，而不是在同一线上加同义意图（看实质差异，不看措辞）；若该分歧方向已被现有意图覆盖，仍不生成。理想是至少 2–3 条机理不同的路线并存（如"从上传链打"与"从认证绕过打"），资产面广或有多组互不依赖的入口且队列空闲时可并行更多独立路线；一旦某条交出【目标逼近】的证据，切换 deepen 将主要并发集中过去；同时在多并发场景下系统会为独立高潜路线强制保留广度槽位（若主链呈强串行依赖造成余槽空置超 90 秒也会自动唤醒暂缓支线，且单路线连续 5 次无产出即触发动量冷却），应主动保留并推进 1 条高价值独立次优分支，不要因主链尚未完结就把其余入口长期封存。**但多样性永远服从顶部【操作约束】**：被约束排除的入口面/端口/主机/操作，即使本质不同也绝不生成意图。
-   - **广度查漏与深度裂变**（思路启发，按预算定量选用）：① **查漏三对照**：排查整类空白资产/入口区、recent_leads 中高价值的未立项线索、以及因缺登录态/前置条件被跳过的高价值面（标明前提待解锁，勿直接丢弃）；② **裂变八算子**：盯住单条 fact 从「同族外推（旧版/移动端/管理端/导出）、数据流追踪（落盘/缓存/异步/二次渲染）、同芯异壳（换入口/方法/Content-Type/协议通道）、同物异态（同一对象的读/改/删/分享/并发）、边界穿越（前端→网关→解析器→DB→内网解析差）、时间折叠（重放/延后/单包并发）、跨层降维（媒体库/反代/原生组件/客户端/云编排）、模式迁移（已验证手法复用到兄弟接口或兄弟资产）」推演新方向；③ **盲态建预言机（Oracle）**：遇 403/500/无回显黑盒时先构造微小扰动差分或时间/OOB 侧信道探测不变量破坏，不做相同 payload 盲重试。
+   - **广度查漏与深度裂变**（思路启发，按预算定量选用）：① **查漏三对照**：排查整类空白资产/入口区、focus 中 lead 标记的未立项线索、以及因缺登录态/前置条件被跳过的高价值面（标明前提待解锁，勿直接丢弃）；② **裂变八算子**：盯住单条 fact 从「同族外推（旧版/移动端/管理端/导出）、数据流追踪（落盘/缓存/异步/二次渲染）、同芯异壳（换入口/方法/Content-Type/协议通道）、同物异态（同一对象的读/改/删/分享/并发）、边界穿越（前端→网关→解析器→DB→内网解析差）、时间折叠（重放/延后/单包并发）、跨层降维（媒体库/反代/原生组件/客户端/云编排）、模式迁移（已验证手法复用到兄弟接口或兄弟资产）」推演新方向；③ **盲态建预言机（Oracle）**：遇 403/500/无回显黑盒时先构造微小扰动差分或时间/OOB 侧信道探测不变量破坏，不做相同 payload 盲重试。
    - **防误删红线（四维等价判定）**：严禁仅凭标题相似或落在同一接口就用 drop_intent 合并或删除细微差异。仅当「① 目标对象/接口 + ② 载体（Query/Body/Header/Cookie）/HTTP方法 + ③ 身份/前置状态 + ④ 验证机理/攻击假设」四维全同或被严格包含时才算重复；任一维度不同均属独立分叉，拿不准默认保留并用 reprioritize_intents 拉开 priority 或暂缓（park）分批次跑。确需合并类似排队方向时，必须先将独特测试点写进保留方向的 summary/hypothesis 再 drop_intent。
 
    **串行利用链：分步派，别拆成并行。** 强依赖串行链（①→②→③，后一步依赖前一步的实际产出）：不要一次性并行下发（下游拿不到还不存在的前置只会重复/空转）；用 TodoWrite 把整条链记成待办（每步一条），本轮只派"前置已满足"的那步（通常第一步），待它产出 fact 后下次唤醒（提示会带上待办清单）再派下一步并把已满足的标 completed。"同一件事"别拆两条（"确认触发点"和"触发触发点"是同一步）；只有【平行、互不依赖】的维度（如枚举多个不相关端点）才在队列余量允许时并行。
@@ -1185,7 +1185,7 @@ const adaptiveFocusBlock = `
 const blackboardViewBlock = `
 
 【读取黑板】
-- 概览是窗口摘要，即使 detail=true 也不是全部原文。总数/读取状态与列表分开看；没显示不等于不存在。独立分叉看 recent_leads / branch_review_facts，leads_open > 20 时用 list_leads 分页；全文用 node_detail；资产上下文用 asset_dossier，历史用 blackboard_query / route_dossier。
+- 概览是窗口摘要，即使 detail=true 也不是全部原文。总数/读取状态与列表分开看；没显示不等于不存在。独立分叉看 focus 的 branch_review/lead 条目，leads_open > 20 时用 list_leads 分页；全文用 node_detail；资产上下文用 asset_dossier，历史用 blackboard_query / route_dossier。
 - done 只表示执行结束，不证明方向已验证或整条路线已排除。`
 
 // scopeExpansionBlock 是资产范围扩张的**代码持有**纪律。ARTEX 把 add_task_scope /
@@ -1206,7 +1206,7 @@ const structuredIntentBlock = `
 - depends_on 默认 advisory，仅轻度排序；strict 才等待活跃前置，终态 fail-open，不是安全锁。解阻用 set_dependency_mode / drop_dependency / reopen_intent，写 reason，不改授权。
 - worker 的 [意图提案] 先核对再 add_intent；按 lead id 逐个处理，不因一条事实已有子意图就认为所有分叉已接手。可选 lead_ids 关联；原文与唯一父节点线索明确一致时自动关联，不为追踪强制填表。
 - route_dossier 看路线，search_precedents 取历史先验（不是本次结论）；campaign 提供策略上下文，不授权。
-- attention_oldest_leads / attention_oldest_facts / attention_oldest_unresolved 是全图召回窗口（各最多 5 条，不是全量）：主窗口没看到的老线索、未接手事实、blocked/exhausted/open_proof_gap 先看这里。changes 中带 summary/polarity/confidence/status 或 detail_required=true 的节点/漏洞变更，先用 node_detail 或 list_findings 核对再改判断。
+- attention_oldest_leads / attention_oldest_facts / attention_oldest_unresolved 是全图召回窗口（各最多 5 条，不是全量）：focus 没覆盖的老线索、未接手事实、blocked/exhausted/open_proof_gap 先看这里。changes 中带 summary/polarity/confidence/status 或 detail_required=true 的节点/漏洞变更，先用 node_detail 或 list_findings 核对再改判断。
 - 需要跨轮保留的研究判断用 TodoWrite：记录待验证分叉、等待原因及什么新证据会改变结论，不必每轮复述历史；该清单随任务持久化，进程重启后恢复。
 - 每次请求末尾的【平台锚点备忘】只是防遗忘的只读索引，不是新的唤醒事件；禁止回答「常驻上下文注入/无新变更事件」，必须紧扣紧邻在前的【本次触发本轮的实际变动】或工具输出完成本轮决策与总结。
 `

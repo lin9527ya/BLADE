@@ -8,8 +8,11 @@ ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS execution_generation BIGI
 CREATE TABLE IF NOT EXISTS blackboard_versions (
  exploration_id BIGINT PRIMARY KEY,
  epoch TEXT NOT NULL DEFAULT md5(random()::text || clock_timestamp()::text),
- revision BIGINT NOT NULL DEFAULT 0
+ revision BIGINT NOT NULL DEFAULT 0,
+ event_seq BIGINT NOT NULL DEFAULT 0
 );
+ALTER TABLE blackboard_versions ADD COLUMN IF NOT EXISTS event_seq BIGINT NOT NULL DEFAULT 0;
+UPDATE blackboard_versions SET event_seq=revision WHERE event_seq=0 AND revision>0;
 CREATE TABLE IF NOT EXISTS blackboard_operations (
  id TEXT PRIMARY KEY, exploration_id BIGINT NOT NULL, reason_code TEXT NOT NULL,
  detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -36,6 +39,8 @@ CREATE INDEX IF NOT EXISTS idx_blackboard_events_created ON blackboard_events(cr
 CREATE INDEX IF NOT EXISTS idx_blackboard_events_exp_epoch_seq ON blackboard_events(exploration_id,epoch,seq);
 ALTER TABLE blackboard_outbox ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE blackboard_events ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE blackboard_events ADD COLUMN IF NOT EXISTS revision BIGINT;
+UPDATE blackboard_events SET revision=seq WHERE revision IS NULL;
 INSERT INTO blackboard_versions(exploration_id) SELECT id FROM explorations ON CONFLICT DO NOTHING;
 
 CREATE OR REPLACE FUNCTION blackboard_init_version() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -142,7 +147,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION blackboard_flush() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE e BIGINT; r RECORD; ep TEXT; g BIGINT; base BIGINT; n BIGINT;
+DECLARE e BIGINT; r RECORD; v BIGINT; ep TEXT; g BIGINT; base BIGINT; n BIGINT;
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM blackboard_outbox WHERE transaction_id=txid_current()) THEN RETURN NULL; END IF;
  -- All tasks in one transaction take version locks in the same order, after business locks.
@@ -164,7 +169,7 @@ BEGIN
      GROUP BY o.entity, o.object_key
    ) c WHERE NOT (c.first_op='insert' AND c.last_op='delete');
    IF g=0 THEN CONTINUE; END IF;
-   UPDATE blackboard_versions SET revision=revision+g WHERE exploration_id=e RETURNING revision-g, epoch INTO base, ep;
+   UPDATE blackboard_versions SET revision=revision+1, event_seq=event_seq+g WHERE exploration_id=e RETURNING revision, event_seq-g, epoch INTO v, base, ep;
    n=0;
    FOR r IN
      SELECT s.entity, s.object_key,
@@ -197,8 +202,8 @@ BEGIN
      ORDER BY s.first_id
    LOOP
      n = n + 1;
-     INSERT INTO blackboard_events(exploration_id,seq,epoch,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code,semantic_diff)
-     VALUES(e,base+n,ep,r.entity,r.object_key,r.operation,r.node_id,r.src_id,r.dst_id,r.relation,r.old_state,r.new_state,r.content_version,r.changed_fields,r.operation_id,r.reason_code,r.semantic_diff);
+     INSERT INTO blackboard_events(exploration_id,seq,epoch,revision,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code,semantic_diff)
+     VALUES(e,base+n,ep,v,r.entity,r.object_key,r.operation,r.node_id,r.src_id,r.dst_id,r.relation,r.old_state,r.new_state,r.content_version,r.changed_fields,r.operation_id,r.reason_code,r.semantic_diff);
    END LOOP;
  END LOOP;
  DELETE FROM blackboard_outbox WHERE transaction_id=txid_current();

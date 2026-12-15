@@ -100,7 +100,7 @@ func TestBlackboardProjectionReadMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstChange := base
-	firstChange.Revision++
+	firstChange.EventSeq++
 	stale := base
 	stale.Epoch = "previous"
 	for _, tc := range []struct {

@@ -245,7 +245,7 @@ FROM generate_series(1, 125) AS gs`, task.ExplorationID); err != nil {
 	if len(pausedRows) != 1 || pausedRows[0]["id"] != pausedID {
 		t.Fatalf("delta paused_intents = %+v, want [%d]", pausedRows, pausedID)
 	}
-	branchRows, _ := bb["branch_review_facts"].([]map[string]any)
+	branchRows := focusLane(bb, "branch_review")
 	sawRevived := false
 	for _, r := range branchRows {
 		if r["id"] == revivedFact {
@@ -254,10 +254,10 @@ FROM generate_series(1, 125) AS gs`, task.ExplorationID); err != nil {
 		}
 	}
 	if !sawRevived {
-		t.Fatalf("cold-covered fact with live child intent should revive in branch_review_facts: %+v", branchRows)
+		t.Fatalf("cold-covered fact with live child intent should revive in focus branch_review lane: %+v", branchRows)
 	}
-	if _, ok := bb["unconsumed_facts"]; !ok {
-		t.Fatal("delta view missing unconsumed_facts")
+	if _, ok := bb["unconsumed_facts"]; ok {
+		t.Fatal("delta view should fold unconsumed_facts into focus")
 	}
 	oldestRows, _ := bb["attention_oldest_facts"].([]map[string]any)
 	sawOldest := false

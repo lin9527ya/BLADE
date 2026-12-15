@@ -219,7 +219,7 @@ func TestBlackboardJournalCommitOrderCursorResyncAndPrivacy(t *testing.T) {
 	if _, err := s.BlackboardChanges(t.Context(), "ev1:999999999:old:0", 10); err == nil {
 		t.Fatal("cross-task cursor accepted")
 	}
-	if _, err := d.Exec(`DELETE FROM blackboard_events WHERE exploration_id=$1 AND seq>$2`, s.ID(), base.Revision); err != nil {
+	if _, err := d.Exec(`DELETE FROM blackboard_events WHERE exploration_id=$1 AND seq>$2`, s.ID(), base.EventSeq); err != nil {
 		t.Fatal(err)
 	}
 	bad, err = s.BlackboardChanges(t.Context(), base.Cursor(), 10)

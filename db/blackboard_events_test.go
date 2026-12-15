@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,7 @@ func TestBlackboardJournalForwardPages(t *testing.T) {
 	}
 	latest := base
 	latest.Revision += 3
+	latest.EventSeq += 3
 	pageEnd := base
 	cursor := base.Cursor()
 	for _, want := range []struct {
@@ -36,9 +38,9 @@ func TestBlackboardJournalForwardPages(t *testing.T) {
 			t.Fatalf("unexpected page after %s: %+v", cursor, page)
 		}
 		for _, change := range page.Changes {
-			pageEnd.Revision++
-			if change.Sequence != pageEnd.RevisionString() {
-				t.Fatalf("got sequence %s, want %d", change.Sequence, pageEnd.Revision)
+			pageEnd.EventSeq++
+			if change.Sequence != strconv.FormatInt(pageEnd.EventSeq, 10) {
+				t.Fatalf("got sequence %s, want %d", change.Sequence, pageEnd.EventSeq)
 			}
 		}
 		if page.Cursor != pageEnd.Cursor() {
@@ -49,7 +51,7 @@ func TestBlackboardJournalForwardPages(t *testing.T) {
 
 	// Both ends of the range still exist. A gap past the requested page
 	// must trigger a resync even when a single page appears contiguous.
-	if _, err := d.Exec(`DELETE FROM blackboard_events WHERE exploration_id=$1 AND seq=$2`, st.ID(), base.Revision+2); err != nil {
+	if _, err := d.Exec(`DELETE FROM blackboard_events WHERE exploration_id=$1 AND seq=$2`, st.ID(), base.EventSeq+2); err != nil {
 		t.Fatal(err)
 	}
 	page, err := st.BlackboardChanges(t.Context(), base.Cursor(), 1)
@@ -58,7 +60,7 @@ func TestBlackboardJournalForwardPages(t *testing.T) {
 	}
 	if !page.Resync || page.Cursor != latest.Cursor() || page.Revision != latest.RevisionString() ||
 		page.Status.Total == nil || *page.Status.Total != 2 || page.Status.SampleCount != 1 || page.Status.State != "truncated" ||
-		len(page.Changes) != 1 || page.Changes[0].Sequence != latest.RevisionString() {
+		len(page.Changes) != 1 || page.Changes[0].Sequence != strconv.FormatInt(latest.EventSeq, 10) {
 		t.Fatalf("unexpected resync page: %+v", page)
 	}
 }
