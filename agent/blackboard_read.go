@@ -445,6 +445,15 @@ func (t *ToolSet) verifyEvidence() actool.CoreTool {
 				summary, _ := p["summary"].(string)
 				evidence, _ := p["evidence"].(string)
 				confidence, _ := p["confidence"].(string)
+				anchored := false
+				if v, ok := p["anchor_verified"].(bool); ok && v {
+					anchored = true
+				}
+				if meta, ok := p["evidence_meta"].(map[string]any); ok {
+					if refs, ok := meta["source_refs"].([]any); ok && len(refs) > 0 {
+						anchored = true
+					}
+				}
 				c := check{ID: id, Summary: clipLine(summary, 160), Confidence: confidence, Evidence: clipLine(evidence, 160)}
 				switch {
 				case contradicted[id] != "":
@@ -465,6 +474,11 @@ func (t *ToolSet) verifyEvidence() actool.CoreTool {
 					if overall == "supported" {
 						overall = "weak"
 					}
+				case confidence == "observed" && !anchored:
+					c.Verdict, c.Note = "weak", "observed 但缺少结构化来源（evidence_meta.source_refs），只能作线索，不能证明目标"
+					if overall == "supported" {
+						overall = "weak"
+					}
 				default:
 					c.Verdict = "supported"
 				}
@@ -472,7 +486,22 @@ func (t *ToolSet) verifyEvidence() actool.CoreTool {
 			}
 			out := map[string]any{
 				"verdict": overall, "intent_id": intentID, "fact_id": factID,
-				"checks": checks, "note": "verdict=supported 仅表示证据形式满足；真实可复现仍需人工/独立复测。",
+				"checks": checks, "note": "verdict=supported 仅表示证据形式与结构化锚点满足；真实可复现仍需人工/独立复测。",
+			}
+			if detail, derr := json.Marshal(out); derr == nil {
+				target := factID
+				if target <= 0 {
+					target = intentID
+				}
+				if target > 0 {
+					nodeID := target
+					if id, aerr := t.ts.AppendActivity(db.Activity{
+						NodeID: &nodeID, Worker: "verifier", Kind: "verification", Tool: "verify_evidence",
+						Summary: "verify_evidence: " + overall, Detail: string(detail),
+					}); aerr == nil {
+						out["verification_id"] = id
+					}
+				}
 			}
 			if a.Deep && t.llmVerifier != nil {
 				digest, _ := json.Marshal(out)

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"github.com/lin9527ya/blade/db"
 	"log"
 	"os"
 	"sort"
@@ -94,4 +95,38 @@ func applyProjectionBudgetWith(out map[string]any, budget int) map[string]any {
 		log.Printf("[blackboard-budget] total=%d budget=%d trimmed=%v top=%v", total, budget, trimmed, top)
 	}
 	return stats
+}
+
+// markTruncatedSections makes window truncation explicit without re-sending
+// long prose notes: callers see which sections were capped or budget-trimmed.
+func markTruncatedSections(out map[string]any) {
+	if out == nil {
+		return
+	}
+	seen := map[string]bool{}
+	var truncated []string
+	add := func(key string) {
+		if key != "" && !seen[key] {
+			seen[key] = true
+			truncated = append(truncated, key)
+		}
+	}
+	if status, _ := out["read_status"].(map[string]any); status != nil {
+		if sections, ok := status["sections"].(map[string]db.ReadStatus); ok {
+			for key, st := range sections {
+				if st.HasMore || (st.Total != nil && st.SampleCount < int(*st.Total)) {
+					add(key)
+				}
+			}
+		}
+	}
+	if trimmed, ok := out["budget_trimmed"].(map[string]int); ok {
+		for key := range trimmed {
+			add(key)
+		}
+	}
+	if len(truncated) > 0 {
+		sort.Strings(truncated)
+		out["truncated_sections"] = truncated
+	}
 }

@@ -506,6 +506,9 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	if n, err := t.ts.CountCapabilityProducesMissingIntents(); err == nil && n > 0 {
 		drift["intents_capability_produces_missing"] = n
 	}
+	if n, err := t.ts.CountUnanchoredObservedFacts(); err == nil && n > 0 {
+		drift["unanchored_observed_facts"] = n
+	}
 	if n, err := t.ts.CountOpenGoalsWithoutLiveIntent(); err == nil {
 		drift["open_goals_without_live_intent"] = n
 	}
@@ -599,6 +602,9 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		if n, ok := drift["intents_capability_produces_missing"].(int); ok && n > 0 {
 			review = append(review, "存在未声明能力产出的能力目标意图")
+		}
+		if n, ok := drift["unanchored_observed_facts"].(int); ok && n > 0 {
+			review = append(review, "存在只有文字说明、无结构化锚点的 observed 事实")
 		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review
@@ -868,6 +874,43 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	out["change_cursor"] = changes.Cursor
 	out["changes_status"] = changes.Status
 	out["resync_required"] = false
+	// Highlight evidence whose status changed or became stale in this delta so
+	// the planner re-checks it instead of trusting an old conversation summary.
+	var evidenceIDs []int64
+	seenID := map[int64]bool{}
+	for _, ch := range changes.Changes {
+		if ch.NodeID != nil && !seenID[*ch.NodeID] {
+			seenID[*ch.NodeID] = true
+			evidenceIDs = append(evidenceIDs, *ch.NodeID)
+		}
+	}
+	if len(evidenceIDs) > 0 {
+		if states, err := t.ts.EvidenceStates(evidenceIDs); err == nil {
+			alerts := make([]map[string]any, 0, 8)
+			for _, id := range evidenceIDs {
+				st, ok := states[id]
+				if !ok {
+					continue
+				}
+				var flags []string
+				for _, f := range st.Flags {
+					if f == "expired" || f == "contested" || f == "superseded" {
+						flags = append(flags, f)
+					}
+				}
+				if len(flags) == 0 {
+					continue
+				}
+				alerts = append(alerts, map[string]any{"id": id, "flags": flags})
+				if len(alerts) >= 20 {
+					break
+				}
+			}
+			if len(alerts) > 0 {
+				out["evidence_alerts"] = alerts
+			}
+		}
+	}
 	t.appendFocus(out)
 	// Static background sections already live in the hot session's baseline
 	// snapshot; only their changes belong in a delta round.

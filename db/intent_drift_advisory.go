@@ -52,3 +52,15 @@ ORDER BY id DESC LIMIT $3`, s.expID, summary, limit)
 	}
 	return out, rows.Err()
 }
+
+// CountUnanchoredObservedFacts counts observed facts that only rely on model
+// prose (no evidence_meta.source_refs). They are legal clues but cannot prove a
+// goal.
+func (s *ExplorationStore) CountUnanchoredObservedFacts() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='fact' AND state='confirmed'
+  AND COALESCE(payload->>'confidence','')='observed'
+  AND COALESCE(payload->>'anchor_verified','false') <> 'true'`, s.expID).Scan(&n)
+	return n, err
+}
