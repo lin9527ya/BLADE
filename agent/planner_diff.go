@@ -68,3 +68,14 @@ func (p *Planner) resetSectionHashes() {
 	p.hotSectionHashes = nil
 	p.hotMu.Unlock()
 }
+
+func cloneTopMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
