@@ -91,6 +91,25 @@ BEGIN
  RETURN out;
 END $$;
 
+CREATE OR REPLACE FUNCTION blackboard_merge_semantic_diff(diffs JSONB[]) RETURNS JSONB LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE d JSONB; k TEXT; entry JSONB; cur JSONB; out JSONB='{}'::jsonb;
+BEGIN
+ -- Diffs arrive in write order: keep the first observed old value and the
+ -- latest new value for each field, matching coalesced old_state/new_state.
+ FOREACH d IN ARRAY diffs LOOP
+   IF d IS NULL OR d='{}'::jsonb THEN CONTINUE; END IF;
+   FOR k IN SELECT jsonb_object_keys(d) LOOP
+     entry=d->k;
+     cur=out->k;
+     IF cur IS NULL THEN cur='{}'::jsonb; END IF;
+     IF NOT (cur ? 'old') THEN cur=jsonb_build_object('old',entry->'old'); END IF;
+     cur=cur||jsonb_build_object('new',entry->'new');
+     out=out||jsonb_build_object(k,cur);
+   END LOOP;
+ END LOOP;
+ RETURN out;
+END $$;
+
 CREATE OR REPLACE FUNCTION blackboard_capture() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE before_row JSONB; after_row JSONB; r JSONB; old_exp BIGINT; new_exp BIGINT; e BIGINT;
  entity_kind TEXT; obj TEXT; n BIGINT; src BIGINT; dst BIGINT; rel TEXT; fields TEXT[]; sem JSONB;
@@ -169,7 +188,7 @@ BEGIN
          (array_agg(o.content_version ORDER BY o.id DESC) FILTER (WHERE o.content_version IS NOT NULL))[1] AS content_version,
          (array_agg(o.operation_id ORDER BY o.id DESC) FILTER (WHERE o.operation_id IS NOT NULL))[1] AS operation_id,
          (array_agg(o.reason_code ORDER BY o.id DESC) FILTER (WHERE o.reason_code IS NOT NULL))[1] AS reason_code,
-         COALESCE((array_agg(o.semantic_diff ORDER BY o.id DESC) FILTER (WHERE o.semantic_diff IS NOT NULL AND o.semantic_diff <> '{}'::jsonb))[1], '{}'::jsonb) AS semantic_diff
+         COALESCE(blackboard_merge_semantic_diff(array_agg(o.semantic_diff ORDER BY o.id)), '{}'::jsonb) AS semantic_diff
        FROM blackboard_outbox o
        WHERE o.transaction_id=txid_current() AND o.exploration_id=e
        GROUP BY o.entity, o.object_key
