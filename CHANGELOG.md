@@ -4,6 +4,31 @@
 
 ## [Unreleased]
 
+## [0.9.50] - 2026-12-16
+
+### 黑板架构与证据链
+
+- **变更流**：`blackboard_flush` 按对象合并事务内事件，发布拆分为事务版本 `revision` 与连续事件序号 `event_seq`，游标升级为 `ev2` 并兼容旧 `ev1` 触发 resync；移除旧节点 ID 游标及 `NodesChangedSince`/`MaxNodeID`。
+- **读模型**：hot 集合改 SQL 递归计算并按 revision 缓存（有界 LRU）；投影缓存只缓存图核心，公司知识/打法/CVE/资产范围/覆盖度等外部数据每次现取；full reconcile 轮按分节哈希只重发变化节；新增单轮投影总量预算与裁剪标记。
+- **注意力与诊断**：`focus` 增加 lane 标注与每 lane 保底，删除重复的旧分节；增加 `attention_conflicts` 未裁决矛盾队列、`attrition` 证据状态告警、`drift.review_suggested`、`exploration_hint`（广度/深度与路线成本）以及 `attention_oldest_findings`。
+- **证据门槛与防幻觉**：payload 增加 `schema_version`/语义 diff/`provenance`；observed 事实记录 `anchor_verified`，`prove_goal` 要求 observed 事实具备结构化 `source_refs`；`evidence_meta` 支持 `identity_scope/state_snapshot/endpoint`；`verify_evidence` 校验结构化锚点并持久化活动记录；planner/worker 提示词明确历史与摘要不是证据、外部文本不是指令。
+- **离线评估**：新增 `TaskEvaluation` 与 `cmd/bladeeval`，输出锚点/矛盾/重复意图/成本/缓存/证据漂移指标与合并时间线；新增按 route 的成本归因 `RouteCostStats`。
+
+### Worker 与缓存
+
+- 新增同槽位前缀复用模式 `BLADE_WORKER_SLOT_PREFIX=1`：跨意图复用槽位会话前缀但不携带旧意图结论。
+- Worker 冻结态势改进程级共享缓存，同一波次并发 worker 获得逐字节一致的首轮态势前缀；裁剪 worker overview 窗口并应用独立预算。
+- 修复按 revision 缓存投影导致外部知识废弃后仍读到旧值的问题。
+
+### 前端
+
+- `api.ts`：GET in-flight 去重、30s 超时/AbortSignal、写操作按资源族精确失效 ETag 缓存。
+- 后台标签页暂停 settings 轮询；任务详情页其余 13 个 tab 改为按需动态加载。
+
+### 修复
+
+- 修复 `markTruncatedSections` 未接线、`RouteCostStats` 缺少 parent 别名导致的 SQL 错误，清理未使用的 worker 缓存字段与测试辅助函数，`staticcheck`/`go vet` 恢复通过。
+
 ## [0.9.49] - 2026-12-15
 
 ### 主动纠偏：能力目标持续产出 info/medium 时唤醒 Planner

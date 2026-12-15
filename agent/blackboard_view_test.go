@@ -167,8 +167,3 @@ func TestBlackboardViewEventCursor(t *testing.T) {
 		t.Fatalf("对旧节点的更新应出现在增量变更里: %s", second)
 	}
 }
-
-func jsonNumber(v float64) string {
-	b, _ := json.Marshal(int64(v))
-	return string(b)
-}

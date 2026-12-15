@@ -19,7 +19,11 @@ func (s *ExplorationStore) RouteCostStats(limit int) ([]RouteCostStat, error) {
 	if limit > 20 {
 		limit = 20
 	}
-	rows, err := s.db.Query(`SELECT LOWER(`+intentRouteSQL+`) AS route,
+	rows, err := s.db.Query(`WITH parents AS (
+  SELECT dst_id, MIN(src_id) AS parent_id FROM exploration_edges
+  WHERE exploration_id=$1 AND rel='derived_from' GROUP BY dst_id
+)
+SELECT LOWER(`+intentRouteSQL+`) AS route,
        COALESCE(SUM(a.input_tokens),0)::bigint,
        COALESCE(SUM(a.output_tokens),0)::bigint,
        COALESCE(SUM(a.cache_read_tokens),0)::bigint,
@@ -27,6 +31,7 @@ func (s *ExplorationStore) RouteCostStats(limit int) ([]RouteCostStat, error) {
        COUNT(*)::bigint
 FROM activity a
 JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
+LEFT JOIN parents p ON p.dst_id=n.id
 WHERE a.exploration_id=$1 AND n.kind='intent'
   AND (COALESCE(a.input_tokens,0)+COALESCE(a.output_tokens,0)+COALESCE(a.cache_read_tokens,0)) > 0
 GROUP BY 1

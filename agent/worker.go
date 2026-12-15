@@ -128,11 +128,6 @@ type Worker struct {
 	// summarization. nil = use this agent's provider.
 	compactionLLM func() (CompactionLLM, bool)
 	cacheOpts     cacheOptionResolvers
-
-	// overviewCache freezes the rendered global worker overview briefly per wave
-	// so concurrent workers waking up together share identical Turn-1 prefixes.
-	overviewMu    sync.Mutex
-	overviewCache map[int64]*workerOverviewEntry
 }
 
 const workerOverviewTTL = 45 * time.Second

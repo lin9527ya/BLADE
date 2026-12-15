@@ -874,6 +874,7 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	if deltaOnly && !changes.Resync {
 		out := t.blackboardDeltaCore(limit, changes)
 		applyProjectionBudget(out)
+		markTruncatedSections(out)
 		if cacheKey != "" && out["error"] == nil {
 			projectionCachePut(cacheKey, out)
 		}
@@ -1013,6 +1014,7 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	out["resync_required"] = changes.Resync
 	t.projectionContract(out)
 	applyProjectionBudget(out)
+	markTruncatedSections(out)
 	if cacheKey != "" && out["error"] == nil {
 		projectionCachePut(cacheKey, out)
 	}
