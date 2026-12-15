@@ -123,3 +123,47 @@ ORDER BY id ASC LIMIT $2`, s.expID, limit)
 	}
 	return out, rows.Err()
 }
+
+type AttentionConflict struct {
+	SrcID      int64
+	DstID      int64
+	SrcSummary string
+	DstSummary string
+	CreatedAt  time.Time
+}
+
+// UnresolvedContradictions lists contradicting fact pairs where neither side has
+// been superseded and both remain live. A contradiction is resolved by
+// superseding or dismissing one side; until then it stays in the recall queue.
+func (s *ExplorationStore) UnresolvedContradictions(limit int) ([]AttentionConflict, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`SELECT e.src_id, e.dst_id,
+       COALESCE(a.payload->>'summary',''), COALESCE(b.payload->>'summary',''), e.created_at
+FROM exploration_edges e
+JOIN exploration_nodes a ON a.id=e.src_id AND a.exploration_id=e.exploration_id
+JOIN exploration_nodes b ON b.id=e.dst_id AND b.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel='contradicts' AND a.kind='fact' AND b.kind='fact'
+  AND a.state NOT IN ('deleted','dismissed') AND b.state NOT IN ('deleted','dismissed')
+  AND NOT EXISTS (SELECT 1 FROM exploration_edges sup
+                  WHERE sup.exploration_id=$1 AND sup.rel='supersedes'
+                    AND sup.dst_id IN (e.src_id, e.dst_id))
+ORDER BY e.created_at ASC, e.src_id ASC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AttentionConflict{}
+	for rows.Next() {
+		var c AttentionConflict
+		if err := rows.Scan(&c.SrcID, &c.DstID, &c.SrcSummary, &c.DstSummary, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

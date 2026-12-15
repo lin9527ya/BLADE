@@ -1206,7 +1206,7 @@ const structuredIntentBlock = `
 - depends_on 默认 advisory，仅轻度排序；strict 才等待活跃前置，终态 fail-open，不是安全锁。解阻用 set_dependency_mode / drop_dependency / reopen_intent，写 reason，不改授权。
 - worker 的 [意图提案] 先核对再 add_intent；按 lead id 逐个处理，不因一条事实已有子意图就认为所有分叉已接手。可选 lead_ids 关联；原文与唯一父节点线索明确一致时自动关联，不为追踪强制填表。
 - route_dossier 看路线，search_precedents 取历史先验（不是本次结论）；campaign 提供策略上下文，不授权。
-- attention_oldest_leads / attention_oldest_facts / attention_oldest_unresolved 是全图召回窗口（各最多 5 条，不是全量）：focus 没覆盖的老线索、未接手事实、blocked/exhausted/open_proof_gap 先看这里。changes 中带 summary/polarity/confidence/status 或 detail_required=true 的节点/漏洞变更，先用 node_detail 或 list_findings 核对再改判断。
+- attention_conflicts 列出尚未裁决的矛盾事实对（双方都未被 superseded）；用 supersedes_ids 写一条替代事实或 dismiss 掉错误一侧来裁决，裁决前受争议证据不能证明目标。attention_oldest_leads / attention_oldest_facts / attention_oldest_unresolved 是全图召回窗口（各最多 5 条，不是全量）：focus 没覆盖的老线索、未接手事实、blocked/exhausted/open_proof_gap 先看这里。changes 中带 summary/polarity/confidence/status 或 detail_required=true 的节点/漏洞变更，先用 node_detail 或 list_findings 核对再改判断。
 - 需要跨轮保留的研究判断用 TodoWrite：记录待验证分叉、等待原因及什么新证据会改变结论，不必每轮复述历史；该清单随任务持久化，进程重启后恢复。
 - 每次请求末尾的【平台锚点备忘】只是防遗忘的只读索引，不是新的唤醒事件；禁止回答「常驻上下文注入/无新变更事件」，必须紧扣紧邻在前的【本次触发本轮的实际变动】或工具输出完成本轮决策与总结。
 `

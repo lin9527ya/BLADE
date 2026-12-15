@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -86,6 +87,21 @@ func (t *ToolSet) populateAttentionWindows(out map[string]any, tracking *db.Lead
 		out["attention_oldest_facts"] = formatOldestUnconsumedFacts(facts)
 	}
 
+	if conflicts, err := t.ts.UnresolvedContradictions(5); err != nil {
+		errs = append(errs, "conflicts: "+err.Error())
+	} else if len(conflicts) > 0 {
+		rows := make([]map[string]any, 0, len(conflicts))
+		for _, c := range conflicts {
+			rows = append(rows, map[string]any{
+				"id":   fmt.Sprintf("C%d-%d", c.SrcID, c.DstID),
+				"kind": "conflict", "state": "unresolved",
+				"summary": fmt.Sprintf("#%d %s 与 #%d %s 矛盾", c.SrcID, clipLine(c.SrcSummary, 80), c.DstID, clipLine(c.DstSummary, 80)),
+				"src_id":  c.SrcID, "dst_id": c.DstID,
+				"age_min": ageMin(c.CreatedAt),
+			})
+		}
+		out["attention_conflicts"] = rows
+	}
 	if findings, err := t.ts.OldestFindings(5); err != nil {
 		errs = append(errs, "oldest_findings: "+err.Error())
 	} else if len(findings) > 0 {

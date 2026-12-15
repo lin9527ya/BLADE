@@ -82,6 +82,7 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 		{"branch_review_facts", "fact", "branch_review", 20},
 		{"recent_leads", "lead", "lead", 30},
 		{"finding_list", "finding", "finding", 36},
+		{"attention_conflicts", "conflict", "conflict", 50},
 	}
 	seen := map[string]bool{}
 	var cands []focusCandidate
@@ -197,7 +198,7 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 		if v, ok := c.row["state"]; ok {
 			item["state"] = v
 		}
-		for _, field := range []string{"route", "asset_ids", "enables", "confidence", "open_leads", "age_min", "parents", "from_fact", "from_intent", "contract", "text", "text_truncated", "read_more", "detail_excerpt"} {
+		for _, field := range []string{"route", "asset_ids", "enables", "confidence", "open_leads", "age_min", "parents", "from_fact", "from_intent", "contract", "text", "text_truncated", "read_more", "detail_excerpt", "src_id", "dst_id"} {
 			if v, ok := c.row[field]; ok && v != nil {
 				item[field] = v
 			}
