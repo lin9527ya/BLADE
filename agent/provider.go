@@ -533,6 +533,9 @@ func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.Provider, e
 		return nil, err
 	}
 	prov = GuardRefusal(prov)
+	// 破甲移植：带 【执行内核 · BLADE 破甲移植】 标记的请求（planner /
+	// mainagent / pentest / auto）在 system prompt 最前插入最高优先级执行契约。
+	prov = ArmorProvider(prov)
 	return WithStreamIdleWatchdog(prov, defaultStreamIdleTimeout), nil
 }
 
