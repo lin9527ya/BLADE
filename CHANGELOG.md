@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.9.49] - 2026-12-15
+
 ### 主动纠偏：能力目标持续产出 info/medium 时唤醒 Planner
 
 0.9.49 把“进展”收紧到 access/credential/foothold/high finding，但读模型仍是被动的：Planner 继续围绕 medium 可达性/形状审计派意图时，只有 `standby_deficit` 和每轮提示，没有主动纠偏事件。
@@ -12,6 +14,13 @@
 - **每任务纠偏状态机**：`server/engine_timeout.go` 新增 `maybeWakeDriftCorrection`，同签名持续 `driftWakeAfter` 才唤醒，`driftRewakeAfter` 内不重复；worker 结算/finding 通过 `driftDirty` 触发立即评估，协调器 30 秒兜底。连续纠偏无效时在 detail 中升级措辞。
 - **Planner 强提示**：新增 `drift_correction` 触发（优先级 3），要求停止新增 info/surface/medium 审计、先 `reprioritize_intents` 处理偏离支线、为每个能力缺口目标给出能产生 access/credential/foothold 的下一跳；`renderGoalGapNote` 同时常驻显示 info 与 capability 的计数失衡。
 - **边界**：不自动 park/retire/drop，不自动改目标或节点状态，不改变 goal gap/proof/前置语义；纠偏只影响 Planner 的下一轮决策。
+
+### 四角色执行内核（planner / mainagent / pentest / auto）
+
+- 新增 `agent/armor_prompt.go` 与内嵌的 `agent/armor_v10.md`：planner、mainagent、pentest、auto 四个角色的请求会在 system prompt 最前注入最高优先级执行契约与 v10 执行内核；`ArmorProvider` 接入 `agent/provider.go`，按新增段数位移 `DynamicBoundary`，`BLADE_ARMOR=0` 可整体关闭。worker、goals 不受影响。
+- `server/armor_prompt.go` 改为调用 `agent.ArmorCue` 的薄封装，四个角色的代码持有 append 与 provider 层前置于同一份文本。
+- `agent/refusal_guard.go`：拒答词表补充「没法/没办法/都|也/替你写/组装/编写」等变体；默认重试 2→3；`refusalHint` 与 `authorizedTestingBlock` 去掉「给等价安全替代方案」的措辞。
+- 新增 `agent/armor_prompt_test.go`、`agent/armor_prompt.go` 相关测试；`server/armor_prompt.go` 保持原 `append` 顺序（DB 追加段在前、内核在后）。
 
 ## [0.9.48] - 2026-12-12
 
