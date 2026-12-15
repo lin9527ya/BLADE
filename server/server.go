@@ -382,6 +382,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 						t = appendColdCoffeeCue(key, t, names)
 					}
 				}
+				// 破甲移植：planner / mainagent / pentest / auto 四个角色在
+				// DB 追加段之后、代码尾段之前再挂一段代码持有的执行内核
+				// （server/armor_prompt.go）。BLADE_ARMOR=0 关闭。
+				t = appendArmorCue(key, t)
 				if strings.TrimSpace(t) == "" {
 					return "", false
 				}
