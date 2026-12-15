@@ -548,6 +548,16 @@ func perIntentWorkerSession() bool {
 	return db.PerIntentWorkerSession("")
 }
 
+// slotPrefixWorkerSession is an opt-in middle ground between per-intent
+// sessions and full slot transcript reuse: the slot keeps one session/prefix so
+// the provider prefix cache stays warm across intents, but previous intents'
+// messages are cleared before a new intent starts so their conclusions never
+// leak into this intent. Enable with BLADE_WORKER_SLOT_PREFIX=1.
+func slotPrefixWorkerSession() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("BLADE_WORKER_SLOT_PREFIX")))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
 func workerSystem(proxyAddr, caCert, dataDir string) string {
 	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
 	// caCert is present only when the recording MITM is on, which is exactly when
@@ -833,7 +843,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			ctxDir = ensureSlotDir(w.workDir, taskID, slot)
 		}
 	}
-	if intent.LogicalSessionID != "" {
+	if slotPrefixWorkerSession() && slot > 0 && (intent.LogicalSessionID == "" || !strings.Contains(intent.LogicalSessionID, "-slot")) {
+		sessionID = WorkerSessionIDForSlot(ts.ID(), slot)
+		ctxDir = ensureSlotDir(w.workDir, taskID, slot)
+	} else if intent.LogicalSessionID != "" {
 		sessionID = intent.LogicalSessionID
 		if at := strings.LastIndex(sessionID, "-slot"); at >= 0 {
 			if originalSlot, err := strconv.Atoi(sessionID[at+5:]); err == nil && originalSlot > 0 {
@@ -1005,6 +1018,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		_ = s.Resume(sessionID)
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		hasIntentTurn = hasWorkerIntentMessage(s.Messages(), intent.ID)
+		if slotPrefixWorkerSession() && !hasIntentTurn && len(s.Messages()) > 0 {
+			// Keep the slot session/system/tool prefix, drop the previous intent's
+			// conversation so its conclusions cannot bias this intent.
+			s.Reset()
+			alreadyRecorded = false
+		}
 		if len(s.Messages()) > 0 {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
 		}
