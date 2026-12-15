@@ -96,12 +96,17 @@ func TestWorkerSlotReusesTranscriptAcrossIntents(t *testing.T) {
 	if strings.TrimSpace(sysA) != strings.TrimSpace(sysB) {
 		t.Fatalf("system prompt changed between intents (cache prefix broken):\n--- A ---\n%s\n--- B ---\n%s", sysA, sysB)
 	}
-	// Second run resumes the slot transcript: the first intent is still history,
-	// and the new intent is appended as the current one.
+	// Second run resumes the slot transcript. In full slot-reuse mode the first
+	// intent stays as history; in slot-prefix mode only the static session/prefix
+	// is reused and the previous intent's conversation is cleared.
 	blob, _ := json.Marshal(reqs[1].Messages)
-	// json.Marshal escapes < > in the marker, so match the stable id part.
-	if !strings.Contains(string(blob), fmt.Sprintf("BLADE_WORKER_INTENT:%d", intentA)) ||
-		!strings.Contains(string(blob), fmt.Sprintf("BLADE_WORKER_INTENT:%d", intentB)) {
+	hasA := strings.Contains(string(blob), fmt.Sprintf("BLADE_WORKER_INTENT:%d", intentA))
+	hasB := strings.Contains(string(blob), fmt.Sprintf("BLADE_WORKER_INTENT:%d", intentB))
+	if slotPrefixWorkerSession() {
+		if hasA || !hasB {
+			t.Fatalf("slot-prefix mode should keep only the current intent, hasA=%v hasB=%v", hasA, hasB)
+		}
+	} else if !hasA || !hasB {
 		t.Fatalf("slot history did not carry both intent markers: %s", blob)
 	}
 }
