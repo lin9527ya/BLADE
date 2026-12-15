@@ -235,7 +235,6 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 	delete(out, "unconsumed_facts")
 	delete(out, "branch_review_facts")
 	delete(out, "recent_leads")
-	out["focus_note"] = "按目标关联度、新鲜度、未解决线索排序的聚焦窗口（最多 12 条、约 800 token 预算）；lanes 标明来源（work/goal/unconsumed/branch_review/lead/finding）。最老未处理条目另见 attention_oldest_*；其余用 blackboard_query/list_leads 查。"
 }
 
 func goalLinked(row map[string]any, goalIDs map[int64]bool, activeGoal int64) bool {

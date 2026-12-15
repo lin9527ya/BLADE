@@ -101,9 +101,5 @@ func (t *ToolSet) projectionContractWithMode(out map[string]any, deltaMode bool)
 			sections[key] = db.ReadSetStatus(counts[key], n, "node_detail / graph_overview(detail=true)")
 		}
 	}
-	note := "complete表示本快照读取成功，各节窗口完整性独立标注；不是探索已完成"
-	if deltaMode {
-		note = "complete表示本增量快照读取成功，省略的历史节以delta_omitted单独标注；不是探索已完成"
-	}
-	out["read_status"] = map[string]any{"state": "complete", "sections": sections, "note": note}
+	out["read_status"] = map[string]any{"state": "complete", "sections": sections}
 }

@@ -872,6 +872,7 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	}
 	if deltaOnly && !changes.Resync {
 		out := t.blackboardDeltaCore(limit, changes)
+		applyProjectionBudget(out)
 		if cacheKey != "" && out["error"] == nil {
 			if status, _ := out["read_status"].(map[string]any); status == nil || status["state"] == "complete" {
 				projectionCachePut(cacheKey, out)
@@ -1003,8 +1004,7 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	// The revision change feed is the only incremental cursor; the old node-id
 	// cursor could not see updates to existing nodes and is gone.
 	bbMeta := map[string]any{
-		"revision":    changes.Revision,
-		"window_note": "有界黑板视图：totals 与 routes 基于完整图统计，意图/知识列表是当前窗口；折叠列表已省略（计数看 folded_*_total），关联任务见 related_tasks_summary。更早详情用 graph_overview(detail=true) 或 list_facts/blackboard_query 查。",
+		"revision": changes.Revision,
 	}
 	out["blackboard"] = bbMeta
 	out["changes"] = changes.Changes
@@ -1013,6 +1013,7 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	out["changes_status"] = changes.Status
 	out["resync_required"] = changes.Resync
 	t.projectionContract(out)
+	applyProjectionBudget(out)
 	if cacheKey != "" && out["error"] == nil {
 		if status, _ := out["read_status"].(map[string]any); status == nil || status["state"] == "complete" {
 			projectionCachePut(cacheKey, out)

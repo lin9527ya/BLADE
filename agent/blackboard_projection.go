@@ -824,7 +824,6 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	bbMeta := map[string]any{
 		"revision":          changes.Revision,
 		"incremental_delta": true,
-		"window_note":       "轻量增量黑板视图：汇总自变化游标以来的变更、最新统计与未接手/线索队列；每 5 轮自动执行完整有界对账。",
 	}
 	out["blackboard"] = bbMeta
 	out["changes"] = changes.Changes
@@ -833,6 +832,11 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	out["changes_status"] = changes.Status
 	out["resync_required"] = false
 	t.appendFocus(out)
+	// Static background sections already live in the hot session's baseline
+	// snapshot; only their changes belong in a delta round.
+	delete(out, "hints")
+	delete(out, "pending_hints")
+	delete(out, "coverage")
 	t.projectionContractDelta(out)
 	return out
 }
