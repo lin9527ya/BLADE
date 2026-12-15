@@ -36,10 +36,16 @@ func projectionSectionBytes(out map[string]any) (int, map[string]int) {
 // applyProjectionBudget enforces a single char budget over the rendered view.
 // It returns a small diagnostic map (never injected into the model input).
 func applyProjectionBudget(out map[string]any) map[string]any {
+	return applyProjectionBudgetWith(out, defaultProjectionBudgetChars)
+}
+
+func applyProjectionBudgetWith(out map[string]any, budget int) map[string]any {
 	if out == nil {
 		return nil
 	}
-	budget := defaultProjectionBudgetChars
+	if budget <= 0 {
+		budget = defaultProjectionBudgetChars
+	}
 	total, sizes := projectionSectionBytes(out)
 	trimmed := map[string]int{}
 	for total > budget {

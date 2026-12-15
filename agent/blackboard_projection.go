@@ -202,13 +202,13 @@ func (t *ToolSet) populateActiveTunnels(out map[string]any) {
 // cold graph loads, folded_facts N+1 queries, and unused AD scans on non-AD tasks.
 func (t *ToolSet) workerSituationData() map[string]any {
 	out := map[string]any{}
-	t.populateGoalsAndHints(out, 50)
+	t.populateGoalsAndHints(out, 10)
 	t.populatePriorKnowledge(out)
 	t.populateTaskAndScope(out)
 	t.populateActiveTunnels(out)
 
 	// Findings window + authoritative total so worker avoids duplicate finding reports.
-	const workerFindingCap = 12
+	const workerFindingCap = 8
 	vulnNodes, _ := t.ts.ListActiveFindings(workerFindingCap)
 	if total, err := t.ts.CountActiveFindings(); err == nil {
 		out["findings_total"] = total
@@ -233,7 +233,7 @@ func (t *ToolSet) workerSituationData() map[string]any {
 	out["finding_list"] = findingList
 
 	// Recent facts slice solely for capabilities & proven dead-ends (ruled_out).
-	factNodes, _ := t.ts.ListByKind(db.KindFact, 100)
+	factNodes, _ := t.ts.ListByKind(db.KindFact, 60)
 	if total, err := t.ts.CountByKind(db.KindFact); err == nil {
 		out["facts"] = total
 	} else {
@@ -275,7 +275,7 @@ func (t *ToolSet) workerSituationData() map[string]any {
 	}
 
 	// Active loot (footholds & credentials) so workers reuse existing access instead of re-exploiting.
-	const workerLootCap = 8
+	const workerLootCap = 6
 	fhWindow, _ := t.ts.ListByKindState(db.KindFoothold, db.StateLootActive, workerLootCap)
 	crWindow, _ := t.ts.ListByKindState(db.KindCredential, db.StateLootActive, workerLootCap)
 	if total, err := t.ts.CountByKind(db.KindFoothold); err == nil {
@@ -319,6 +319,7 @@ func (t *ToolSet) workerSituationData() map[string]any {
 			}
 		}
 	}
+	applyProjectionBudgetWith(out, 32000)
 	return out
 }
 
