@@ -1059,26 +1059,31 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 
 const workerOverviewMaxTasks = 64
 
+// Process-wide so concurrent worker instances in the same wave reuse the exact
+// same overview bytes (not just an equivalent render): identical prefix bytes
+// are what lets provider prefix caches hit across sessions.
+var (
+	workerOverviewMu    sync.Mutex
+	workerOverviewByExp = map[int64]*workerOverviewEntry{}
+)
+
 func (w *Worker) cachedWorkerOverview(ts *db.ExplorationStore, coverageEnabled bool, build func() string) string {
-	if w == nil || ts == nil {
+	if ts == nil {
 		return build()
 	}
 	expID := ts.ID()
 	epoch := workerOverviewEpoch(ts, coverageEnabled)
 	now := time.Now()
-	w.overviewMu.Lock()
-	defer w.overviewMu.Unlock()
-	if w.overviewCache == nil {
-		w.overviewCache = make(map[int64]*workerOverviewEntry)
-	}
-	if e := w.overviewCache[expID]; e != nil && e.epoch == epoch && now.Sub(e.at) < workerOverviewTTL {
+	workerOverviewMu.Lock()
+	defer workerOverviewMu.Unlock()
+	if e := workerOverviewByExp[expID]; e != nil && e.epoch == epoch && now.Sub(e.at) < workerOverviewTTL {
 		return e.rendered
 	}
 	rendered := build()
-	if len(w.overviewCache) >= workerOverviewMaxTasks {
-		clear(w.overviewCache)
+	if len(workerOverviewByExp) >= workerOverviewMaxTasks {
+		clear(workerOverviewByExp)
 	}
-	w.overviewCache[expID] = &workerOverviewEntry{
+	workerOverviewByExp[expID] = &workerOverviewEntry{
 		epoch:    epoch,
 		at:       now,
 		rendered: rendered,
