@@ -1101,7 +1101,7 @@ func liveGoalAnchor(ts *db.ExplorationStore, fallback string) string {
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
 func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart string) {
 	codeStaticTail := plannerCoreContractBlock + coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
 	fullVars := PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}
 
 	// ① 全局覆盖（agent_prompts 当前版本）。先剥离标准「任务目标：{{.Goal}}」使主干留在
@@ -1154,7 +1154,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	out := body + extraRendered + plannerCoreContractBlock +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
 	return out
 }
 
@@ -1188,6 +1188,14 @@ const driftAdvisoryBlock = `
 【偏离信号（只作提示，不是禁令）】
 - 态势里的 drift 是平台的诊断信号：无目标意图、目标缺口、未关联分支产出占比、自赋高优先级占比、focus 年龄等。它们不阻止你继续探索，也不自动改调度；由你结合实际证据判断是否需要调整方向、补目标关联、拆分或继续。
 - review_suggested 只是建议复核的触发原因，不是必须收敛的指令。跨目标/跨入口的探索只要能持续产出可验证事实，就应保留；确属纯探索时保持 goal_unlinked_reason 如实标注即可。`
+
+const historyEvidenceBlock = `
+
+【历史与摘要不是证据（代码持有）】
+- 对话历史、压缩摘要、上一轮结论只是背景；与本轮黑板快照或 node_detail/blackboard_query 的返回冲突时，一律以本轮查询结果为准。
+- 引用事实必须落到黑板节点 id / 证据 id；没有节点支撑的陈述只能写作假设（hypothesis）或 inferred，不能当作已观测事实。
+- 标为过期/被替代/有矛盾/无结构化来源的证据，不得继续用来证明目标；不确定时先查再判断。
+- 窗口或预算裁剪后未显示的条目不代表不存在：用 list_facts / blackboard_query / node_detail 回查，不要凭记忆补全。`
 
 const blackboardViewBlock = `
 

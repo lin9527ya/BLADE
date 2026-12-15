@@ -24,15 +24,37 @@ func validateFactPayloadConfidence(payload map[string]any) error {
 		return fmt.Errorf("confidence 只能是 observed（输出里直接看到）或 inferred（据现象推断；收到 %q）", raw)
 	}
 	if c != ConfidenceObserved {
+		payload["anchor_verified"] = false
 		return nil
 	}
+	anchored := factHasStructuredAnchor(payload)
+	payload["anchor_verified"] = anchored
 	if ev, _ := payload["evidence"].(string); strings.TrimSpace(ev) != "" {
 		return nil
 	}
-	if meta, ok := payload["evidence_meta"].(*EvidenceMetadata); ok && meta != nil && len(meta.Sources) > 0 {
+	if anchored {
 		return nil
 	}
 	return fmt.Errorf("confidence=observed 必须带 evidence（一行关键证据）或 evidence_meta.source_refs（activity/execution/finding_binding 回执）；只有推断请标 inferred")
+}
+
+// factHasStructuredAnchor reports whether the fact is backed by a machine-
+// checkable source reference (not just prose written by the model).
+func factHasStructuredAnchor(payload map[string]any) bool {
+	switch meta := payload["evidence_meta"].(type) {
+	case *EvidenceMetadata:
+		return meta != nil && len(meta.Sources) > 0
+	case EvidenceMetadata:
+		return len(meta.Sources) > 0
+	case map[string]any:
+		if refs, ok := meta["source_refs"].([]any); ok && len(refs) > 0 {
+			return true
+		}
+		if refs, ok := meta["source_refs"].([]EvidenceSource); ok && len(refs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // AddFactGraph keeps fact, anchors and provenance in one guarded transaction.

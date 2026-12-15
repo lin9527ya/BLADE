@@ -23,12 +23,15 @@ type EvidenceSource struct {
 	ID   int64  `json:"id"`
 }
 type EvidenceMetadata struct {
-	ClaimKey   string           `json:"claim_key,omitempty"`
-	ObservedAt string           `json:"observed_at,omitempty"`
-	ValidUntil string           `json:"valid_until,omitempty"`
-	Method     string           `json:"method,omitempty"`
-	Scope      []int64          `json:"scope,omitempty"`
-	Sources    []EvidenceSource `json:"source_refs,omitempty"`
+	ClaimKey      string           `json:"claim_key,omitempty"`
+	ObservedAt    string           `json:"observed_at,omitempty"`
+	ValidUntil    string           `json:"valid_until,omitempty"`
+	Method        string           `json:"method,omitempty"`
+	Scope         []int64          `json:"scope,omitempty"`
+	Sources       []EvidenceSource `json:"source_refs,omitempty"`
+	IdentityScope string           `json:"identity_scope,omitempty"`
+	StateSnapshot string           `json:"state_snapshot,omitempty"`
+	Endpoint      string           `json:"endpoint,omitempty"`
 }
 
 func (s *ExplorationStore) ValidateRequirements(requirements []IntentRequirement) error {

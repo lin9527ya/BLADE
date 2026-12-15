@@ -279,6 +279,9 @@ WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, ex
 		if strings.EqualFold(strings.TrimSpace(confidence), ConfidenceInferred) {
 			return fmt.Errorf("证据事实 %d 的 confidence 是 inferred（据现象推断，非直接观测）：推断不能证明目标——请补一条 observed 事实（带 evidence 或执行回执）再 prove_goal", evidenceID)
 		}
+		if strings.EqualFold(strings.TrimSpace(confidence), ConfidenceObserved) && !factPayloadHasStructuredAnchor(evidencePayload) {
+			return fmt.Errorf("证据事实 %d 是 observed 但没有可回查锚点（evidence_meta.source_refs：执行/活动/流量绑定回执）：只有模型写的 evidence 文本不足以证明目标，请补结构化来源或改用已验证的 finding/战果", evidenceID)
+		}
 		if strings.EqualFold(strings.TrimSpace(payload.Polarity), "negative") {
 			return fmt.Errorf("证据事实 %d 的 polarity 是 negative：否定结论不能证明目标达成", evidenceID)
 		}
@@ -358,4 +361,16 @@ func (s *ExplorationStore) EvidenceContradicted(evidenceID int64) (bool, error) 
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_edges
 WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, s.expID, evidenceID).Scan(&out)
 	return out, err
+}
+
+func factPayloadHasStructuredAnchor(raw []byte) bool {
+	var p struct {
+		EvidenceMeta struct {
+			Sources []EvidenceSource `json:"source_refs"`
+		} `json:"evidence_meta"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return false
+	}
+	return len(p.EvidenceMeta.Sources) > 0
 }

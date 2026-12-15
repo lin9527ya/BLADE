@@ -4399,7 +4399,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · confidence=observed（输出里直接看到）| inferred（据现象推断）。\n"+
 		"  · **否定类结论**（不可注入/端口关闭/未发现入口等）只写\"观察 + 试探性读法\"——陈述你实际看到什么，方向是否放弃由规划者综合全局定；务必给 evidence，手段没穷尽或证据弱（含只探一次、看起来像）标 inferred，确已穷尽且直接看到才标 observed。",
 		obj(map[string]any{
-			"evidence_meta":   map[string]any{"type": "object", "description": "可选{claim_key,observed_at,valid_until,method,scope:[assetID],source_refs:[{type:activity|execution|finding_binding,id}]}。时间RFC3339，是实际观察时间，不是提交时间；未知则省略。来源必须属于本任务或直接关联任务。"},
+			"evidence_meta":   map[string]any{"type": "object", "description": "可选{claim_key,observed_at,valid_until,method,scope:[assetID],source_refs:[{type:activity|execution|finding_binding,id}],identity_scope,state_snapshot,endpoint}。时间RFC3339，是实际观察时间，不是提交时间；未知则省略。来源必须属于本任务或直接关联任务。**要用于证明目标，observed 事实必须带 source_refs 结构化回执；只有 evidence 文本时不能作为目标证明。**"},
 			"contradicts_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "与本事实矛盾的本任务fact id；双方保留，不自动判真假。"},
 			"supersedes_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "由本次新观察替代的本任务fact id，新→旧；原件保留。"},
 			"facts":           map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/polarity/enables/leads/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
