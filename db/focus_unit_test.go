@@ -93,3 +93,19 @@ func TestFindingSeverityTiersAndBreakthrough(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeRouteKeyAndFocusMatch(t *testing.T) {
+	if got := NormalizeRouteKey("  Admin   RCE  "); got != "admin-rce" {
+		t.Fatalf("NormalizeRouteKey=%q want admin-rce", got)
+	}
+	f := NormalizeExplorationFocus(ExplorationFocus{
+		Mode:        ExploreModeDeepen,
+		FocusRoutes: []string{" Admin-RCE ", "admin-rce"},
+	})
+	if len(f.FocusRoutes) != 1 || f.FocusRoutes[0] != "admin-rce" {
+		t.Fatalf("focus routes not normalized/deduped: %+v", f.FocusRoutes)
+	}
+	if !f.Matches("Admin  RCE", nil) {
+		t.Fatalf("focus match should normalize whitespace/case")
+	}
+}

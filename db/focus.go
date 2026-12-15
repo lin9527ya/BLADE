@@ -42,12 +42,11 @@ func NormalizeExplorationFocus(f ExplorationFocus) ExplorationFocus {
 		seen := map[string]bool{}
 		clean := make([]string, 0, len(f.FocusRoutes))
 		for _, r := range f.FocusRoutes {
-			r = strings.TrimSpace(r)
-			key := strings.ToLower(r)
-			if r == "" || seen[key] {
+			r = NormalizeRouteKey(r)
+			if r == "" || seen[r] {
 				continue
 			}
-			seen[key] = true
+			seen[r] = true
 			clean = append(clean, r)
 		}
 		f.FocusRoutes = clean
@@ -136,10 +135,10 @@ func (f ExplorationFocus) Matches(route string, assetIDs []int64) bool {
 	if !f.HasTargets() {
 		return false
 	}
-	route = strings.TrimSpace(route)
+	route = NormalizeRouteKey(route)
 	if route != "" {
 		for _, fr := range f.FocusRoutes {
-			if strings.EqualFold(route, fr) {
+			if NormalizeRouteKey(fr) == route {
 				return true
 			}
 		}

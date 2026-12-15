@@ -123,9 +123,11 @@ func parkFocusBranches(t *testing.T, store *db.ExplorationStore, ids []int64) {
 }
 
 // A deepen focus is a lease, not a permanent lock: it expires at TTL or when the
-// focused route has had no open/running work for the stall grace. Both cases must
-// restore deferred breadth branches even while other workers are busy.
-func TestFocusLifecycleExpiresStalledAndStaleDeepen(t *testing.T) {
+// focused route has had no open/running work for the stall grace. Expiry must
+// NOT silently downgrade to explore: it wakes the planner to explicitly
+// re-confirm (resetting the clock) or switch itself, keeping the non-focus
+// penalty and parked branches until that decision.
+func TestFocusLifecycleReviewsStalledAndStaleDeepen(t *testing.T) {
 	m := openLifecycleTestManager(t)
 	e := NewEngine(m)
 	task, err := m.CreateTask(fmt.Sprintf("focus-ttl-%d", time.Now().UnixNano()), "goal", nil, 0, 0)
@@ -176,6 +178,18 @@ func TestFocusLifecycleExpiresStalledAndStaleDeepen(t *testing.T) {
 		}
 		return n
 	}
+	focusReviews := func() int {
+		t.Helper()
+		task.trigMu.Lock()
+		defer task.trigMu.Unlock()
+		n := 0
+		for _, ev := range task.pendingTriggers {
+			if ev.Kind == "focus_review" {
+				n++
+			}
+		}
+		return n
+	}
 
 	// Fresh focus with live focus-route work keeps the lease.
 	setFocus(db.ExploreModeDeepen, []string{"hot-chain"}, 2*time.Minute)
@@ -186,42 +200,55 @@ func TestFocusLifecycleExpiresStalledAndStaleDeepen(t *testing.T) {
 		t.Fatalf("fresh focus changed: mode=%s parked=%d", focusMode(), parkedCount())
 	}
 
-	// Focus route went dry past the grace: switch to explore and unpark breadth.
+	// Focus route went dry past the grace: keep deepen, wake planner for review.
 	setFocus(db.ExploreModeDeepen, []string{"dry-route"}, 10*time.Minute)
 	if !e.maybeExpireFocus(task, 3) {
-		t.Fatal("stalled deepen focus should expire after the stall grace")
+		t.Fatal("stalled deepen focus should trigger a focus review after the stall grace")
 	}
-	if focusMode() != db.ExploreModeExplore {
-		t.Fatalf("stalled focus did not switch to explore: %s", focusMode())
+	if focusMode() != db.ExploreModeDeepen {
+		t.Fatalf("stalled focus must stay deepen until planner decides: %s", focusMode())
 	}
-	if n := parkedCount(); n != 0 {
-		t.Fatalf("stalled focus left %d deferred branches parked", n)
+	if n := parkedCount(); n != 3 {
+		t.Fatalf("stalled focus must keep %d parked branches until review: got %d", 3, n)
+	}
+	if n := focusReviews(); n != 1 {
+		t.Fatalf("stalled focus should emit one focus_review trigger, got %d", n)
+	}
+	// Same expired focus inside the review interval must not spam.
+	task.focusCheckedAt.Store(0)
+	if e.maybeExpireFocus(task, 3) {
+		t.Fatal("focus review must be throttled while the same expired focus persists")
 	}
 
-	// TTL expiry applies even when the focused route still has work.
-	parkFocusBranches(t, store, parked)
+	// TTL expiry applies even when the focused route still has work, again as a
+	// review rather than a silent switch.
 	setFocus(db.ExploreModeDeepen, []string{"hot-chain"}, 25*time.Minute)
 	if !e.maybeExpireFocus(task, 3) {
-		t.Fatal("deepen focus beyond TTL should expire even with live route work")
+		t.Fatal("deepen focus beyond TTL should trigger a focus review even with live route work")
 	}
-	if focusMode() != db.ExploreModeExplore {
-		t.Fatalf("TTL expiry did not switch to explore: %s", focusMode())
+	if focusMode() != db.ExploreModeDeepen {
+		t.Fatalf("TTL review must not silently switch to explore: %s", focusMode())
 	}
-	if n := parkedCount(); n != 0 {
-		t.Fatalf("TTL expiry left %d deferred branches parked", n)
-	}
-
-	// Explore mode carries no focus lease.
-	parkFocusBranches(t, store, parked)
-	setFocus(db.ExploreModeExplore, []string{"hot-chain"}, 30*time.Minute)
-	if e.maybeExpireFocus(task, 3) {
-		t.Fatal("explore mode must not be expired by the focus lease")
+	if n := parkedCount(); n != 3 {
+		t.Fatalf("TTL review must keep parked branches until planner decides: %d", n)
 	}
 
-	// Zero parked branches still expire deepen focus once TTL or DeepenStartedAt max-age is exceeded.
-	if _, err := store.AutoUnparkDeferred(10); err != nil {
+	// Explicit re-confirmation (what set_exploration_focus does) resets the clock.
+	if err := store.SetExplorationFocus(db.ExplorationFocus{
+		Mode:            db.ExploreModeDeepen,
+		FocusRoutes:     []string{"hot-chain"},
+		Reason:          "re-confirm focus",
+		DeepenStartedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
 		t.Fatal(err)
 	}
+	task.focusCheckedAt.Store(0)
+	if e.maybeExpireFocus(task, 3) {
+		t.Fatal("re-confirmed deepen focus must not expire again immediately")
+	}
+
+	// Continuous deepen duration past focusDeepenMaxAge triggers a review even
+	// when the lease itself is fresh (periodic renewals must not mask max-age).
 	if err := store.SetExplorationFocus(db.ExplorationFocus{
 		Mode:            db.ExploreModeDeepen,
 		FocusRoutes:     []string{"hot-chain"},
@@ -233,10 +260,19 @@ func TestFocusLifecycleExpiresStalledAndStaleDeepen(t *testing.T) {
 	}
 	task.focusCheckedAt.Store(0)
 	if !e.maybeExpireFocus(task, 3) {
-		t.Fatal("deepen focus past max age must expire even with parked=0")
+		t.Fatal("deepen focus past max age must trigger a focus review")
+	}
+	if focusMode() != db.ExploreModeDeepen {
+		t.Fatalf("max-age review must not silently switch to explore: %s", focusMode())
+	}
+
+	// Explore mode carries no focus lease.
+	setFocus(db.ExploreModeExplore, []string{"hot-chain"}, 30*time.Minute)
+	if e.maybeExpireFocus(task, 3) {
+		t.Fatal("explore mode must not be expired by the focus lease")
 	}
 	if focusMode() != db.ExploreModeExplore {
-		t.Fatalf("max-age expiry with parked=0 did not switch to explore: %s", focusMode())
+		t.Fatalf("explicit explore switch should stick: %s", focusMode())
 	}
 }
 

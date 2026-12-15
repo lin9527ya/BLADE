@@ -2,8 +2,10 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -210,29 +212,71 @@ WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
 	return n, err
 }
 
-// ActiveGoalID picks the goal the planner should look at first. Starving goals
-// win; otherwise the oldest open goal is a stable, cheap fallback. The scheduler
+// ActiveGoalID picks the goal the planner should look at first: unblocked
+// goals that still lack real capability evidence come first, then the goal with
+// the most live work and freshest activity, then the newest id. The scheduler
 // still owns dispatch order; this is only a read-side default.
 func (s *ExplorationStore) ActiveGoalID() int64 {
 	if s == nil || s.db == nil {
 		return 0
 	}
-	// Prefer a goal with live work and recent activity; do not let the lowest-id
-	// starving goal monopolize the planner's default view. If every goal is
-	// dormant, the newest open goal is still a better default than the oldest.
-	var id int64
-	_ = s.db.QueryRow(`SELECT g.id
+	type cand struct {
+		id      int64
+		blocked bool
+		live    int
+		updated time.Time
+	}
+	rows, err := s.db.Query(`SELECT g.id, `+goalBlockedSQL+`,
+  COUNT(*) FILTER (WHERE i.state IN ('open','running')),
+  MAX(COALESCE(i.updated_at, g.updated_at))
 FROM exploration_nodes g
 LEFT JOIN exploration_edges e ON e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
 LEFT JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id AND i.kind='intent' AND i.state <> 'deleted'
 WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
-GROUP BY g.id
-ORDER BY (NOT `+goalBlockedSQL+`) DESC,
-         (COUNT(*) FILTER (WHERE i.state IN ('open','running')) > 0) DESC,
-         MAX(COALESCE(i.updated_at, g.updated_at)) DESC,
-         g.id DESC
-LIMIT 1`, s.expID).Scan(&id)
-	return id
+GROUP BY g.id`, s.expID)
+	if err != nil {
+		return 0
+	}
+	cands := []cand{}
+	ids := make([]int64, 0, 4)
+	for rows.Next() {
+		var c cand
+		var updated sql.NullTime
+		if err := rows.Scan(&c.id, &c.blocked, &c.live, &updated); err != nil {
+			continue
+		}
+		if updated.Valid {
+			c.updated = updated.Time
+		}
+		cands = append(cands, c)
+		ids = append(ids, c.id)
+	}
+	_ = rows.Close()
+	if len(cands) == 0 {
+		return 0
+	}
+	caps, _ := s.GoalCapabilityProgress(ids)
+	needsCapability := func(id int64) bool {
+		c, ok := caps[id]
+		return ok && c.RequiresCapability && c.Gap
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].blocked != cands[j].blocked {
+			return !cands[i].blocked
+		}
+		ni, nj := needsCapability(cands[i].id), needsCapability(cands[j].id)
+		if ni != nj {
+			return ni
+		}
+		if cands[i].live != cands[j].live {
+			return cands[i].live > cands[j].live
+		}
+		if !cands[i].updated.Equal(cands[j].updated) {
+			return cands[i].updated.After(cands[j].updated)
+		}
+		return cands[i].id > cands[j].id
+	})
+	return cands[0].id
 }
 
 // GoalBoardFor builds the goal workspace in one Repeatable-Read snapshot.

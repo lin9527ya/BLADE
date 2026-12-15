@@ -994,13 +994,16 @@ func IntentPayloadProducesCapability(payload []byte) bool {
 	if json.Unmarshal(payload, &p) != nil {
 		return false
 	}
-	has := func(vals []string) bool {
-		for _, v := range vals {
-			if capabilityProducesTokens[strings.ToLower(strings.TrimSpace(v))] {
-				return true
-			}
+	return ProducesCapability(p.Contract.Produces) || ProducesCapability(p.Produces)
+}
+
+// ProducesCapability reports whether a contract.produces claim lists a
+// capability-class output (rce/foothold/credential/access/...).
+func ProducesCapability(produces []string) bool {
+	for _, v := range produces {
+		if capabilityProducesTokens[strings.ToLower(strings.TrimSpace(v))] {
+			return true
 		}
-		return false
 	}
-	return has(p.Contract.Produces) || has(p.Produces)
+	return false
 }

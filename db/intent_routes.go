@@ -4,6 +4,18 @@ import (
 	"strings"
 )
 
+// NormalizeRouteKey canonicalizes a route key for focus matching and dispatch
+// aggregation: lower-case, trimmed, internal whitespace collapsed to '-'. Route
+// names are planner-authored free text; without this "Admin RCE" and "admin-rce"
+// silently miss each other and escape the focus penalty.
+func NormalizeRouteKey(raw string) string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.ToLower(strings.Join(fields, "-"))
+}
+
 // intentRouteSQL is shared by dispatch and route aggregation. Queries provide
 // n (the intent node) and p (its earliest derived_from parent). Invalid legacy
 // asset values fall through instead of failing the whole projection.
@@ -48,7 +60,7 @@ ORDER BY n.id`, s.expID, ids)
 		if err := rows.Scan(&id, &route); err != nil {
 			return nil, err
 		}
-		out[id] = strings.ToLower(strings.TrimSpace(route))
+		out[id] = NormalizeRouteKey(route)
 	}
 	return out, rows.Err()
 }

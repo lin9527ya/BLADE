@@ -2727,7 +2727,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, []string, error) {
 }
 
 func resolveIntentRouteKey(it intentItem, anchors, parents []int64) string {
-	if r := strings.ToLower(strings.TrimSpace(it.Route)); r != "" {
+	if r := db.NormalizeRouteKey(it.Route); r != "" {
 		return r
 	}
 	if ra := strings.TrimSpace(it.RiskArea); ra != "" {
@@ -2803,6 +2803,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	} else if !goalPresent && reason == "" {
 		reason = "no_open_goal"
 	}
+	goalRequiresCapability := false
 	if goalPresent {
 		goal, err := t.ts.GetNode(goalID)
 		if err != nil {
@@ -2819,6 +2820,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		} else if prereq > 0 {
 			return 0, warnings, false, false, "", fmt.Errorf("目标 %d 被前置目标 %d 阻塞：先推进前置目标；不要为阻塞目标创建占位/文档/汇总意图。若确有独立的前置准备，改用 goal_unlinked_reason=exploration；若前置关系标错，先 remove", goalID, prereq)
 		}
+		var gp struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(goal.Payload, &gp)
+		goalRequiresCapability = db.GoalRequiresCapabilityEvidence(gp.Text)
 	}
 	// 意图可以派生自事实/发现，也可以直接派生自战果（据点/凭据）与已摄入的
 	// AD/云对象：目标本身可能就是“拿到某台机器 Shell”或“拿到某条凭据”，强迫
@@ -2979,6 +2985,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				"意图与目标 %d 无结构关联（parent_ids/asset_ids 均不在该目标分支上）：已创建，但不计入目标优先级加分、也不享受 hard_cap 豁免。若确属目标外探索请改用 goal_unlinked_reason=exploration",
 				goalID))
 		}
+		if goalRequiresCapability && !db.ProducesCapability(it.Produces) {
+			warnings = append(warnings, fmt.Sprintf(
+				"目标 %d 需要能力证据（RCE/权限/凭据/立足点），但本意图 contract.produces 未声明能力类产出（如 capability/rce/foothold/credential/access）：纯信息/离线审计不计入能力进展，也不会获得目标缺口加成；请确认它服务能力链并补 produces",
+				goalID))
+		}
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if goalID > 0 {
@@ -3022,7 +3033,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	if m := strings.TrimSpace(it.Mechanism); m != "" {
 		contract["mechanism"] = m
 	}
-	if r := strings.TrimSpace(it.Route); r != "" {
+	if r := db.NormalizeRouteKey(it.Route); r != "" {
 		contract["route"] = r
 	}
 	if len(it.Produces) > 0 {

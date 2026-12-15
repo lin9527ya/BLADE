@@ -195,9 +195,12 @@ type Engine struct {
 	goalGapSeen sync.Map // taskID -> *goalGapTracker
 	// driftSeen 纠偏检查器状态：taskID -> *driftCorrectionTracker。按任务隔离，
 	// 避免一个任务的扫描清掉另一个任务的时钟。
-	driftSeen  sync.Map
-	egressMu   sync.Mutex
-	egressHits map[string][]time.Time
+	driftSeen sync.Map
+	// focusReviewSeen 聚焦复核提醒状态：taskID -> *focusReviewState。deepen 焦点
+	// 到期时改为唤醒规划者复核（保持 deepen 扣分），而不是静默降级回 explore。
+	focusReviewSeen sync.Map
+	egressMu        sync.Mutex
+	egressHits      map[string][]time.Time
 	// egressRotating 按任务出口组串行：同组只允许一个切换，不同组可以并行。
 	egressRotating map[string]bool
 	// rotateEgressHook 仅测试注入：默认走 e.m.RotateEgress（真实 Clash 控制器）。
@@ -548,6 +551,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.egressRecovery.Delete(taskID)
 	e.blockedSignature.Delete(taskID)
 	e.driftSeen.Delete(taskID)
+	e.focusReviewSeen.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.decomposing.Delete(taskID)
 	e.settling.Delete(taskID)
@@ -2915,10 +2919,24 @@ const (
 	focusCheckEvery = 30 * time.Second
 )
 
-// maybeExpireFocus releases a deepen focus that has outlived its lease: either
-// it is older than focusDeepenTTL / focusDeepenMaxAge, or its focus route has
-// had no open/running work for focusStallGrace. Also resets to explore even when
-// parked == 0 so non-parked routes no longer suffer -80 suppression indefinitely.
+// focusReviewInterval rate-limits the focus-review trigger while a deepen focus
+// stays expired and the planner has not re-confirmed or switched it.
+const focusReviewInterval = 20 * time.Minute
+
+// focusReviewState is the per-task dedup clock for focus_review triggers.
+type focusReviewState struct {
+	mu   sync.Mutex
+	key  string
+	last time.Time
+}
+
+// maybeExpireFocus checks a deepen focus that has outlived its lease: either
+// older than focusDeepenTTL / focusDeepenMaxAge, or its focus route has had no
+// open/running work for focusStallGrace. Instead of silently downgrading the
+// focus to explore (which erased the non-focus penalty and dropped an
+// operator-requested chain back into wide exploration), it keeps deepen and
+// wakes the planner to explicitly re-confirm (set_exploration_focus around the
+// same routes resets the clock) or switch to explore itself.
 func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 	if e == nil || t == nil || t.Store == nil {
 		return false
@@ -2961,29 +2979,37 @@ func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 		}
 	}
 	if reason == "" {
+		e.focusReviewSeen.Delete(t.ID)
 		return false
 	}
-	if err := t.Store.SetExplorationFocus(db.ExplorationFocus{
-		Mode:          db.ExploreModeExplore,
-		FocusRoutes:   focus.FocusRoutes,
-		FocusAssetIDs: focus.FocusAssetIDs,
-		FocusNote:     focus.FocusNote,
-		Reason:        reason + "，切回探索",
-	}); err != nil {
+	key := strings.Join(focus.FocusRoutes, ",") + "|" + focus.DeepenStartedAt
+	v, _ := e.focusReviewSeen.LoadOrStore(t.ID, &focusReviewState{})
+	tr, _ := v.(*focusReviewState)
+	if tr == nil {
+		tr = &focusReviewState{}
+		e.focusReviewSeen.Store(t.ID, tr)
+	}
+	tr.mu.Lock()
+	if tr.key != key {
+		tr.key = key
+		tr.last = time.Time{}
+	}
+	if !tr.last.IsZero() && nowTime.Sub(tr.last) < focusReviewInterval {
+		tr.mu.Unlock()
 		return false
 	}
+	tr.last = nowTime
+	tr.mu.Unlock()
+	_ = limit // parked branches stay parked until the planner explicitly decides
 	t.deepenIdleSince.Store(0)
-	if parked, perr := t.Store.CountDeferredParkedIntents(); perr == nil && parked > 0 {
-		return e.unparkFocusBranches(t, limit, reason)
-	}
-	log.Printf("[worker] task %s %s，切回探索模式", t.ID, reason)
+	detail := fmt.Sprintf("%s：focus_routes=%v。请本轮显式复核：仍要沿焦点深挖就重新调用 set_exploration_focus(mode=\"deepen\", focus_routes=[...]) 确认（会重置持续时长）；已挖完或该扩散则调用 set_exploration_focus(mode=\"explore\") 切回广度。未确认前保持 deepen：非焦点方向继续按 -80 扣分。", reason, focus.FocusRoutes)
+	log.Printf("[worker] task %s %s，通知规划者复核聚焦", t.ID, reason)
 	e.emitActivity(t, db.Activity{
 		Worker:  "system",
 		Kind:    "text",
-		Summary: reason + "，已切回广度探索模式",
+		Summary: reason + "；已通知规划者复核聚焦（保持 deepen 直至确认）",
 	})
-	t.Notify()
-	t.NotifyWorkers()
+	t.NotifyFocusReview(detail)
 	return true
 }
 

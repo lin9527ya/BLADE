@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
@@ -302,6 +303,13 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		m["recommendation"] = "队列已达硬上限：必须先用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority>=8 或直接派生自高危/关键战果)允许入队。"
 	case b.Overloaded:
 		m["recommendation"] = "活跃队列已过载：停止扩撒泛侦察；优先切入 set_exploration_focus(deepen) 并用 reprioritize_intents 集中打穿最优路线，边缘线索留在 leads。"
+	case b.CapabilityBottleneck || b.GoalGapCount > 0:
+		// A starving goal or capability bottleneck must not be drowned out by
+		// generic "fill idle workers / top up standby buffer" advice: that is
+		// what pulled the planner into offline/info audits.
+		m["recommendation"] = fmt.Sprintf(
+			"存在目标缺口/能力瓶颈（goal_gap=%d，capability_bottleneck=%v）：本轮优先为缺口目标补充能产生能力证据的意图（contract.produces 声明 capability/rce/foothold/credential/access 等），不要用 info/离线审计或纯 standby 缓冲凑数；若无新的能力方向，可只做 goal_board 复核与 reprioritize_intents（本轮 0 新增是允许的）。",
+			b.GoalGapCount, b.CapabilityBottleneck)
 	case b.IdleWorkers > 0:
 		m["recommendation"] = fmt.Sprintf(
 			"当前尚有 %d 个空闲 Worker 槽位（running=%d, claimable=%d, workers=%d, paused_deferred=%d, standby_target=%d）：目标未达成时请勿以『仍有在跑意图/硬底线未触发』直接结束，优先补派独立可并行方向、未测资产/线索或恢复 paused_deferred 支线用满并发；若已验证事实自然支持更多独立下一跳，补满空闲后可顺带预留 1–%d 条高优待领缓冲防换手空泡（切勿硬凑低质重复意图）；仅当确认其余方向均被在跑前置或授权边界阻塞时才 0 新增并说明具体阻塞依据。",
@@ -487,6 +495,11 @@ func (t *ToolSet) setExplorationFocus() actool.CoreTool {
 			})
 			if focus.Mode == db.ExploreModeDeepen && !focus.HasTargets() {
 				return actool.Errorf("set_exploration_focus: mode='deepen' 时必须指定 focus_routes 或 focus_asset_ids"), nil
+			}
+			if focus.Mode == db.ExploreModeDeepen {
+				// An explicit planner call is a re-confirmation: reset the continuous
+				// deepen clock so a focus_review wake can genuinely renew the lease.
+				focus.DeepenStartedAt = time.Now().UTC().Format(time.RFC3339)
 			}
 			if err := t.ts.SetExplorationFocus(focus); err != nil {
 				return actool.Errorf("set_exploration_focus: " + err.Error()), nil

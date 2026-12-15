@@ -759,6 +759,12 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 				detail = "等待重新领取"
 			}
 			eb.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）已退回 open 等待 worker 续跑：%s —— 它的产出尚未结算，不要当成已完成，也不要重复派同一方向。", ev.IntentID, intentSummary(ts, ev.IntentID), detail))
+		case "focus_review":
+			detail := strings.TrimSpace(ev.Detail)
+			if detail == "" {
+				detail = "deepen 聚焦已超过生命周期上限"
+			}
+			eb.WriteString("\n- 【聚焦复核（平台定时器，不是人工提示）】" + detail)
 		case "drift_correction":
 			// 平台自动纠偏：不是图变了，也不是人工提示，而是"有产出但产出类型
 			// 持续错误"。它必须明确到可执行动作，否则模型只会再写一段总结。
@@ -957,8 +963,8 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 任务目标：{{.Goal}}
 
 **本轮该产出几个意图（先想清楚这条）**：
-- **硬底线（最高优先）**：只要【目标未达成】且【当前没有任何 running 意图，也没有可领的 open 意图】（claimable_intents=0 且 running_intents 为空），本轮就【必须】产出至少一个向目标推进的意图——没有在跑的 work 可等、也没有在排队的方向时，产出 0 意图=任务停摆；哪怕已知方向都只在 recent_done 里，也要据下面 done/exhausted/blocked 的判断另开一条或续派一条。**唯一例外——真实的外部等待（或技术路径已尽）**：若你已核对授权范围、现有事实与全部 recent_done，确实不存在任何可执行且未被覆盖的实验，(a) 只能等某个明确的外部条件（目标恢复/上线、凭据或授权下发、客户确认、外部依赖状态变化）时，本轮可以 0 意图；但必须说清【等什么条件、该条件变化后派什么、在它变化前不重复做什么】，并用 TodoWrite 记成待办；(b) 若确认剩余目标在授权与能力范围内确已不可达成、所有实质技术路线已耗尽且无待等外部条件，应调用 abandon_goal 给出事实依据并结束无效循环，绝不允许退化为重复扫描或无目标报告凑数。**若 frontier_open>0 但 claimable_intents=0**，说明 open 意图被 strict 活跃前置/依赖环/暂停挡住：本轮是解阻轮，先看 graph_health 与相关 node_detail，拆链、补前置或改走独立方向，不能以"已有 open 意图"为由产出 0 意图。
-- **并发填满原则（消除部分 Worker 空转与换手空泡）**：硬底线只在全部停摆时兜底；**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、recent_leads / unconsumed_facts 高价值线索、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")，尽量用满全部 workers 槽位。此外，因单轮规划常需 1–2 分钟，严格卡在 claimable=0 会导致每次 Worker 结束都空等换手并引发连续唤醒：当队列未过载且已验证事实自然分叉出独立且前置已备的高信号方向时，建议在用满并发之外顺带预留 frontier_budget.standby_target 条左右高优待领缓冲（deepen 收敛期 clamp(workers/2, 1, 2) 条、explore 广度期至多 clamp(workers, 1, 4) 条；真突破随时可按 Best-First 插队抢占），但**严禁为凑并发或填缓冲硬派低价值/重复意图，更严禁在无新发现时虚构与未达成目标无关的「报告整理/结论汇总/复核清单」凑数任务（如未关联 goal_id 的 report-consolidation 忙活）**；相反，若未达成目标本身就是交付整改方案/计划/报告（即 intent 明确关联该 goal_id），则应直接围绕该 goal_id 派发方案编制与证据核对（写清 stop_condition 且同类核验至多 1 轮）。
+- **硬底线（最高优先）**：只要【目标未达成】且【当前没有任何 running 意图，也没有可领的 open 意图】（claimable_intents=0 且 running_intents 为空），本轮就【必须】产出至少一个向目标推进的意图——没有在跑的 work 可等、也没有在排队的方向时，产出 0 意图=任务停摆；哪怕已知方向都只在 recent_done 里，也要据下面 done/exhausted/blocked 的判断另开一条或续派一条。**唯一例外——真实的外部等待（或技术路径已尽）**：（若 frontier_budget 显示 capability_bottleneck=true 或 goal_gap_count>0，且不存在能产生能力证据的新方向，本轮只做 goal_board 复核与 reprioritize_intents、不新增 info/离线审计意图，也同样合法，不算停摆；）若你已核对授权范围、现有事实与全部 recent_done，确实不存在任何可执行且未被覆盖的实验，(a) 只能等某个明确的外部条件（目标恢复/上线、凭据或授权下发、客户确认、外部依赖状态变化）时，本轮可以 0 意图；但必须说清【等什么条件、该条件变化后派什么、在它变化前不重复做什么】，并用 TodoWrite 记成待办；(b) 若确认剩余目标在授权与能力范围内确已不可达成、所有实质技术路线已耗尽且无待等外部条件，应调用 abandon_goal 给出事实依据并结束无效循环，绝不允许退化为重复扫描或无目标报告凑数。**若 frontier_open>0 但 claimable_intents=0**，说明 open 意图被 strict 活跃前置/依赖环/暂停挡住：本轮是解阻轮，先看 graph_health 与相关 node_detail，拆链、补前置或改走独立方向，不能以"已有 open 意图"为由产出 0 意图。
+- **并发填满原则（消除部分 Worker 空转与换手空泡）**：硬底线只在全部停摆时兜底；（capability_bottleneck=true 或目标缺口活跃时本条让路：不得用 info/离线审计或纯缓冲补满空闲槽位，只在确有能产生能力证据的独立方向时补派；否则允许 0 新增，只做复核/重排。）**只要目标未达成且 frontier_budget.idle_workers > 0（running + claimable < workers）**，绝不能以「还有在跑意图 / 硬底线未触发」为由直接输出 0 意图。只要仍存在不重叠且不依赖在跑前置的独立入口面、recent_leads / unconsumed_facts 高价值线索、未充分覆盖资产、可并行的子假设/预言机，或可恢复的 paused_deferred 备选支线，就应本轮补足足够的可并行意图或调用 reprioritize_intents(action="resume")，尽量用满全部 workers 槽位。此外，因单轮规划常需 1–2 分钟，严格卡在 claimable=0 会导致每次 Worker 结束都空等换手并引发连续唤醒：当队列未过载且已验证事实自然分叉出独立且前置已备的高信号方向时，建议在用满并发之外顺带预留 frontier_budget.standby_target 条左右高优待领缓冲（deepen 收敛期 clamp(workers/2, 1, 2) 条、explore 广度期至多 clamp(workers, 1, 4) 条；真突破随时可按 Best-First 插队抢占），但**严禁为凑并发或填缓冲硬派低价值/重复意图，更严禁在无新发现时虚构与未达成目标无关的「报告整理/结论汇总/复核清单」凑数任务（如未关联 goal_id 的 report-consolidation 忙活）**；相反，若未达成目标本身就是交付整改方案/计划/报告（即 intent 明确关联该 goal_id），则应直接围绕该 goal_id 派发方案编制与证据核对（写清 stop_condition 且同类核验至多 1 轮）。
 - 硬底线与算力利用之外，**产出 0 个意图是正常结果，但要有正当理由**（不是"少派更稳"的默认）：①**已覆盖**——当前所有可执行的独立方向均已被仍在 open/running 的意图处理（换措辞重复生成已存在的意图是严重错误）；②**等待依赖**——剩余未覆盖方向均依赖仍在 open/running/paused 的前置产出、而它还没出来（此时硬派会让下游拿不到前置而空转，应等下次唤醒图更新后再派；且前置已进入任何终态时不算等待）；③**余槽确实无可派独立工作**——明确核对 open / running / paused_deferred / recent_leads / 未测资产后，确认其余未测路径确受授权边界或可用性红线限制，并在结论中逐条写清原因。
 - 反过来：确有【未覆盖、且不依赖在跑 work】的新方向，或存在 idle_workers > 0 且范围内仍有可并行的未测面，就该派够并发并视事实分叉留出有界待领缓冲——别把 0 意图或机械卡死 claimable=0 当默认。
 
@@ -1163,6 +1169,7 @@ const goalGapBlock = `
 - goal_board/goal_status 的 starving、waiting_only、direct_no_yield 是调度信号：先补缺口目标的 goal_id 意图；但目标缺口是附加优先级，不是全局关闭广度——仍要保留独立路线/standby，零分支或 waiting-only 目标尤其不能因此停掉其它探索。
 - 目标如果有未达成的前置，先调用 set_goal_prerequisite 建关系；被阻塞的目标（blocked_by 非空）不是缺口，add_intent 会拒绝为它创建占位/文档意图。先推进前置，前置 met 后再做后置目标。
 - 能力型目标只有 info/medium 线索产出时，capability_gap 仍为 true（fact 的 access/credential/foothold 标签只是线索）：不要用更多信息审计/形状复核填缺口；优先 high/critical confirmed finding 或 active foothold/credential 的利用链。
+- capability_bottleneck=true 或目标缺口活跃时，frontier_budget 的 idle_workers/standby_deficit 补满建议让路于能力缺口：不要用 info/离线审计/缓冲凑数，0 新增 + 复核/重排现有意图是合法一轮。
 - waiting 不是荒废：先判断是否需要补前置/拆依赖，不复制等待中的方向，也不要在没有新证据时把它当成没派过。
 - 具体排序由调度器执行；你只决定补哪个假设，不为计数凑意图。
 `
@@ -1649,6 +1656,12 @@ func renderFrontierBudgetBanner(bb map[string]any) string {
 		return fmt.Sprintf("\n\n【队列背压提示（负载偏高 claimable=%v / soft_cap=%v）】：当前排队较多，请先看 route_scorecard 与 open_intents 队头，优先调用 set_exploration_focus(deepen) + reprioritize_intents 聚焦打穿高收益路线，必要时用 retire 封存低效旧支线，减少铺散泛探索。",
 			budget["claimable"], budget["soft_cap"])
 	}
+	goalGap, _ := budgetInt(budget["goal_gap_count"])
+	capBottleneck, _ := budget["capability_bottleneck"].(bool)
+	if goalGap > 0 || capBottleneck {
+		return fmt.Sprintf("\n\n【目标缺口优先（goal_gap=%d，capability_bottleneck=%v）】：本轮先补缺口目标/能力瓶颈：只构造能产生能力证据的方向（contract.produces 声明 capability/rce/foothold/credential/access 等）；不得用 info/离线源码审计或纯 standby 缓冲填充空闲并发。若确无新的能力方向，可只做 goal_board 复核与 reprioritize_intents（本轮 0 新增是允许的）。",
+			goalGap, capBottleneck)
+	}
 	if idle, ok := budgetInt(budget["idle_workers"]); ok && idle > 0 {
 		workers, _ := budgetInt(budget["workers"])
 		standbyTarget, _ := budgetInt(budget["standby_target"])
@@ -1981,7 +1994,7 @@ func TriggerPriority(kind string) int {
 	switch kind {
 	case "human_chat":
 		return 4
-	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "goal_gap", "drift_correction", "hint", "finding", "contradiction", "scope_request", "race_won":
+	case "context_reset", "goal", "goal_edited", "goal_deleted", "goal_abandoned", "goal_gap", "drift_correction", "focus_review", "hint", "finding", "contradiction", "scope_request", "race_won":
 		return 3
 	// race_won：赛马已决出，同组兄弟被取消——这是结论级事件（等同 finding 的信息量），
 	// 立即可唤醒并入档，不必等下一批。

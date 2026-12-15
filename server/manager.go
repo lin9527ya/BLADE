@@ -3756,6 +3756,16 @@ func (t *Task) NotifyDriftCorrection(detail string) {
 	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "drift_correction", Detail: detail})
 }
 
+// NotifyFocusReview wakes the planner because a deepen focus outlived its
+// lease. The engine keeps deepen (and the non-focus penalty) until the planner
+// explicitly re-confirms or switches to explore.
+func (t *Task) NotifyFocusReview(detail string) {
+	if t == nil || strings.TrimSpace(detail) == "" {
+		return
+	}
+	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "focus_review", Detail: detail})
+}
+
 // markDriftDirty records a worker settle/finding for the event-driven arm of the
 // drift corrector. It is intentionally cheap and never blocks.
 func (t *Task) markDriftDirty() {

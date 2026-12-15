@@ -413,8 +413,11 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	}
 	fairPromotion := 0.0
 	// A 30-minute-old side branch used to earn the same +100 as a starving goal.
-	// While any goal has no productive live branch, age may not outbid it.
-	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 {
+	// While an actionable goal gap exists (a candidate that can actually fill a
+	// starving goal is on the table), age may not outbid it. Zero-branch or
+	// waiting-only goals are not actionable (ActionableGoalGap=false) and must
+	// not switch off fairness for the whole task.
+	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 && !signals.ActionableGoalGap {
 		fairPromotion = 100
 	}
 	tier := int(math.Floor((c.Priority + c.Focus + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion + float64(c.GoalTier)*100) / 100.0))

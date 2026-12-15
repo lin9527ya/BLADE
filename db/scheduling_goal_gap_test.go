@@ -83,9 +83,10 @@ func TestGoalRelevanceIsScoreOnlyAndActionableDriftLosesTier(t *testing.T) {
 	}
 }
 
-// TestFairPromotionSurvivesGoalGap: a goal gap is an additional priority, not a
-// global switch that cancels 30-minute fairness for unrelated branches.
-func TestFairPromotionSurvivesGoalGap(t *testing.T) {
+// TestFairPromotionYieldsToActionableGoalGap: while an actionable goal gap
+// exists, a 30-minute-old side branch must not get the fairness tier promotion
+// that would let it outbid fillable goal work.
+func TestFairPromotionYieldsToActionableGoalGap(t *testing.T) {
 	now := nowForTest()
 	old := &Node{ID: 1, Priority: 5, State: "open", CreatedAt: now.Add(-45 * time.Minute)}
 	sig := IntentDispatchSignals{
@@ -97,8 +98,8 @@ func TestFairPromotionSurvivesGoalGap(t *testing.T) {
 	sig.GoalGapCount = 1
 	sig.ActionableGoalGap = true
 	_, tierGap := scoreIntentWithSignals(old, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if tierGap != tierOpen {
-		t.Fatalf("actionable goal gap must not cancel fair promotion: open=%d gap=%d", tierOpen, tierGap)
+	if tierGap >= tierOpen {
+		t.Fatalf("actionable goal gap must suppress fair promotion: open=%d gap=%d", tierOpen, tierGap)
 	}
 }
 

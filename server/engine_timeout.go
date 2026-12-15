@@ -292,6 +292,7 @@ func (e *Engine) taskDeadline(t *Task) int64 {
 // stranded behind the previous terminal settling latch.
 func (e *Engine) resetTerminalRevival(taskID string) {
 	e.driftSeen.Delete(taskID)
+	e.focusReviewSeen.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.goalDrainIntents.Delete(taskID)
 	e.coordStarted.Delete(taskID)
@@ -751,6 +752,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, why string, fallback s
 		e.completionWarn.Delete(t.ID)
 		e.blockedSignature.Delete(t.ID)
 		e.driftSeen.Delete(t.ID)
+		e.focusReviewSeen.Delete(t.ID)
 		e.budgetStage.Delete(t.ID)
 		e.notifyTaskSettled(t.ID)
 		e.emitPrunedIntentsOnGoalDone(t, pruned)
