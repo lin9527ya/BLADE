@@ -2770,6 +2770,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		reason = "no_open_goal"
 	}
 	goalRequiresCapability := false
+	capabilityProducesMissing := false
 	if goalPresent {
 		goal, err := t.ts.GetNode(goalID)
 		if err != nil {
@@ -2952,15 +2953,30 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				goalID))
 		}
 		if goalRequiresCapability && !db.ProducesCapability(it.Produces) {
+			capabilityProducesMissing = true
 			warnings = append(warnings, fmt.Sprintf(
 				"目标 %d 需要能力证据（RCE/权限/凭据/立足点），但本意图 contract.produces 未声明能力类产出（如 capability/rce/foothold/credential/access）：纯信息/离线审计不计入能力进展，也不会获得目标缺口加成；请确认它服务能力链并补 produces",
 				goalID))
+		}
+	}
+	if t.ts != nil {
+		if similar, serr := t.ts.SimilarLiveIntents(it.Summary, 3); serr == nil && len(similar) > 0 {
+			ids := make([]string, 0, len(similar))
+			for _, si := range similar {
+				ids = append(ids, fmt.Sprintf("#%d", si.ID))
+			}
+			warnings = append(warnings, fmt.Sprintf(
+				"已存在摘要相同的活跃意图 %s：仍已创建。若这次有新的假设/入口/验证条件，请确认已写明差异；确属重复可自行 drop_intent",
+				strings.Join(ids, ", ")))
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if goalID > 0 {
 		payload["goal_id"] = goalID
 		payload["goal_link_verified"] = goalLinkVerified
+		if capabilityProducesMissing {
+			payload["capability_produces_missing"] = true
+		}
 	}
 	if reason != "" {
 		payload["goal_unlinked_reason"] = reason

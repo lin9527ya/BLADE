@@ -389,6 +389,9 @@ func slimIntentSummary(in map[string]any) map[string]any {
 	if v, ok := in["goal_link_verified"]; ok && v != nil {
 		out["goal_link_verified"] = v
 	}
+	if v, ok := in["capability_produces_missing"]; ok && v != nil {
+		out["capability_produces_missing"] = v
+	}
 	return out
 }
 
@@ -497,6 +500,12 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	if n, err := t.ts.CountDeclaredGoalUnlinked(); err == nil {
 		drift["intents_goal_unlinked_declared"] = n
 	}
+	if n, err := t.ts.CountUnverifiedGoalLinkedIntents(); err == nil && n > 0 {
+		drift["intents_goal_link_unverified"] = n
+	}
+	if n, err := t.ts.CountCapabilityProducesMissingIntents(); err == nil && n > 0 {
+		drift["intents_capability_produces_missing"] = n
+	}
 	if n, err := t.ts.CountOpenGoalsWithoutLiveIntent(); err == nil {
 		drift["open_goals_without_live_intent"] = n
 	}
@@ -584,6 +593,12 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		if mins, ok := drift["focus_age_min"].(int); ok && mins >= 120 {
 			review = append(review, "当前 focus 已持续较久")
+		}
+		if n, ok := drift["intents_goal_link_unverified"].(int); ok && n > 0 {
+			review = append(review, "存在与目标无结构关联的活跃意图")
+		}
+		if n, ok := drift["intents_capability_produces_missing"].(int); ok && n > 0 {
+			review = append(review, "存在未声明能力产出的能力目标意图")
 		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review
