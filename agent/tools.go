@@ -3461,12 +3461,15 @@ func (t *ToolSet) goalStatus() actool.CoreTool {
 				row["starving"] = gapSet[g.ID]
 				if cp, ok := capProgress[g.ID]; ok {
 					row["requires_capability"] = cp.RequiresCapability
-					if len(cp.Capabilities) > 0 {
-						row["capabilities"] = cp.Capabilities
+					if caps := capabilityEvidenceMap(cp); len(caps) > 0 {
+						row["capabilities"] = caps
 					}
 					row["capability_gap"] = cp.Gap
-					if cp.InfoFacts > 0 {
-						row["capability_info_facts"] = cp.InfoFacts
+					if cp.InfoFacts+cp.ClueFacts > 0 {
+						row["capability_info_facts"] = cp.InfoFacts + cp.ClueFacts
+					}
+					if cp.ClueFacts > 0 {
+						row["capability_clue_facts"] = cp.ClueFacts
 					}
 				}
 				if p.Acceptance != "" {
@@ -4091,12 +4094,14 @@ func hasCapabilityEnables(enables []string) bool {
 }
 
 // hasBreakthroughEnable distinguishes true capability breakthroughs (credential/
-// foothold/access) from ordinary attack-surface observations ("surface"), so
-// routine surface recon batches cleanly instead of interrupting busy workers.
+// foothold nodes' labels) from clue-level observations ("access" / "surface" /
+// "info"). A worker-authored `access` tag used to fire capability_fact
+// ("高价值能力事实") for reachability/egress notes; access is a clue now, not a
+// breakthrough.
 func hasBreakthroughEnable(enables []string) bool {
 	for _, e := range enables {
 		switch strings.ToLower(strings.TrimSpace(e)) {
-		case "credential", "foothold", "access":
+		case "credential", "foothold":
 			return true
 		}
 	}
@@ -6247,3 +6252,20 @@ func findingAssetsOverlap(a, b []int64) bool {
 // intentAnchor* 是「这条意图点名了具体入口」的判据。刻意用宽口径：只要出现路径、
 // URL/主机、查询参数、版本号或显式节点 id 之一就放行——目的是挡住"做认证面测试"
 // 这类纯风险类目录，而不是要求每条意图都写成完整计划。
+
+// capabilityEvidenceMap turns the real, host-verifiable capability evidence of a
+// goal into a compact map. Fact `enables` clues are deliberately excluded: they
+// are displayed as capability_info_facts / capability_clue_facts instead.
+func capabilityEvidenceMap(cp db.GoalCapabilityProgress) map[string]int {
+	out := map[string]int{}
+	if cp.HighFindings > 0 {
+		out["high_finding"] = cp.HighFindings
+	}
+	if cp.Footholds > 0 {
+		out["foothold"] = cp.Footholds
+	}
+	if cp.Credentials > 0 {
+		out["credential"] = cp.Credentials
+	}
+	return out
+}

@@ -61,6 +61,49 @@ func TestBackfillGoalLinkVerifiedStampsLegacyIntents(t *testing.T) {
 	}
 }
 
+// The backfill also re-evaluates stored flags: rows stamped true by the old
+// root-asset overlap rule must be revoked once root assets no longer count.
+func TestBackfillGoalLinkVerifiedRevokesRootAssetOverlap(t *testing.T) {
+	d, s := intentLeaseFixture(t)
+	assets := d.Assets()
+	rootID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "stale-link.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, err := s.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := s.AddIntent(map[string]any{"summary": "目标分支", "asset_ids": []int64{rootID}}, 5, []int64{rootID}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(goal, RelSpawns, branch); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy row stamped true by the old root-asset overlap rule.
+	legacy, err := s.AddIntentGraph(map[string]any{
+		"summary": "离线审计挂根资产", "goal_id": goal, "goal_link_verified": true,
+	}, 5, []int64{rootID}, "planner", []IntentEdge{{From: goal, Rel: RelSpawns}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.BackfillGoalLinkVerified(t.Context())
+	if err != nil || n != 1 {
+		t.Fatalf("backfill should revise the stale true flag: n=%d err=%v", n, err)
+	}
+	var v string
+	if err := s.db.QueryRow(`SELECT COALESCE(payload->>'goal_link_verified','') FROM exploration_nodes WHERE id=$1`, legacy).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v != "false" {
+		t.Fatalf("goal_link_verified=%q want false after root-asset overlap revocation", v)
+	}
+	if n, err := s.BackfillGoalLinkVerified(t.Context()); err != nil || n != 0 {
+		t.Fatalf("second backfill should be a no-op: n=%d err=%v", n, err)
+	}
+}
+
 // TestGoalBoardTrimsOversizedText: the board is a window, not the graph. A goal
 // with an enormous text plus many intents must not produce an unbounded result.
 func TestGoalBoardTrimsOversizedText(t *testing.T) {

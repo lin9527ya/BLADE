@@ -5,40 +5,43 @@ import (
 	"log"
 )
 
-// BackfillGoalLinkVerified stamps payload.goal_link_verified on live intents
-// created before the host-side check existed. Without it, every legacy intent is
-// treated as a verified goal link and keeps the +2 tier for free — exactly the
-// labelling loophole the check was introduced to close. The backfill is
-// conservative: it only writes true when the same reachability check passes now,
-// and false otherwise, so a legacy off-goal intent stops outbidding goal work.
+// BackfillGoalLinkVerified (re)computes payload.goal_link_verified for live
+// intents that carry a goal_id. It stamps legacy intents created before the
+// host-side check existed, and it re-evaluates rows already carrying the flag:
+// when the reachability rule tightens (e.g. task-root assets no longer count as
+// proof of a goal link), previously-stamped true values must not keep granting
+// GoalOpen / GoalTier / hardCap exemptions forever.
 //
-// Idempotent and safe to run on every startup: rows that already carry the flag
-// are skipped. Returns the number of rows stamped.
+// The verdict is conservative — true only when the same reachability check
+// passes now — and idempotent: rows whose stored value already matches are left
+// untouched and not counted. Returns the number of rows changed.
 func (s *ExplorationStore) BackfillGoalLinkVerified(ctx context.Context) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT n.id, COALESCE(n.payload->>'goal_id','')
+	rows, err := s.db.QueryContext(ctx, `SELECT n.id, COALESCE(n.payload->>'goal_id',''),
+  COALESCE(n.payload->>'goal_link_verified','')
 FROM exploration_nodes n
 WHERE n.exploration_id=$1 AND n.kind='intent'
   AND n.state IN ('open','running','paused','waiting')
-  AND NOT (n.payload ? 'goal_link_verified')
   AND COALESCE(n.payload->>'goal_id','') <> ''`, s.expID)
 	if err != nil {
 		return 0, err
 	}
 	type row struct {
-		id     int64
-		goalID int64
+		id      int64
+		goalID  int64
+		current string
 	}
 	var pending []row
 	for rows.Next() {
 		var r row
-		var goalRaw string
-		if rows.Scan(&r.id, &goalRaw) != nil {
+		var goalRaw, current string
+		if rows.Scan(&r.id, &goalRaw, &current) != nil {
 			continue
 		}
 		r.goalID = parseInt64(goalRaw)
+		r.current = current
 		if r.goalID > 0 {
 			pending = append(pending, r)
 		}
@@ -83,6 +86,13 @@ WHERE exploration_id=$1 AND node_id=$2`, s.expID, r.id)
 			continue
 		}
 		verified := reachable || !hasBranches
+		want := "false"
+		if verified {
+			want = "true"
+		}
+		if r.current == want {
+			continue
+		}
 		if _, uerr := s.db.ExecContext(ctx, `UPDATE exploration_nodes
 SET payload = payload || jsonb_build_object('goal_link_verified', $2::boolean)
 WHERE id=$1 AND exploration_id=$3`, r.id, verified, s.expID); uerr != nil {

@@ -77,11 +77,13 @@ func TestMaybeWakeDriftCorrectionThrottlesAndClears(t *testing.T) {
 	default:
 	}
 
-	// Capability evidence clears the assessment and the tracker state.
-	if _, err := ts.AddFactGraph(map[string]any{
-		"summary": "拿到低权限会话", "confidence": "observed", "evidence": "id -> uid=33",
-		"enables": []string{"access"},
-	}, "worker", nil, intent, nil); err != nil {
+	// Capability evidence clears the assessment and the tracker state. Only a
+	// real active foothold/credential or confirmed high finding counts now.
+	fh, err := ts.AddNode(db.KindFoothold, map[string]any{"summary": "拿到低权限 shell"}, 0, db.StateLootActive, "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(intent, db.RelYields, fh); err != nil {
 		t.Fatal(err)
 	}
 	e.maybeWakeDriftCorrection(tk)

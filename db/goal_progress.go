@@ -57,7 +57,12 @@ SELECT EXISTS(
 		}
 	}
 	// 2) Asset overlap: the candidate's asset must already be anchored by a node
-	// on this goal's branch (an intent it spawned, or evidence that intent yielded).
+	// on this goal's branch (an intent it spawned, or evidence that intent yielded)
+	// AND must be a leaf asset. Task-root / apex assets (e.g. the single service
+	// row every intent in a single-site task anchors) are task-general, so sharing
+	// one says nothing about goal relevance — accepting them made every intent
+	// with asset_ids=[root] verify, which is exactly the loophole this check is
+	// supposed to close.
 	if len(assetIDs) > 0 {
 		var overlap bool
 		err := s.db.QueryRow(`WITH branch_nodes AS (
@@ -71,8 +76,12 @@ SELECT EXISTS(
   WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='spawns' AND i.kind='intent' AND i.state <> 'deleted'
 )
 SELECT EXISTS(
-  SELECT 1 FROM exploration_anchors a JOIN branch_nodes b ON b.id=a.node_id
+  SELECT 1 FROM exploration_anchors a
+  JOIN branch_nodes b ON b.id=a.node_id
+  JOIN assets ast ON ast.id=a.asset_id
   WHERE a.exploration_id=$1 AND a.asset_id=ANY($3::bigint[])
+    AND ast.type <> 'root_domain'
+    AND NOT (COALESCE(ast.root_domain,'') <> '' AND COALESCE(ast.domain,'') = ast.root_domain)
 )`, s.expID, goalID, assetIDs).Scan(&overlap)
 		if err != nil {
 			return false, true, err
@@ -249,14 +258,20 @@ WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
 // making progress only when it has access/credential/foothold or a high/critical
 // confirmed finding reachable from the goal's branches.
 type GoalCapabilityProgress struct {
-	RequiresCapability bool           `json:"requires_capability"`
-	Capabilities       map[string]int `json:"capabilities,omitempty"`
-	HighFindings       int            `json:"high_findings"`
-	MediumFindings     int            `json:"medium_findings"`
-	Footholds          int            `json:"footholds"`
-	Credentials        int            `json:"credentials"`
-	InfoFacts          int            `json:"info_facts"`
-	Gap                bool           `json:"capability_gap"`
+	RequiresCapability bool `json:"requires_capability"`
+	// Progress is only evidence the host can verify by node kind/state: active
+	// foothold/credential nodes and confirmed high/critical findings. Fact
+	// `enables` (including access/credential/foothold) are worker-authored
+	// labels and count only as clues (ClueFacts), never as capability progress:
+	// an "access" tag on a Cloudflare/egress observation used to clear the gap
+	// for an RCE goal.
+	HighFindings   int  `json:"high_findings"`
+	MediumFindings int  `json:"medium_findings"`
+	Footholds      int  `json:"footholds"`
+	Credentials    int  `json:"credentials"`
+	InfoFacts      int  `json:"info_facts"`
+	ClueFacts      int  `json:"clue_facts"`
+	Gap            bool `json:"capability_gap"`
 }
 
 func CapabilityProgressEnable(v string) bool {
@@ -278,7 +293,7 @@ func (s *ExplorationStore) GoalCapabilityProgress(goalIDs []int64) (map[int64]Go
 	}
 	for _, id := range goalIDs {
 		if id > 0 {
-			out[id] = GoalCapabilityProgress{Capabilities: map[string]int{}}
+			out[id] = GoalCapabilityProgress{}
 		}
 	}
 	// Goal text determines whether this is a capability goal. Use the goal node,
@@ -335,9 +350,6 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 			return nil, err
 		}
 		cp := out[goalID]
-		if cp.Capabilities == nil {
-			cp.Capabilities = map[string]int{}
-		}
 		switch kind {
 		case KindFact:
 			if state != "confirmed" {
@@ -347,14 +359,21 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 				Enables []string `json:"enables"`
 			}
 			_ = json.Unmarshal(raw, &p)
+			clue, info := false, false
 			for _, e := range p.Enables {
 				v := strings.ToLower(strings.TrimSpace(e))
 				switch {
 				case CapabilityProgressEnable(v):
-					cp.Capabilities[v]++
+					clue = true
 				case v == "info" || v == "surface":
-					cp.InfoFacts++
+					info = true
 				}
+			}
+			if clue {
+				cp.ClueFacts++
+			}
+			if info {
+				cp.InfoFacts++
 			}
 		case KindFinding:
 			if FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed") {
@@ -380,7 +399,7 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 		return nil, err
 	}
 	for id, cp := range out {
-		cp.Gap = cp.RequiresCapability && len(cp.Capabilities) == 0 && cp.HighFindings == 0 && cp.Footholds == 0 && cp.Credentials == 0
+		cp.Gap = cp.RequiresCapability && cp.HighFindings == 0 && cp.Footholds == 0 && cp.Credentials == 0
 		out[id] = cp
 	}
 	return out, nil
@@ -393,7 +412,7 @@ type DriftCorrectionGoal struct {
 	GoalID          int64
 	Text            string
 	InfoFacts       int
-	CapabilityFacts int
+	ClueFacts       int
 	HighFindings    int
 	MediumFindings  int
 	Footholds       int
@@ -481,7 +500,7 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 			continue
 		}
 		reasons := make([]string, 0, 4)
-		if cp.InfoFacts > 0 {
+		if cp.InfoFacts > 0 || cp.ClueFacts > 0 {
 			reasons = append(reasons, "info_only")
 		}
 		if cp.MediumFindings > 0 && cp.HighFindings == 0 {
@@ -500,16 +519,12 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 		if len(reasons) == 0 {
 			continue
 		}
-		capFacts := 0
-		for _, n := range cp.Capabilities {
-			capFacts += n
-		}
 		sort.Strings(reasons)
 		out.Goals = append(out.Goals, DriftCorrectionGoal{
 			GoalID:          id,
 			Text:            text[id],
 			InfoFacts:       cp.InfoFacts,
-			CapabilityFacts: capFacts,
+			ClueFacts:       cp.ClueFacts,
 			HighFindings:    cp.HighFindings,
 			MediumFindings:  cp.MediumFindings,
 			Footholds:       cp.Footholds,
@@ -538,13 +553,6 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 	return out, nil
 }
 
-// goalStarvingSQL is the single definition of "this goal starves" shared by the
-// scheduler signals (db/focus.go) and the planner-visible gap ids here. A goal
-// starves when it has no live open/running branch at all, or when it is older
-// than 15 minutes, nothing is running, and every queued open/paused branch has
-// yielded nothing. The 15 minutes mirrors goalNoYieldAfter in focus.go; keep
-// the two in sync (same literal, both without parameters so either call site
-// can embed it).
 // goalBlockedSQL is the single "this goal is waiting on another open goal"
 // predicate. Alias g must point at exploration_nodes (kind=goal). Kept separate
 // so gap, board, status and scheduler cannot drift.
@@ -555,63 +563,163 @@ const goalBlockedSQL = `EXISTS (
     AND pg.kind='goal' AND pg.state='open'
 )`
 
-const goalStarvingSQL = `(
-  NOT ` + goalBlockedSQL + `
-  AND (
-    NOT EXISTS (
-    SELECT 1 FROM exploration_edges e
-    JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-    WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
-      AND i.kind='intent' AND i.state IN ('open','running')
-  )
-  OR (
-    g.created_at <= now() - interval '15 minutes'
-    AND NOT EXISTS (
-      SELECT 1 FROM exploration_edges e
-      JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-      WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
-        AND i.kind='intent' AND i.state='running'
-    )
-    AND EXISTS (
-      SELECT 1 FROM exploration_edges e
-      JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-      WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
-        AND i.kind='intent' AND i.state IN ('open','paused')
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM exploration_edges e
-      JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-      JOIN exploration_edges y ON y.exploration_id=e.exploration_id AND y.src_id=i.id AND y.rel='yields'
-      WHERE e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
-        AND i.kind='intent' AND i.state IN ('open','paused')
-    )
-  )
-  )
-)`
+// goalStarveState is one open goal's dispatch-starvation inputs.
+type goalStarveState struct {
+	ID                 int64
+	Text               string
+	CreatedAt          time.Time
+	Blocked            bool
+	RequiresCapability bool
+	Active             int
+	Running            int
+	IdleOpen           int
+	IdleAnyYield       int
+	IdleCapYield       int
+	Starving           bool
+}
 
-// OpenGoalGapIDs lists starving open goals (see goalStarvingSQL), newest first.
-// Used by the planner budget and by dispatch candidate widening so the round can
-// name the actual gap instead of only seeing an aggregate count.
+// starvingOpenGoalStates evaluates the single definition of "this goal starves"
+// shared by scheduler signals (db/focus.go) and the planner-visible gap helpers.
+// A goal starves when it has no live open/running branch at all, or when it is
+// older than goalNoYieldAfter, nothing is running, and every queued open/paused
+// branch has produced nothing **of the goal's kind**:
+//   - capability goals require a productive capability yield (active foothold /
+//     credential node, or confirmed high/critical finding). Letting any info
+//     fact count as productive is how offline source audits kept RCE goals from
+//     ever being reported as gap-starved.
+//   - ordinary goals (coverage/report/cleanup) still accept any yield.
+//
+// goalBlockedSQL goals are never starving: they are waiting on a prerequisite.
+func (s *ExplorationStore) starvingOpenGoalStates() ([]goalStarveState, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT g.id, COALESCE(g.payload->>'text',''), g.created_at,
+  `+goalBlockedSQL+`
+FROM exploration_nodes g
+WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open'
+ORDER BY g.id`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	states := []goalStarveState{}
+	byID := map[int64]int{}
+	for rows.Next() {
+		var st goalStarveState
+		if err := rows.Scan(&st.ID, &st.Text, &st.CreatedAt, &st.Blocked); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		st.RequiresCapability = GoalRequiresCapabilityEvidence(st.Text)
+		byID[st.ID] = len(states)
+		states = append(states, st)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(states) == 0 {
+		return states, nil
+	}
+	gids := make([]int64, 0, len(states))
+	for _, st := range states {
+		if !st.Blocked {
+			gids = append(gids, st.ID)
+		}
+	}
+	if len(gids) > 0 {
+		srows, serr := s.db.Query(`SELECT e.src_id AS goal_id,
+  COUNT(*) FILTER (WHERE i.state IN ('open','running')),
+  COUNT(*) FILTER (WHERE i.state='running'),
+  COUNT(*) FILTER (WHERE i.state IN ('open','paused')),
+  COUNT(*) FILTER (WHERE i.state IN ('open','paused') AND EXISTS (
+    SELECT 1 FROM exploration_edges y
+    WHERE y.exploration_id=$1 AND y.src_id=i.id AND y.rel='yields'
+  )),
+  COUNT(*) FILTER (WHERE i.state IN ('open','paused') AND EXISTS (
+    SELECT 1 FROM exploration_edges y
+    JOIN exploration_nodes d ON d.id=y.dst_id AND d.exploration_id=y.exploration_id
+    LEFT JOIN LATERAL (
+      SELECT status, severity FROM findings WHERE node_id=d.id ORDER BY id DESC LIMIT 1
+    ) f ON d.kind='finding'
+    WHERE y.exploration_id=$1 AND y.src_id=i.id AND y.rel='yields' AND d.state <> 'deleted'
+      AND (
+        (d.kind IN ('foothold','credential') AND d.state='active')
+        OR (d.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`)
+            AND LOWER(BTRIM(COALESCE(f.severity,''))) IN ('high','critical'))
+      )
+  ))
+FROM exploration_edges e
+JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
+  AND i.kind='intent' AND i.state <> 'deleted'
+GROUP BY e.src_id`, s.expID, gids)
+		if serr != nil {
+			return nil, serr
+		}
+		for srows.Next() {
+			var gid int64
+			var active, running, idleOpen, anyYield, capYield int
+			if err := srows.Scan(&gid, &active, &running, &idleOpen, &anyYield, &capYield); err != nil {
+				srows.Close()
+				return nil, err
+			}
+			idx, ok := byID[gid]
+			if !ok {
+				continue
+			}
+			st := &states[idx]
+			st.Active, st.Running, st.IdleOpen = active, running, idleOpen
+			st.IdleAnyYield, st.IdleCapYield = anyYield, capYield
+		}
+		if err := srows.Err(); err != nil {
+			srows.Close()
+			return nil, err
+		}
+		srows.Close()
+	}
+	now := time.Now()
+	for i := range states {
+		st := &states[i]
+		if st.Blocked {
+			continue
+		}
+		productive := st.IdleAnyYield
+		if st.RequiresCapability {
+			productive = st.IdleCapYield
+		}
+		starving := st.Active == 0
+		if !starving && st.Running == 0 && st.IdleOpen > 0 && productive == 0 &&
+			now.Sub(st.CreatedAt) >= goalNoYieldAfter {
+			starving = true
+		}
+		st.Starving = starving
+	}
+	return states, nil
+}
+
+// OpenGoalGapIDs lists starving open goals (see starvingOpenGoalStates) in id
+// order. Used by the planner budget and dispatch candidate widening so the round
+// can name the actual gap instead of only seeing an aggregate count.
 func (s *ExplorationStore) OpenGoalGapIDs(limit int) ([]int64, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	rows, err := s.db.Query(`SELECT g.id FROM exploration_nodes g
-WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL+`
-ORDER BY g.id ASC LIMIT $2`, s.expID, limit)
+	states, err := s.starvingOpenGoalStates()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+	for _, st := range states {
+		if st.Starving {
+			out = append(out, st.ID)
+			if len(out) >= limit {
+				break
+			}
 		}
-		out = append(out, id)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // CountLiveUnlinkedDeclared counts active (open/running) unlinked intents with
@@ -804,30 +912,43 @@ FROM y`, s.expID).Scan(&unlinked, &total)
 }
 
 // CountStarvingGoals counts open goals treated as starving by dispatch (see
-// goalStarvingSQL). Use this for planner-facing "goal gap" counters so the
-// prompt note and the scheduler agree on what a gap is.
+// starvingOpenGoalStates). Use this for planner-facing "goal gap" counters so
+// the prompt note and the scheduler agree on what a gap is.
 func (s *ExplorationStore) CountStarvingGoals() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
-WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL, s.expID).Scan(&n)
-	return n, err
+	states, err := s.starvingOpenGoalStates()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, st := range states {
+		if st.Starving {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // StarvingGoalAgeMinutes returns the age (minutes) of the oldest starving open
 // goal, or -1 when none is starving. Observability only: how long a goal has
 // been without productive work is the metric this change exists to move.
 func (s *ExplorationStore) StarvingGoalAgeMinutes() (int, error) {
-	var mins sql.NullInt64
-	err := s.db.QueryRow(`SELECT EXTRACT(EPOCH FROM (now()-MIN(g.created_at)))::bigint/60
-FROM exploration_nodes g
-WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL, s.expID).Scan(&mins)
+	states, err := s.starvingOpenGoalStates()
 	if err != nil {
 		return -1, err
 	}
-	if !mins.Valid {
+	var oldest time.Time
+	for _, st := range states {
+		if !st.Starving {
+			continue
+		}
+		if oldest.IsZero() || st.CreatedAt.Before(oldest) {
+			oldest = st.CreatedAt
+		}
+	}
+	if oldest.IsZero() {
 		return -1, nil
 	}
-	return int(mins.Int64), nil
+	return int(time.Since(oldest).Minutes()), nil
 }
 
 // HighPrioritySelfAssignedShare returns the share of live intents whose
@@ -844,4 +965,42 @@ FROM exploration_nodes WHERE exploration_id=$1`, s.expID).Scan(&high, &total)
 		return 0, total, err
 	}
 	return float64(high) / float64(total), total, nil
+}
+
+// capabilityProducesTokens are contract.produces claims that mean the intent is
+// aimed at security-capability evidence rather than information. Used to decide
+// who may receive the starving-goal bonus: an offline audit that declares only
+// info/surface (or declares nothing) must not harvest +100 just by carrying a
+// goal_id.
+var capabilityProducesTokens = map[string]bool{
+	"capability": true, "rce": true, "foothold": true, "credential": true,
+	"access": true, "shell": true, "webshell": true, "privesc": true,
+	"privilege": true, "privilege_escalation": true, "command_execution": true,
+	"code_execution": true, "authz": true, "disclosure": true, "sensitive_data": true,
+}
+
+// IntentPayloadProducesCapability reports whether an intent's contract (or legacy
+// top-level payload) declares a capability-class output.
+func IntentPayloadProducesCapability(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	var p struct {
+		Contract struct {
+			Produces []string `json:"produces"`
+		} `json:"contract"`
+		Produces []string `json:"produces"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return false
+	}
+	has := func(vals []string) bool {
+		for _, v := range vals {
+			if capabilityProducesTokens[strings.ToLower(strings.TrimSpace(v))] {
+				return true
+			}
+		}
+		return false
+	}
+	return has(p.Contract.Produces) || has(p.Produces)
 }

@@ -201,7 +201,12 @@ func TestRecordFactSurfaceRoutesAsSurfaceFactAndBreakthroughsStayCapability(t *t
 	if !strings.HasPrefix(out, "fact recorded: ") {
 		t.Fatalf("record_fact access failed: %s", out)
 	}
-	if len(kinds) != 2 || kinds[0] != "surface_fact" || kinds[1] != "capability_fact" {
-		t.Fatalf("got notifyFact kinds = %v, want [surface_fact capability_fact]", kinds)
+	out = callTool(t, tools.WorkerTools(), "record_fact",
+		`{"summary":"拿到可用令牌","evidence":"curl -H Authorization","confidence":"observed","enables":["credential"]}`)
+	if !strings.HasPrefix(out, "fact recorded: ") {
+		t.Fatalf("record_fact credential failed: %s", out)
+	}
+	if len(kinds) != 3 || kinds[0] != "surface_fact" || kinds[1] != "fact" || kinds[2] != "capability_fact" {
+		t.Fatalf("got notifyFact kinds = %v, want [surface_fact fact capability_fact]", kinds)
 	}
 }

@@ -63,9 +63,10 @@ func TestDriftCorrectionForInfoAndMediumOnly(t *testing.T) {
 		t.Fatalf("drift counts=%+v", got.Goals[0])
 	}
 
-	// Capability evidence clears the gap, so the corrector must go quiet.
+	// An `access`-tagged fact is a clue, not progress: the corrector stays active
+	// and counts it separately from info/surface facts.
 	if _, err := s.AddFactGraph(map[string]any{
-		"summary": "拿到低权限会话", "confidence": "observed", "evidence": "id -> uid=33",
+		"summary": "浏览器可访问站点", "confidence": "observed", "evidence": "playwright title=Home",
 		"enables": []string{"access"},
 	}, "worker", nil, intent, nil); err != nil {
 		t.Fatal(err)
@@ -74,8 +75,24 @@ func TestDriftCorrectionForInfoAndMediumOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !got.Active || len(got.Goals) != 1 || got.Goals[0].ClueFacts != 1 {
+		t.Fatalf("access-tagged fact must not clear drift: %+v", got)
+	}
+
+	// A real active foothold node clears the gap, so the corrector goes quiet.
+	fh, err := s.AddNode(KindFoothold, map[string]any{"summary": "拿到低权限 shell"}, 0, StateLootActive, "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(intent, RelYields, fh); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.DriftCorrectionFor(8)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Active || len(got.Goals) != 0 {
-		t.Fatalf("access evidence must clear drift: %+v", got)
+		t.Fatalf("active foothold must clear drift: %+v", got)
 	}
 }
 

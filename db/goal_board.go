@@ -87,7 +87,7 @@ type GoalBoard struct {
 	Ready              bool                  `json:"ready"`
 	RequiresCapability bool                  `json:"requires_capability"`
 	Capabilities       map[string]int        `json:"capabilities,omitempty"`
-	CapabilityInfo     int                   `json:"capability_info_facts,omitempty"`
+	CapabilityInfo     int                   `json:"capability_info_facts,omitempty"` // non-progress facts (info/surface + clue tags)
 	CapabilityGap      bool                  `json:"capability_gap"`
 	Intents            []GoalBoardIntent     `json:"intents"`
 	Hypotheses         []GoalBoardHypothesis `json:"hypotheses"`
@@ -273,8 +273,20 @@ func (s *ExplorationStore) GoalBoardFor(ctx context.Context, goalID int64, limit
 			return cerr
 		} else if c, ok := cp[goalID]; ok {
 			b.RequiresCapability = c.RequiresCapability
-			b.Capabilities = c.Capabilities
-			b.CapabilityInfo = c.InfoFacts
+			caps := map[string]int{}
+			if c.HighFindings > 0 {
+				caps["high_finding"] = c.HighFindings
+			}
+			if c.Footholds > 0 {
+				caps["foothold"] = c.Footholds
+			}
+			if c.Credentials > 0 {
+				caps["credential"] = c.Credentials
+			}
+			if len(caps) > 0 {
+				b.Capabilities = caps
+			}
+			b.CapabilityInfo = c.InfoFacts + c.ClueFacts
 			b.CapabilityGap = c.Gap
 		}
 		progress, err := view.GoalProgressFor([]int64{goalID})

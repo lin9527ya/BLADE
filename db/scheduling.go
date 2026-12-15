@@ -17,10 +17,10 @@ type ScheduleComponents struct {
 	Focus    float64 `json:"focus"`
 	Goal     float64 `json:"goal"`
 	GoalGap  float64 `json:"goal_gap"`
-	// GoalTier is the only tier-level goal shift: -1 for silent-drift intents
-	// while an actionable goal gap exists. Ordinary goal relevance is the
-	// score-only Goal component, matching 0.9.42; it must not outrank a P8
-	// declared exploration branch.
+	// GoalTier is a tier-level goal shift: +2 for a host-verified open-goal
+	// link, -1 for silent-drift intents while an actionable goal gap exists.
+	// Unverified goal labels do not get a GoalOpen signal at all, so a bare
+	// goal_id buys neither the soft +40 nor this shift.
 	GoalTier      int     `json:"goal_tier"`
 	YieldMomentum float64 `json:"yield_momentum"`
 	Dependency    float64 `json:"dependency"`
@@ -354,10 +354,14 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	// goal branch beats a P7 side branch, while a genuinely high-priority
 	// breakthrough (P8+) still wins. Drift only loses one tier — real side
 	// discoveries keep most of their upside.
-	// Goal relevance is a score signal, not a tier shift: 0.9.42 only had the
-	// soft +40. A verified goal link must not let a P5 branch outrank a P8
-	// explicitly declared exploration branch. The only tier-level goal signal is
-	// the actionable GoalGap bonus below.
+	// A host-verified goal link earns a tier-level signal: serving an open goal
+	// must outrank ordinary side exploration. Unverified goal labels never
+	// enter GoalOpen (db/focus.go), so a bare goal_id buys neither the soft +40
+	// nor this shift. The shift is uniform across verified links, so a genuine
+	// P8 verified branch keeps its lead over lower-priority verified branches.
+	if signals.GoalOpen[n.ID] && !signals.GoalLinkUnverified[n.ID] {
+		c.GoalTier = 2
+	}
 	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] {
 		c.GoalTier = -1
 	}

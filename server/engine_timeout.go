@@ -193,8 +193,8 @@ func formatDriftCorrectionDetail(a db.DriftCorrectionAssessment, wakes int) stri
 		if g.LastEvidenceAge >= 0 {
 			age = fmt.Sprintf("最近证据 %d 分钟前", g.LastEvidenceAge)
 		}
-		fmt.Fprintf(&b, "goal-%d「%s」info/surface=%d，medium finding=%d，high finding=%d，access/credential/foothold 事实=%d，foothold=%d，credential=%d，%s，直接零产出分支=%d（%s）；",
-			g.GoalID, clipGapText(g.Text, 60), g.InfoFacts, g.MediumFindings, g.HighFindings, g.CapabilityFacts, g.Footholds, g.Credentials, age, g.DirectNoYield, strings.Join(g.Reasons, ","))
+		fmt.Fprintf(&b, "goal-%d「%s」info/surface=%d，线索标签事实=%d，medium finding=%d，high finding=%d，foothold=%d，credential=%d，%s，直接零产出分支=%d（%s）；",
+			g.GoalID, clipGapText(g.Text, 60), g.InfoFacts, g.ClueFacts, g.MediumFindings, g.HighFindings, g.Footholds, g.Credentials, age, g.DirectNoYield, strings.Join(g.Reasons, ","))
 	}
 	for _, r := range a.Reasons {
 		if r == "off_goal_yield_share" {

@@ -196,10 +196,9 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	if parked, perr := t.ts.CountDeferredParkedIntents(); perr == nil {
 		info.PausedDeferred = parked
 	}
-	// Same starving definition as dispatch (zero live work OR all queued
-	// branches never yielded), so the prompt note and the scheduler agree.
-	// One query feeds both the count and the ids: goalStarvingSQL runs 4 EXISTS
-	// subqueries and this snapshot is built every round.
+	// Same starving definition as dispatch (see starvingOpenGoalStates):
+	// capability goals only count productive capability yields, ordinary goals
+	// count any yield. One helper feeds both the count and the ids.
 	if ids, gerr := t.ts.OpenGoalGapIDs(8); gerr == nil {
 		info.GoalGapIDs = ids
 	}
@@ -224,10 +223,13 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 		}
 		if cp, cerr := t.ts.GoalCapabilityProgress(ids); cerr == nil {
 			for _, c := range cp {
-				info.CapabilityAccess += c.Capabilities["access"]
-				info.CapabilityCredential += c.Capabilities["credential"]
-				info.CapabilityFoothold += c.Capabilities["foothold"]
-				info.CapabilityInfo += c.InfoFacts
+				// Only host-verifiable objects count as capability evidence:
+				// confirmed high/critical findings replace the old fact-`access`
+				// proxy that was cleared by mere reachability observations.
+				info.CapabilityAccess += c.HighFindings
+				info.CapabilityCredential += c.Credentials
+				info.CapabilityFoothold += c.Footholds
+				info.CapabilityInfo += c.InfoFacts + c.ClueFacts
 				if c.Gap {
 					info.CapabilityBottleneck = true
 				}

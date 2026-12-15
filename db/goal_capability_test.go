@@ -2,8 +2,9 @@ package db
 
 import "testing"
 
-// Info facts are clues; only access/credential/foothold (or high findings)
-// clear a capability goal's functional gap.
+// Info facts and worker-authored capability labels are clues; only active
+// foothold/credential nodes or confirmed high/critical findings clear a
+// capability goal's functional gap.
 func TestGoalCapabilityProgressIgnoresInfo(t *testing.T) {
 	_, s := intentLeaseFixture(t)
 	goal, err := s.AddGoal(map[string]any{"text": "拿到 RCE 并执行 id/whoami"}, "planner")
@@ -32,21 +33,35 @@ func TestGoalCapabilityProgressIgnoresInfo(t *testing.T) {
 	if !cp[goal].RequiresCapability || !cp[goal].Gap {
 		t.Fatalf("info-only capability goal should have gap: %+v", cp[goal])
 	}
-	if cp[goal].Capabilities["info"] != 0 {
-		t.Fatalf("info must not count as capability progress: %+v", cp[goal])
+	if cp[goal].InfoFacts != 1 || cp[goal].ClueFacts != 0 {
+		t.Fatalf("info fact should be counted as info clue only: %+v", cp[goal])
 	}
+	// A worker-authored `access` label on a reachability observation is a clue,
+	// not capability progress: it used to clear the gap for an RCE goal.
 	if _, err := s.AddFactGraph(map[string]any{
-		"summary": "拿到低权限会话", "confidence": "observed", "evidence": "id -> uid=33(www-data)",
+		"summary": "浏览器可过 Cloudflare 挑战访问站点", "confidence": "observed", "evidence": "playwright title=Home",
 		"enables": []string{"access"},
 	}, "worker", nil, intent, nil); err != nil {
 		t.Fatal(err)
 	}
 	cp, err = s.GoalCapabilityProgress([]int64{goal})
-	if err != nil || cp[goal].Gap || cp[goal].Capabilities["access"] != 1 {
-		t.Fatalf("access should clear capability gap: %+v err=%v", cp[goal], err)
+	if err != nil || !cp[goal].Gap || cp[goal].ClueFacts != 1 {
+		t.Fatalf("access-tagged fact must stay a clue, not clear gap: %+v err=%v", cp[goal], err)
+	}
+	// A real active foothold node clears the gap.
+	fh, err := s.AddNode(KindFoothold, map[string]any{"summary": "web01 shell"}, 0, StateLootActive, "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(intent, RelYields, fh); err != nil {
+		t.Fatal(err)
+	}
+	cp, err = s.GoalCapabilityProgress([]int64{goal})
+	if err != nil || cp[goal].Gap || cp[goal].Footholds != 1 {
+		t.Fatalf("active foothold should clear capability gap: %+v err=%v", cp[goal], err)
 	}
 	board, err := s.GoalBoardFor(t.Context(), goal, 20)
-	if err != nil || board == nil || !board.RequiresCapability || board.CapabilityGap || board.Capabilities["access"] != 1 {
+	if err != nil || board == nil || !board.RequiresCapability || board.CapabilityGap || board.Capabilities["foothold"] != 1 {
 		t.Fatalf("board capability progress=%+v err=%v", board, err)
 	}
 }

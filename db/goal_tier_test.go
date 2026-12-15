@@ -43,10 +43,11 @@ func TestStarvingGoalWithLiveButYieldingNothingBranches(t *testing.T) {
 	}
 }
 
-// TestHigherPriorityExplorationBeatsOrdinaryGoalLink: goal relevance is a soft
-// score bonus, not a tier override. A P7 exploration branch must not be displaced
-// by a P5 ordinary goal link, even if the goal is starving (gap adds +100 score).
-func TestHigherPriorityExplorationBeatsOrdinaryGoalLink(t *testing.T) {
+// TestVerifiedGoalBranchBeatsHigherPriorityDrift: a host-verified goal branch
+// now earns the tier shift (+2) and the starving-goal bonus; an unlinked P8
+// drift branch loses a tier while the gap is actionable. Goal-aligned work must
+// lead, not merely tie-break.
+func TestVerifiedGoalBranchBeatsHigherPriorityDrift(t *testing.T) {
 	d, s := intentLeaseFixture(t)
 	goal, err := s.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
@@ -70,9 +71,39 @@ func TestHigherPriorityExplorationBeatsOrdinaryGoalLink(t *testing.T) {
 	if err != nil || len(front) < 2 {
 		t.Fatalf("frontier: %v %v", front, err)
 	}
-	if front[0].ID != drift {
-		t.Fatalf("P8 exploration must lead over P5 ordinary goal link, got head=%d (linked=%d drift=%d) scores=%+v/%+v",
+	if front[0].ID != linked {
+		t.Fatalf("verified goal branch must lead over higher-priority drift, got head=%d (linked=%d drift=%d) scores=%+v/%+v",
 			front[0].ID, linked, drift, front[0].Schedule.Components, front[1].Schedule.Components)
+	}
+}
+
+// TestVerifiedP8BranchStaysAboveLowerPriorityGoalBranch: the restored goal
+// tier shift must not let a lower-priority verified branch outrank a genuine
+// P8 verified branch — both get the same shift, so priority order is preserved.
+func TestVerifiedP8BranchStaysAboveLowerPriorityGoalBranch(t *testing.T) {
+	_, s := intentLeaseFixture(t)
+	goal, err := s.AddGoal(map[string]any{"text": "获取服务器权限并执行 id/whoami"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(summary string, priority int) int64 {
+		id, err := s.AddIntentGraph(map[string]any{
+			"summary": summary, "goal_id": goal, "goal_link_verified": true,
+		}, priority, nil, "planner", []IntentEdge{{From: goal, Rel: RelSpawns}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	low := mk("P5 verified goal branch", 5)
+	high := mk("P8 verified goal branch", 8)
+	front, err := s.FrontierForConcurrency(10, 4)
+	if err != nil || len(front) < 2 {
+		t.Fatalf("frontier: %v %v", front, err)
+	}
+	if front[0].ID != high {
+		t.Fatalf("P8 verified goal branch must lead over P5 verified branch, got head=%d (high=%d low=%d) scores=%+v/%+v",
+			front[0].ID, high, low, front[0].Schedule.Components, front[1].Schedule.Components)
 	}
 }
 
@@ -112,15 +143,15 @@ func TestUnlinkedYieldShareMetric(t *testing.T) {
 	}
 }
 
-// TestUnverifiedGoalLinkDoesNotMoveTier: goal_link_verified is a hard-cap
-// eligibility signal now, not a scheduling tier bonus. Both links keep the soft
-// +40 and neither gets a tier shift.
+// TestUnverifiedGoalLinkDoesNotMoveTier: only a host-verified goal link earns
+// GoalOpen (+40 soft) and the +2 tier shift. An unverified goal label gets
+// neither; IntentDispatchSignals never puts it in GoalOpen.
 func TestUnverifiedGoalLinkDoesNotMoveTier(t *testing.T) {
 	now := nowForTest()
 	verified := &Node{ID: 1, Priority: 5, State: "open"}
 	unverified := &Node{ID: 2, Priority: 5, State: "open"}
 	sig := IntentDispatchSignals{
-		GoalOpen:           map[int64]bool{1: true, 2: true},
+		GoalOpen:           map[int64]bool{1: true},
 		GoalDemand:         map[int64]bool{},
 		GoalStale:          map[int64]bool{},
 		DriftedUnlinked:    map[int64]bool{},
@@ -131,11 +162,14 @@ func TestUnverifiedGoalLinkDoesNotMoveTier(t *testing.T) {
 	}
 	scV, tierV := scoreIntentWithSignals(verified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
 	scU, tierU := scoreIntentWithSignals(unverified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if scV.Components.GoalTier != 0 || scU.Components.GoalTier != 0 || tierV != tierU {
-		t.Fatalf("goal link must not move tier: verified=%d/%d unverified=%d/%d", tierV, scV.Components.GoalTier, tierU, scU.Components.GoalTier)
+	if scV.Components.GoalTier != 2 || tierV <= tierU {
+		t.Fatalf("verified goal link must earn a tier shift: verified=%d/%+v unverified=%d/%+v", tierV, scV.Components, tierU, scU.Components)
 	}
-	if scV.Components.Goal != 40 || scU.Components.Goal != 40 {
-		t.Fatalf("soft goal bonus: verified=%v unverified=%v", scV.Components.Goal, scU.Components.Goal)
+	if scU.Components.GoalTier != 0 || scU.Components.Goal != 0 {
+		t.Fatalf("unverified goal label must get no goal signals: %+v", scU.Components)
+	}
+	if scV.Components.Goal != 40 {
+		t.Fatalf("verified goal soft bonus: %+v", scV.Components)
 	}
 }
 
@@ -145,7 +179,11 @@ func TestUnverifiedGoalLinkDoesNotMoveTier(t *testing.T) {
 func TestGoalBranchReachabilityAssetOverlap(t *testing.T) {
 	d, s := intentLeaseFixture(t)
 	assets := d.Assets()
-	assetID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "overlap.example.test"})
+	rootID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "overlap.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafID, err := assets.UpsertSubdomain(UpsertSubdomainReq{Domain: "leaf.overlap.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +191,7 @@ func TestGoalBranchReachabilityAssetOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	branch, err := s.AddIntent(map[string]any{"summary": "目标分支", "asset_ids": []int64{assetID}}, 5, []int64{assetID}, "planner")
+	branch, err := s.AddIntent(map[string]any{"summary": "目标分支", "asset_ids": []int64{rootID, leafID}}, 5, []int64{rootID, leafID}, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,10 +213,17 @@ func TestGoalBranchReachabilityAssetOverlap(t *testing.T) {
 		t.Fatalf("unrelated parent: reach=%v branches=%v err=%v", reach, hasBranches, err)
 	}
 
-	// Same asset, no parent: reachable through asset overlap.
-	reach, hasBranches, err = s.GoalBranchReachability(goal, nil, []int64{assetID})
+	// Same leaf asset, no parent: reachable through asset overlap.
+	reach, hasBranches, err = s.GoalBranchReachability(goal, nil, []int64{leafID})
 	if err != nil || !hasBranches || !reach {
-		t.Fatalf("asset overlap should verify: reach=%v branches=%v err=%v", reach, hasBranches, err)
+		t.Fatalf("leaf asset overlap should verify: reach=%v branches=%v err=%v", reach, hasBranches, err)
+	}
+
+	// Task-root / apex asset overlap must NOT verify: every intent in a
+	// single-site task anchors the root asset, so sharing one proves nothing.
+	reach, hasBranches, err = s.GoalBranchReachability(goal, nil, []int64{rootID})
+	if err != nil || !hasBranches || reach {
+		t.Fatalf("root asset overlap must not verify: reach=%v branches=%v err=%v", reach, hasBranches, err)
 	}
 
 	// A goal with no branches yet must accept its first intent.

@@ -620,13 +620,7 @@ yields AS (
       AND `+sevExpr+` = 'medium') AS medium_findings,
     COUNT(*) FILTER (WHERE dst.kind='foothold' AND dst.state='active') AS footholds,
     COUNT(*) FILTER (WHERE dst.kind='credential' AND dst.state='active') AS credentials,
-    COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
-      AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements_text(
-          CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END
-        ) AS en(value)
-        WHERE lower(btrim(en.value)) IN ('access','credential','foothold')
-      )) AS capabilities
+    COUNT(*) FILTER (WHERE dst.kind IN ('foothold','credential') AND dst.state='active') AS capabilities
   FROM exploration_edges e
   JOIN exploration_nodes dst ON dst.id=e.dst_id AND dst.exploration_id=e.exploration_id
   LEFT JOIN LATERAL (
@@ -726,14 +720,13 @@ type IntentDispatchSignals struct {
 	AncestryBonus  map[int64]float64
 	RouteMomentum  map[string]float64
 	RunningByRoute map[string]int
-	// GoalOpen marks intents structurally linked (goal --spawns--> intent) to a
-	// goal that is still open. It is a soft relevance signal, not an acceptance
-	// gate; intents without a goal link remain valid global exploration.
+	// GoalOpen marks intents with a host-verified link (goal --spawns--> intent
+	// and goal_link_verified != false) to a goal that is still open. Unverified
+	// goal labels are excluded from all goal-derived signals.
 	GoalOpen map[int64]bool
-	// GoalDemand marks intents linked to an open goal with zero open/running
-	// work, or whose open branches have all gone 15+ minutes without yielding
-	// anything. This is the operational "goal gap": the scheduler must prefer
-	// refilling it over breadth/FairWait from unrelated old branches.
+	// GoalDemand marks eligible candidates linked to an open starving goal: a
+	// capability goal only hands this bonus to candidates whose contract
+	// declares a capability-class output. This is the operational "goal gap".
 	GoalDemand map[int64]bool
 	// DriftedUnlinked marks candidate intents with neither a goal --spawns-->
 	// edge nor an explicit goal_unlinked_reason. Their lineage/momentum pull is
@@ -761,7 +754,7 @@ type IntentDispatchSignals struct {
 // goalNoYieldAfter is how long a goal's open branches may produce nothing
 // before the goal itself is treated as starving even though it has queued work.
 // Running branches are exempt — they get their settlement before being judged.
-const goalNoYieldAfter = 15 * time.Minute // mirrored by goalStarvingSQL in goal_progress.go
+const goalNoYieldAfter = 15 * time.Minute // shared with starvingOpenGoalStates in goal_progress.go
 
 // IntentDispatchSignals computes lineage momentum and active concurrency signals for ids.
 func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]string) (IntentDispatchSignals, error) {
@@ -793,79 +786,86 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
 			var state, linkVerified string
 			var createdAt time.Time
 			if grows.Scan(&dst, &gid, &state, &createdAt, &linkVerified) == nil && state == "open" {
+				// goal_link_verified=false means the host could not trace this
+				// intent to the goal's branch. It loses every goal-derived
+				// signal (soft +40, tier shift, stale/demand bonus) — a bare
+				// goal_id label must not buy goal priority.
+				if linkVerified == "false" {
+					sig.GoalLinkUnverified[dst] = true
+					continue
+				}
 				sig.GoalOpen[dst] = true
 				goalOf[dst] = gid
 				goalCreated[gid] = createdAt
-				// goal_link_verified=false means the host could not trace this
-				// intent to the goal's branch: it must not collect the +2 tier.
-				if linkVerified == "false" {
-					sig.GoalLinkUnverified[dst] = true
-				}
 			}
 		}
 		_ = grows.Close()
+	}
+	starveStates, serr := s.starvingOpenGoalStates()
+	if serr != nil {
+		return sig, serr
+	}
+	starveByID := make(map[int64]goalStarveState, len(starveStates))
+	for _, st := range starveStates {
+		starveByID[st.ID] = st
+		if st.Starving {
+			sig.GoalGapCount++
+		}
 	}
 	if len(goalOf) > 0 {
 		gids := make([]int64, 0, len(goalCreated))
 		for gid := range goalCreated {
 			gids = append(gids, gid)
 		}
-		// One aggregate read for live linked intents and proves evidence.
-		if rows, qerr := s.db.Query(`WITH live AS (
-  SELECT e.src_id AS goal_id,
-    COUNT(*) FILTER (WHERE i.state IN ('open','running')) AS active,
-    COUNT(*) FILTER (WHERE i.state='running') AS running,
-    COUNT(*) FILTER (WHERE i.state='waiting') AS waiting,
-    COUNT(*) FILTER (WHERE i.state IN ('open','paused')) AS idle_open,
-    COUNT(*) FILTER (WHERE i.state IN ('open','paused') AND NOT EXISTS (
-      SELECT 1 FROM exploration_edges y
-      WHERE y.exploration_id=$1 AND y.src_id=i.id AND y.rel='yields'
-    )) AS idle_no_yield
-  FROM exploration_edges e
-  JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-  WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
-  GROUP BY e.src_id
-), ev AS (
-  SELECT dst_id AS goal_id, COUNT(*) AS n
-  FROM exploration_edges WHERE exploration_id=$1 AND rel='proves' AND dst_id=ANY($2::bigint[])
-  GROUP BY dst_id
-)
-SELECT g.id, COALESCE(l.active,0), COALESCE(l.waiting,0), COALESCE(ev.n,0),
-  COALESCE(l.running,0), COALESCE(l.idle_open,0), COALESCE(l.idle_no_yield,0)
-FROM exploration_nodes g
-LEFT JOIN live l ON l.goal_id=g.id
-LEFT JOIN ev ON ev.goal_id=g.id
-WHERE g.exploration_id=$1 AND g.id=ANY($2::bigint[]) AND g.kind='goal' AND g.state='open'`, s.expID, gids); qerr == nil {
-			for rows.Next() {
+		evidence := map[int64]int{}
+		if evRows, qerr := s.db.Query(`SELECT dst_id, COUNT(*) FROM exploration_edges
+WHERE exploration_id=$1 AND rel='proves' AND dst_id=ANY($2::bigint[])
+GROUP BY dst_id`, s.expID, gids); qerr == nil {
+			for evRows.Next() {
 				var gid int64
-				var active, waiting, evidence, running, idleOpen, idleNoYield int
-				if rows.Scan(&gid, &active, &waiting, &evidence, &running, &idleOpen, &idleNoYield) != nil {
-					continue
-				}
-				if evidence == 0 && !goalCreated[gid].IsZero() && time.Since(goalCreated[gid]) >= goalStaleAfter {
-					for intentID, g := range goalOf {
-						if g == gid {
-							sig.GoalStale[intentID] = true
-						}
-					}
-				}
-				// Starving = nothing live at all, or (once the goal is old
-				// enough) every queued branch has produced nothing while nothing
-				// is running. A running branch keeps its chance until it settles.
-				starving := active == 0
-				if !starving && running == 0 && idleOpen > 0 && idleNoYield == idleOpen &&
-					time.Since(goalCreated[gid]) >= goalNoYieldAfter {
-					starving = true
-				}
-				if starving {
-					for intentID, g := range goalOf {
-						if g == gid {
-							sig.GoalDemand[intentID] = true
-						}
-					}
+				var n int
+				if evRows.Scan(&gid, &n) == nil {
+					evidence[gid] = n
 				}
 			}
-			_ = rows.Close()
+			_ = evRows.Close()
+		}
+		needCapability := false
+		for gid := range goalCreated {
+			if st, ok := starveByID[gid]; ok && st.Starving && st.RequiresCapability {
+				needCapability = true
+				break
+			}
+		}
+		producesCap := map[int64]bool{}
+		if needCapability {
+			if prows, qerr := s.db.Query(`SELECT id, payload FROM exploration_nodes
+WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids); qerr == nil {
+				for prows.Next() {
+					var id int64
+					var raw []byte
+					if prows.Scan(&id, &raw) == nil {
+						producesCap[id] = IntentPayloadProducesCapability(raw)
+					}
+				}
+				_ = prows.Close()
+			}
+		}
+		for intentID, gid := range goalOf {
+			if evidence[gid] == 0 && !goalCreated[gid].IsZero() && time.Since(goalCreated[gid]) >= goalStaleAfter {
+				sig.GoalStale[intentID] = true
+			}
+			st, ok := starveByID[gid]
+			if !ok || !st.Starving {
+				continue
+			}
+			// A capability goal's gap bonus only goes to candidates that can
+			// actually produce capability evidence; an offline audit carrying
+			// goal_id stays queued but does not drain the gap bonus.
+			if st.RequiresCapability && !producesCap[intentID] {
+				continue
+			}
+			sig.GoalDemand[intentID] = true
 		}
 	}
 	// Candidates with neither a goal edge nor a declared reason are silent drift.
@@ -886,12 +886,6 @@ WHERE n.exploration_id=$1 AND n.id=ANY($2::bigint[])
 			}
 		}
 		_ = drows.Close()
-	}
-	// Count gaps across ALL open goals, including goals with no linked candidate
-	// at all (the worst case: the planner has not even created a branch).
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes g
-WHERE g.exploration_id=$1 AND g.kind='goal' AND g.state='open' AND `+goalStarvingSQL+``, s.expID).Scan(&sig.GoalGapCount); err != nil {
-		return sig, err
 	}
 	sig.ActionableGoalGap = len(sig.GoalDemand) > 0
 	// 1) Derived parent signals for each candidate intent.
@@ -944,20 +938,18 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 				}
 				_ = json.Unmarshal(raw, &p)
 				if p.Polarity != "negative" {
-					hasCapability := false
-					hasSurface := false
+					// Fact `enables` are worker-authored clues, not verified
+					// capability progress: even access/credential/foothold tags
+					// get the clue-level bonus (20), not a breakthrough (80).
+					hasClue := false
 					for _, en := range p.Enables {
-						if CapabilityProgressEnable(en) {
-							hasCapability = true
-						}
-						if strings.EqualFold(strings.TrimSpace(en), "surface") {
-							hasSurface = true
+						v := strings.ToLower(strings.TrimSpace(en))
+						if CapabilityProgressEnable(v) || v == "surface" || v == "info" {
+							hasClue = true
 						}
 					}
 					switch {
-					case hasCapability:
-						bonus = 80
-					case hasSurface:
+					case hasClue:
 						bonus = 20
 					case strings.EqualFold(p.Origin, "proposal"):
 						bonus = 40
@@ -1056,9 +1048,8 @@ GROUP BY r.route`, s.expID)
 			sig.RouteMomentum[route] = 100
 		case breakthroughs == 1:
 			sig.RouteMomentum[route] = 80
-		case caps > 0:
-			sig.RouteMomentum[route] = 40
 		}
+		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
 	}
 	return sig, rrows.Err()
 }
