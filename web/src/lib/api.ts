@@ -266,6 +266,32 @@ function clearETagCache() {
   etagCacheBytes = 0;
 }
 
+// Writes are usually scoped to one resource family (tasks/*, system/*, ...).
+// Dropping only that family keeps the rest of the ETag cache warm instead of
+// forcing every open page to revalidate after one mutation.
+function invalidateETagForPath(path: string) {
+  const clean = path.split("?")[0] || "";
+  const seg = clean.split("/").filter(Boolean)[0];
+  if (!seg) {
+    clearETagCache();
+    return;
+  }
+  const needle = `|/${seg}`;
+  for (const key of Array.from(etagCache.keys())) {
+    if (key.includes(needle)) {
+      const removed = etagCache.get(key);
+      if (removed) etagCacheBytes -= removed.body.length;
+      etagCache.delete(key);
+    }
+  }
+}
+
+// Coalesce concurrent identical GETs (page + sidebar + prefetch often ask for
+// the same endpoint on mount). Only GETs are shared; mutations stay individual.
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+const REQUEST_TIMEOUT_MS = 30_000;
+
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) {
     // **动态 import**：mock 层有 6.7k 行（含演示数据），静态 import 会被无条件打进
@@ -274,21 +300,59 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     const { mockHandle } = await import("@/lib/mock/handler");
     return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
   }
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method !== "GET" || init?.signal) {
+    return doHttp<T>(path, init);
+  }
+  const key = `${getToken() ?? ""}|${method}|${path}|${JSON.stringify(init?.headers ?? {})}`;
+  const existing = inFlightGets.get(key);
+  if (existing) return existing as Promise<T>;
+  const pending = doHttp<T>(path, init).finally(() => {
+    inFlightGets.delete(key);
+  });
+  inFlightGets.set(key, pending);
+  return pending;
+}
+
+async function doHttp<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
   const method = (init?.method ?? "GET").toUpperCase();
   const isGet = method === "GET";
   const cacheKey = `${token ?? ""}|${path}`;
   const cached = isGet ? etagCache.get(cacheKey) : undefined;
-  const r = await fetch(`/api${path}`, {
-    ...init,
-    cache: init?.cache ?? (isGet ? "no-cache" : undefined),
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-      ...(cached ? { "If-None-Match": cached.etag } : {}),
-    },
-  });
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const external = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  let r: Response;
+  try {
+    r = await fetch(`/api${path}`, {
+      ...init,
+      signal: controller.signal,
+      cache: init?.cache ?? (isGet ? "no-cache" : undefined),
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers as Record<string, string> | undefined),
+        ...(cached ? { "If-None-Match": cached.etag } : {}),
+      },
+    });
+  } catch (err) {
+    if (timedOut) throw new HttpError("请求超时，请稍后重试", 408);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (external) external.removeEventListener("abort", onExternalAbort);
+  }
   if (r.status === 401) {
     clearETagCache();
     if (typeof window !== "undefined") {
@@ -301,10 +365,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (r.status === 304) {
     // A 304 without a locally cached body means the cache was evicted between
-    // requests; drop the conditional header and retry once.
+    // requests; drop the conditional header and retry once (direct call to avoid
+    // re-entering the in-flight map with the same key).
     if (cached) return JSON.parse(cached.body) as T;
     etagCache.delete(cacheKey);
-    return http<T>(path, init);
+    return doHttp<T>(path, init);
   }
   if (!r.ok) {
     const fallback = `${init?.method ?? "GET"} ${path}: ${r.status}`;
@@ -319,7 +384,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new HttpError(message, r.status);
   }
-  if (!isGet) clearETagCache();
+  if (!isGet) invalidateETagForPath(path);
   if (r.status === 204) return undefined as T;
   if (!isGet) return r.json();
   const etag = r.headers.get("ETag");

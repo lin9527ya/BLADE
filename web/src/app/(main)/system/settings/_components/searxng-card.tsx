@@ -164,7 +164,7 @@ export function SearxngCard({ onSearchActivated }: { onSearchActivated?: () => v
       return;
     }
     const timer = window.setInterval(() => {
-      void refreshStatus(false);
+      if (!document.hidden) void refreshStatus(false);
     }, 1500);
     return () => window.clearInterval(timer);
   }, [status, refreshStatus]);

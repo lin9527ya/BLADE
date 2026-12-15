@@ -45,19 +45,21 @@ import { taskIsTerminal } from "@/lib/status";
 import { canonicalTaskID, failedTaskRead, type TaskReadState } from "@/lib/task-read-state";
 import type { LLMProfile, Task, TaskLiveEvent } from "@/lib/types";
 
-import { ADPathsTab } from "./_tabs/ad-paths-tab";
-import { AssetsTab } from "./_tabs/assets-tab";
-import { BroadcastTab } from "./_tabs/broadcast-tab";
-import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
-import { FindingsTab } from "./_tabs/findings-tab";
-import { FootprintsTab } from "./_tabs/footprints-tab";
-import { InterceptTab } from "./_tabs/intercept-tab";
-import { MobileWorkbenchTab } from "./_tabs/mobile-workbench-tab";
-import { OverviewTab } from "./_tabs/overview-tab";
-import { ReportTab } from "./_tabs/report-tab";
-import { RetestsTab } from "./_tabs/retests-tab";
-import { SessionsTab } from "./_tabs/sessions-tab";
-import { TimelineTab } from "./_tabs/timeline-tab";
+// Tab bodies are loaded on demand so opening one tab does not ship every other
+// tab's charts/dialogs/state machine in the task-detail initial chunk.
+const ADPathsTab = dynamic(() => import("./_tabs/ad-paths-tab").then((m) => m.ADPathsTab), { ssr: false });
+const AssetsTab = dynamic(() => import("./_tabs/assets-tab").then((m) => m.AssetsTab), { ssr: false });
+const BroadcastTab = dynamic(() => import("./_tabs/broadcast-tab").then((m) => m.BroadcastTab), { ssr: false });
+const CoverageGraphTab = dynamic(() => import("./_tabs/coverage-graph-tab").then((m) => m.CoverageGraphTab), { ssr: false });
+const FindingsTab = dynamic(() => import("./_tabs/findings-tab").then((m) => m.FindingsTab), { ssr: false });
+const FootprintsTab = dynamic(() => import("./_tabs/footprints-tab").then((m) => m.FootprintsTab), { ssr: false });
+const InterceptTab = dynamic(() => import("./_tabs/intercept-tab").then((m) => m.InterceptTab), { ssr: false });
+const MobileWorkbenchTab = dynamic(() => import("./_tabs/mobile-workbench-tab").then((m) => m.MobileWorkbenchTab), { ssr: false });
+const OverviewTab = dynamic(() => import("./_tabs/overview-tab").then((m) => m.OverviewTab), { ssr: false });
+const ReportTab = dynamic(() => import("./_tabs/report-tab").then((m) => m.ReportTab), { ssr: false });
+const RetestsTab = dynamic(() => import("./_tabs/retests-tab").then((m) => m.RetestsTab), { ssr: false });
+const SessionsTab = dynamic(() => import("./_tabs/sessions-tab").then((m) => m.SessionsTab), { ssr: false });
+const TimelineTab = dynamic(() => import("./_tabs/timeline-tab").then((m) => m.TimelineTab), { ssr: false });
 
 // GraphTab 经 exploration-graph.tsx 静态引入 @xyflow/react（实测 196KB 进首屏），
 // 但它只在点开「探索链路」页签时才渲染。懒加载让首屏不再背这个包；

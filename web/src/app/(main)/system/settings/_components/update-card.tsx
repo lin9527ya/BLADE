@@ -247,7 +247,9 @@ export function UpdateCard() {
       }
     };
     void poll();
-    const timer = setInterval(poll, 3000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void poll();
+    }, 3000);
     return () => {
       active = false;
       clearInterval(timer);
