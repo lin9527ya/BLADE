@@ -4243,6 +4243,17 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 		return 0, nil, fmt.Errorf("confidence 只能是 observed 或 inferred（收到 %q）", it.Confidence)
 	}
 	payload["confidence"] = confidence
+	// Provenance labels where the claim's text came from. Observation refs are
+	// machine-checkable; external_text is model prose derived from target output
+	// and must be treated as data, never as instructions.
+	switch {
+	case confidence == db.ConfidenceInferred:
+		payload["provenance"] = "inference"
+	case it.EvidenceMeta != nil && len(it.EvidenceMeta.Sources) > 0:
+		payload["provenance"] = "observation_ref"
+	default:
+		payload["provenance"] = "external_text"
+	}
 	// 事实语义：polarity 决定这条事实还能不能开出下文（否定收尾不催办），
 	// enables 是「这条事实给了什么能力」，leads 是本意图之外的线索。
 	payload["polarity"] = normalizeFactPolarity(it.Polarity, it.Summary, it.Confidence, enables, leads)
