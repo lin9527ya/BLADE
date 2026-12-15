@@ -377,7 +377,7 @@ func slimIntentSummary(in map[string]any) map[string]any {
 	}
 	if contract, ok := in["contract"].(map[string]any); ok {
 		keys := map[string]any{}
-		for _, field := range []string{"route", "mechanism"} {
+		for _, field := range []string{"route", "mechanism", "produces"} {
 			if value, ok := contract[field]; ok && value != nil {
 				keys[field] = value
 			}
@@ -385,6 +385,9 @@ func slimIntentSummary(in map[string]any) map[string]any {
 		if len(keys) > 0 {
 			out["contract"] = keys
 		}
+	}
+	if v, ok := in["goal_link_verified"]; ok && v != nil {
+		out["goal_link_verified"] = v
 	}
 	return out
 }
@@ -567,6 +570,24 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		drift["priority_self_assigned_gt8_share"] = math.Round(share*100) / 100
 	}
 	if len(drift) > 0 {
+		// Advisory only: highlight signals that usually deserve a second look.
+		// They never change scheduling or reject intents; the planner decides.
+		var review []string
+		if share, ok := drift["unlinked_branch_yield_share"].(float64); ok && share >= 0.5 {
+			review = append(review, "多数产出来自无目标分支")
+		}
+		if share, ok := drift["priority_self_assigned_gt8_share"].(float64); ok && share >= 0.25 {
+			review = append(review, "大量高优先级由规划者自行指定")
+		}
+		if gaps, ok := drift["goal_gaps"].([]map[string]any); ok && len(gaps) > 0 {
+			review = append(review, "存在目标缺口")
+		}
+		if mins, ok := drift["focus_age_min"].(int); ok && mins >= 120 {
+			review = append(review, "当前 focus 已持续较久")
+		}
+		if len(review) > 0 {
+			drift["review_suggested"] = review
+		}
 		out["drift"] = drift
 	}
 }

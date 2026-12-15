@@ -1101,7 +1101,7 @@ func liveGoalAnchor(ts *db.ExplorationStore, fallback string) string {
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
 func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart string) {
 	codeStaticTail := plannerCoreContractBlock + coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + plannerDialogueBlock + authorizedTestingBlock
 	fullVars := PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}
 
 	// ① 全局覆盖（agent_prompts 当前版本）。先剥离标准「任务目标：{{.Goal}}」使主干留在
@@ -1154,7 +1154,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	out := body + extraRendered + plannerCoreContractBlock +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
-		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + plannerDialogueBlock + authorizedTestingBlock
 	return out
 }
 
@@ -1182,6 +1182,12 @@ const adaptiveFocusBlock = `
 - deepen 只是优先级聚焦，不是让其余 Worker 空转或单路线独占全盘的理由；多并发时仍要保留独立高价值次优分支。
 - 不要为了 frontier_budget/route_scorecard 的计数凑意图；队列过载时只保留直通目标的 Top-K，其余留在 leads。
 `
+
+const driftAdvisoryBlock = `
+
+【偏离信号（只作提示，不是禁令）】
+- 态势里的 drift 是平台的诊断信号：无目标意图、目标缺口、未关联分支产出占比、自赋高优先级占比、focus 年龄等。它们不阻止你继续探索，也不自动改调度；由你结合实际证据判断是否需要调整方向、补目标关联、拆分或继续。
+- review_suggested 只是建议复核的触发原因，不是必须收敛的指令。跨目标/跨入口的探索只要能持续产出可验证事实，就应保留；确属纯探索时保持 goal_unlinked_reason 如实标注即可。`
 
 const blackboardViewBlock = `
 
