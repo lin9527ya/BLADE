@@ -66,9 +66,28 @@ func (t *ToolSet) listExecutionEvents() actool.CoreTool {
 				}
 				rows = append(rows, row)
 			}
-			return jsonResult(map[string]any{
+			out := map[string]any{
 				"events": rows, "count": len(rows), "intent_id": intentID,
-				"note": "activity_id 可作为 evidence_meta.source_refs 的 activity id；事件只是观测记录，是否构成事实仍由你判断。",
-			})
+				"note": "activity_id / execution_id 可作为 evidence_meta.source_refs（type=activity/execution）；事件只是观测记录，是否构成事实仍由你判断。",
+			}
+			if intentID > 0 {
+				if handles, herr := t.ts.ExecutionHandles(intentID, 20); herr == nil && len(handles) > 0 {
+					execs := make([]map[string]any, 0, len(handles))
+					for _, h := range handles {
+						row := map[string]any{
+							"execution_id": h.ID, "tool": h.Tool, "status": h.Status, "output_bytes": h.OutputBytes,
+						}
+						if h.ExitCode != nil {
+							row["exit_code"] = *h.ExitCode
+						}
+						if h.Description != "" {
+							row["description"] = clipLine(h.Description, 160)
+						}
+						execs = append(execs, row)
+					}
+					out["executions"] = execs
+				}
+			}
+			return jsonResult(out)
 		})
 }
