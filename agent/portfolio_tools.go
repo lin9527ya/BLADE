@@ -392,7 +392,8 @@ func (t *ToolSet) reprioritizeIntents() actool.CoreTool {
 					"action":    str("可选：keep（仅调优优先级，默认）| park（暂缓让路，可自动恢复）| retire（永久封存，不自动复活）| resume（恢复排队）"),
 				}, "intent_id"),
 			},
-			"reason": str("为什么调整这批队列权重/状态（必填，进时间线审计）"),
+			"reason":            str("为什么调整这批队列权重/状态（必填，进时间线审计）"),
+			"expected_revision": intp("可选：提交所基于的黑板 revision；若期间黑板已变化则整批拒绝并提示冲突，避免按过期态势重排。"),
 		}, "items", "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {
@@ -404,7 +405,8 @@ func (t *ToolSet) reprioritizeIntents() actool.CoreTool {
 					Priority *int            `json:"priority"`
 					Action   string          `json:"action"`
 				} `json:"items"`
-				Reason string `json:"reason"`
+				Reason           string `json:"reason"`
+				ExpectedRevision *int64 `json:"expected_revision"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("reprioritize_intents 参数解析失败: " + err.Error()), nil
@@ -424,7 +426,13 @@ func (t *ToolSet) reprioritizeIntents() actool.CoreTool {
 					Action:   it.Action,
 				})
 			}
-			res, err := t.ts.BatchUpdateIntents(reason, updates)
+			var res []db.ReprioritizeIntentResult
+			var err error
+			if a.ExpectedRevision != nil && *a.ExpectedRevision > 0 {
+				res, err = t.ts.BatchUpdateIntentsAtRevision(reason, *a.ExpectedRevision, updates)
+			} else {
+				res, err = t.ts.BatchUpdateIntents(reason, updates)
+			}
 			if err != nil {
 				return actool.Errorf("reprioritize_intents: " + err.Error()), nil
 			}

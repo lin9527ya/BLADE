@@ -268,6 +268,13 @@ func clampIntentPriority(p int) int {
 // BatchUpdateIntents atomically adjusts priorities and park/resume states on open/paused intents.
 // Updates are sorted by IntentID before FOR UPDATE locking to avoid deadlocks.
 func (s *ExplorationStore) BatchUpdateIntents(reason string, updates []ReprioritizeIntentUpdate) ([]ReprioritizeIntentResult, error) {
+	return s.BatchUpdateIntentsAtRevision(reason, 0, updates)
+}
+
+// BatchUpdateIntentsAtRevision is BatchUpdateIntents with an optional optimistic
+// concurrency check: expectedRevision > 0 rejects the batch when the blackboard
+// moved since the planner read its snapshot, so stale plans are not applied.
+func (s *ExplorationStore) BatchUpdateIntentsAtRevision(reason string, expectedRevision int64, updates []ReprioritizeIntentUpdate) ([]ReprioritizeIntentResult, error) {
 	if len(updates) == 0 {
 		return nil, fmt.Errorf("updates cannot be empty")
 	}
@@ -293,6 +300,15 @@ func (s *ExplorationStore) BatchUpdateIntents(reason string, updates []Repriorit
 		return nil, err
 	}
 	defer tx.Rollback()
+	if expectedRevision > 0 {
+		var current int64
+		if err := tx.QueryRow(`SELECT revision FROM blackboard_versions WHERE exploration_id=$1 FOR SHARE`, s.expID).Scan(&current); err != nil {
+			return nil, err
+		}
+		if current != expectedRevision {
+			return nil, fmt.Errorf("revision conflict: 快照 revision=%d，当前=%d，请重新读取黑板态势后再提交", expectedRevision, current)
+		}
+	}
 	if _, err := GraphOperationTx(tx, s.expID, "reprioritize_intents", reason); err != nil {
 		return nil, err
 	}
