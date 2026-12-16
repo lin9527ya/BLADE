@@ -988,6 +988,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 启动 user 消息 = 可降级的全局态势 overview + 当前意图块（带 marker）。
 	// 仅在槽位复用模式下会跨意图携带历史对话；按实际 sessionID 渲染对应提示。
 	intentTurn := renderWorkerIntentTurnWithMode(intent, assetsJSON, runDir, slot, strings.Contains(sessionID, "-slot"))
+	if u, uerr := tsx.ts.IntentBudgetUsage(intent.ID); uerr == nil && (u.ActivityRows > 0 || u.Executions > 0) {
+		intentTurn += fmt.Sprintf("\n\n【累计预算账本（跨暂停/续跑累计，不随本次启动清零）】已执行 %d 次托管命令，activity %d 条，tokens in=%d out=%d cache_read=%d。请据此判断剩余投入是否值得；预算上限只是本次运行约束，不改变你的探索判断。",
+			u.Executions, u.ActivityRows, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
+	}
 	if TaskMobileInfo != nil {
 		if mobSummary, hasApp, hasDev := TaskMobileInfo(taskID); hasApp || hasDev {
 			intentTurn += mobileWorkerContextBlock(mobSummary, hasDev)
