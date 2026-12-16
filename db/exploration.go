@@ -4887,3 +4887,24 @@ func (s *ExplorationStore) FrontierForIDs(ids []int64) ([]*Node, error) {
 	defer rows.Close()
 	return scanNodes(rows)
 }
+
+// SetIntentCheckpoint stores a compact structured checkpoint in the intent
+// payload so a resumed/continued worker can pick up without rereading the whole
+// transcript. It never changes the intent state or graph semantics.
+func (s *ExplorationStore) SetIntentCheckpoint(id int64, checkpoint map[string]any) error {
+	raw, err := json.Marshal(checkpoint)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET payload=payload||jsonb_build_object('checkpoint',$1::jsonb), content_version=content_version+1
+WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, string(raw), id, s.expID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("intent %d not found", id)
+	}
+	return nil
+}
