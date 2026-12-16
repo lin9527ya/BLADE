@@ -734,7 +734,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 // systemInfo 是需要登录的版本/构建信息（P42 从 /api/health 搬过来）。
 func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"ok": true, "service": "blade", "version": BuildVersion}
+	out := map[string]any{"ok": true, "service": "blade", "version": BuildVersion, "security_posture": s.securityPosture()}
 	if e := s.m.Enrich(); e != nil {
 		out["enrich"] = e.Stats()
 	}

@@ -604,6 +604,7 @@ func (t *ToolSet) buildRedirectCheck(ctx context.Context, follow bool, initURL *
 func newHTTPTransportFor(proxyAddr, caCert string, insecure bool, dialTLS DialTLSContextFunc) *http.Transport {
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           safeDialContext,
 		MaxIdleConns:          32,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
@@ -787,6 +788,10 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 		user, pass, _ := strings.Cut(a.BasicAuth, ":")
 		req.SetBasicAuth(user, pass)
 	}
+	if verr := t.validateInitialHTTPTarget(ctx, u); verr != nil {
+		out.Err = verr
+		return out
+	}
 	start := time.Now()
 	resp, err := client.Do(req)
 	out.Millis = time.Since(start).Milliseconds()
@@ -822,10 +827,10 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 	defer closeDecomp()
 	if ferr == nil {
 		filePath = f.Name()
-		n, _ = io.Copy(io.MultiWriter(f, h), io.LimitReader(bodyRdr, 64<<20))
+		n, _ = io.Copy(io.MultiWriter(f, h), io.LimitReader(bodyRdr, httpMaxResponseBytes))
 		_ = f.Close()
 	} else {
-		memBody, _ = io.ReadAll(io.LimitReader(bodyRdr, 64<<20))
+		memBody, _ = io.ReadAll(io.LimitReader(bodyRdr, httpMaxResponseBytes))
 		n = int64(len(memBody))
 		h.Write(memBody)
 		filePath = ""

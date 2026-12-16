@@ -18,6 +18,8 @@ import type {
   ADPathsResponse,
   Agent,
   AgentDetail,
+  AgentEffortOverrides,
+  AgentLLMRoute,
   AgentTrigger,
   APIToken,
   AppUploadItem,
@@ -40,6 +42,7 @@ import type {
   CampaignSummary,
   ChatAttachment,
   ClashEgressStatus,
+  ClashNodeCatalog,
   ClashRotation,
   CommandRecord,
   Company,
@@ -124,16 +127,14 @@ import type {
   JudgeConfig,
   JudgeUsage,
   KillSwitchReceipt,
+  LLMModelMeta,
   LLMPoolChainTestResult,
   LLMPoolStatus,
+  LLMPreset,
   LLMPrice,
   LLMProfile,
-  LLMPreset,
   LLMQuotaTemplateMeta,
   LLMQuotaView,
-  LLMModelMeta,
-  AgentLLMRoute,
-  AgentEffortOverrides,
   LLMRecordDetail,
   LLMRecordItem,
   LLMRetryOverride,
@@ -153,7 +154,6 @@ import type {
   MobilePackageMetadata,
   MobileReportHistory,
   MobileSandboxEntry,
-  ClashNodeCatalog,
   MobileSetupInfo,
   MobileStorageAuditReport,
   MobileUICrawlResult,
@@ -495,7 +495,19 @@ export const api = {
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   // health 只回 ok（P42 去指纹：免认证端点不自报家门）；版本走需登录的 /system/info。
   health: (init?: RequestInit) => get<{ ok: boolean }>("/health", init),
-  systemInfo: (init?: RequestInit) => get<{ ok: boolean; service: string; version: string }>("/system/info", init),
+  systemInfo: (init?: RequestInit) =>
+    get<{
+      ok: boolean;
+      service: string;
+      version: string;
+      security_posture?: {
+        agent_user_isolation?: { enabled?: boolean; user?: string };
+        file_guard?: { installed?: boolean; roots?: number };
+        env_scrub_enabled?: boolean;
+        model_platform_admin?: boolean;
+        scope_mode?: string;
+      };
+    }>("/system/info", init),
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
@@ -2169,10 +2181,7 @@ export const api = {
   },
   // 直接切到指定叶子节点；服务端验证组内成员、拒绝 DIRECT/REJECT，并返回实际出口 IP。
   selectClashNode: (input: { group: string; node: string; reason?: string }) =>
-    post<{ ok: boolean; rotation: ClashRotation; status: ClashEgressStatus }>(
-      `/settings/proxy/clash/select`,
-      input,
-    ),
+    post<{ ok: boolean; rotation: ClashRotation; status: ClashEgressStatus }>(`/settings/proxy/clash/select`, input),
 
   // 经指定代理查询出口 IP（只走代理，不直连）；leaked=出口 IP 与本机网卡地址相同。
   proxyEgressIPs: (proxies: string[]) =>
@@ -2543,8 +2552,7 @@ export const api = {
   llmModelMeta: (model: string, format: string) =>
     get<LLMModelMeta>(`/llm/model-meta?model=${encodeURIComponent(model)}&format=${encodeURIComponent(format)}`),
   // 供应商余额快照（只读展示，不参与路由）。
-  llmQuota: () =>
-    get<{ quotas: LLMQuotaView[]; templates: LLMQuotaTemplateMeta[] }>("/llm/quota"),
+  llmQuota: () => get<{ quotas: LLMQuotaView[]; templates: LLMQuotaTemplateMeta[] }>("/llm/quota"),
   refreshLLMQuota: (id: string) => post<LLMQuotaView>(`/llm/quota/${encodeURIComponent(id)}/refresh`, {}),
   // 只读路由投影：哪一层选中了哪个配置、任务链、池健康、最近实际调用与转跳。
   agentEffortOverrides: (agentKey: string) =>

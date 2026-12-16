@@ -96,6 +96,12 @@ RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} @playwright/cli@${P
     && playwright-cli --help \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
+# 默认 agent 降权用户：docker-compose 默认设置 BLADE_AGENT_USER=blade-worker。
+# 服务端仍以 root 启动（setuid 降权需要），agent 的 Bash/长任务/自定义工具/MCP stdio
+# 以该用户执行，读不到 /app/data 下的 jwt.key/config.json 与 root 家目录密钥。
+RUN groupadd --system blade-worker \
+    && useradd --system --gid blade-worker --create-home --home-dir /var/lib/blade-worker --shell /usr/sbin/nologin blade-worker
+
 WORKDIR /app
 # 预编译好的对应架构二进制（dist/amd64/blade 或 dist/arm64/blade）
 COPY dist/${TARGETARCH}/blade /app/blade

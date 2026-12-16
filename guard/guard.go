@@ -126,6 +126,12 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// longer hard-coded here — it now lives in the DB intercept rules, evaluated by
 	// applyIntercept below. Other tools record an empty command.
 	cmd := extractCommandFromToolInput(innerEv.ToolName, innerEv.Input)
+	// 平台自身硬守卫：先于直连防护/规则/范围判定，且不可被用户规则关闭。命中平台
+	// 监听端口、密钥/配置路径、流量私钥目录或云元数据地址时直接拒绝并留审计。
+	if reason, hit := checkPlatformSelfAccess(innerEv.ToolName, innerEv.Input); hit {
+		g.record(innerEv.ToolName, "block", reason, cmd)
+		return g.block(innerEv.ToolName, systemBlockMessage(reason), cmd)
+	}
 	// 直连防护（先于规则/范围判定）：显式绕过出口代理的命令会把本机真实 IP 暴露给
 	// 目标，并让流量绕开留痕。这里不硬拒，转人工审批——确有直连必要（内网目标/本地
 	// 调试）时由人放行；没有审批通道（无 interceptor 的宿主）时按拦截处理。

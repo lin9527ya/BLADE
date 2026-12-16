@@ -33,8 +33,13 @@ func TestManagementToolsRequireTrustedPrincipal(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("admin denied: %+v %v", res, err)
 	}
-	if !canManagePlatform(withPrincipal(t.Context(), systemPrincipal())) {
-		t.Fatal("explicit system delegation denied")
+	// 模型运行使用受限 agent principal；即使内部 system principal 也不再等于
+	// 平台管理权（模型管理通道已默认彻底关闭）。
+	if canManagePlatform(withPrincipal(t.Context(), systemPrincipal())) {
+		t.Fatal("system principal must not imply model platform management")
+	}
+	if got := restrictManagementTools(withPrincipal(t.Context(), agentPrincipal("chat", "conv:1")), []actool.CoreTool{s.toolCreateSkill()}); len(got) != 0 {
+		t.Fatal("agent principal must not receive platform management tools")
 	}
 }
 

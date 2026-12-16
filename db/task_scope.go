@@ -389,6 +389,16 @@ LIMIT 5000`,
 // company: value = company name or id (must already exist). root_domain/subdomain:
 // value = a domain. ip/cidr: value = an IP or CIDR (bare IP → /32,/128).
 func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source string) (TaskScope, error) {
+	return s.addAgentScope(taskID, kind, value, reason, source, false)
+}
+
+// AddAgentScopeGuarded 用于模型工具 add_task_scope：在既有授权边界内才允许落库
+// （子域在既有根域/同注册域内、IP/网段在既有 CIDR 内；新根域/公司/网段需人工）。
+func (s *AssetStore) AddAgentScopeGuarded(taskID int64, kind, value, reason, source string) (TaskScope, error) {
+	return s.addAgentScope(taskID, kind, value, reason, source, true)
+}
+
+func (s *AssetStore) addAgentScope(taskID int64, kind, value, reason, source string, guard bool) (TaskScope, error) {
 	if source == "" {
 		source = "agent"
 	}
@@ -474,10 +484,115 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	default:
 		return ts, fmt.Errorf("不支持的 kind: %s（company/root_domain/subdomain/ip/cidr/icp/keyword）", kind)
 	}
+	if guard && source == "agent" {
+		rows, err := s.ListTaskScope(taskID)
+		if err != nil {
+			return ts, fmt.Errorf("读取既有授权范围失败: %w", err)
+		}
+		if err := validateAgentScopeWithinRows(rows, ts); err != nil {
+			return ts, err
+		}
+	}
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err
 	}
 	return ts, nil
+}
+
+// validateAgentScopeWithinRows 限制 **模型**（source=agent）只能在既有授权边界内
+// 补细粒度范围：子域必须落在既有根域/同注册域内，IP 必须在既有 ip/cidr 内，网段必须
+// 是既有 cidr 的子网。扩大授权边界（新根域/新公司/新网段/ICP）只能由人工在任务范围页
+// 添加，防止蜜罐内容经提示注入诱导 planner 把任意目标/内网纳入本任务授权范围。
+func validateAgentScopeWithinRows(rows []TaskScope, ts TaskScope) error {
+	deny := func(msg string) error {
+		return fmt.Errorf("%s；扩大授权范围需管理员在任务范围页手工确认（模型只能补既有范围内的细粒度）", msg)
+	}
+	scopeNet := func(r TaskScope) *net.IPNet {
+		raw := strings.TrimSpace(r.Net)
+		if raw == "" {
+			raw = strings.TrimSpace(r.Domain)
+		}
+		if raw == "" {
+			return nil
+		}
+		if !strings.Contains(raw, "/") {
+			raw = ipToHostCIDR(stripHostPort(raw))
+		}
+		_, n, err := net.ParseCIDR(raw)
+		if err != nil {
+			return nil
+		}
+		return n
+	}
+	switch ts.Kind {
+	case "subdomain":
+		d := DomainKey(ts.Domain)
+		if d == "" {
+			return deny("无效子域")
+		}
+		nroot, _ := RootDomain(d)
+		if nroot == "" {
+			nroot = d
+		}
+		for _, r := range rows {
+			if r.Kind == "root_domain" {
+				root := DomainKey(r.Domain)
+				if root != "" && (d == root || strings.HasSuffix(d, "."+root)) {
+					return nil
+				}
+				if rr, _ := RootDomain(root); rr != "" && strings.EqualFold(rr, nroot) {
+					return nil
+				}
+			}
+			if r.Kind == "subdomain" {
+				rr := DomainKey(r.Domain)
+				rroot, _ := RootDomain(rr)
+				if rroot == "" {
+					rroot = rr
+				}
+				if nr, _ := RootDomain(d); nr != "" && strings.EqualFold(rroot, nr) {
+					return nil
+				}
+			}
+		}
+		return deny("子域 " + d + " 不在既有授权根域/同注册域内")
+	case "ip":
+		n := scopeNet(ts)
+		if n == nil {
+			return deny("无效 ip")
+		}
+		for _, r := range rows {
+			if r.Kind != "ip" && r.Kind != "cidr" {
+				continue
+			}
+			if rn := scopeNet(r); rn != nil && rn.Contains(n.IP) {
+				return nil
+			}
+		}
+		return deny("IP " + ts.Net + " 不在既有授权 IP/网段内")
+	case "cidr":
+		n := scopeNet(ts)
+		if n == nil {
+			return deny("无效 cidr")
+		}
+		nones, _ := n.Mask.Size()
+		for _, r := range rows {
+			if r.Kind != "cidr" {
+				continue
+			}
+			rn := scopeNet(r)
+			if rn == nil || !rn.Contains(n.IP) {
+				continue
+			}
+			rones, _ := rn.Mask.Size()
+			if nones >= rones {
+				return nil
+			}
+		}
+		return deny("网段 " + ts.Net + " 不在既有授权网段内")
+	default:
+		return deny("模型不能新增 " + ts.Kind + " 授权范围")
+	}
 }
 
 // DeleteTaskScope removes a single scope row by id, scoped to the given task.

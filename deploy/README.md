@@ -312,6 +312,12 @@ WireGuard 同理；不想依赖第三方协调服务器可以自建 Headscale。
 
 ## 九、信任模型：默认同权，可选降权（`BLADE_AGENT_USER`）
 
+> **docker-compose 部署自 2026-12-16 起默认开启降权**：镜像内建 `blade-worker`，compose 默认注入
+> `BLADE_AGENT_USER=blade-worker`（root 启动后 setuid）。非容器/手工部署未设置该变量时，平台会在
+> `/api/system/info` 的 `security_posture` 中如实报告 `agent_user_isolation.enabled=false`。无论是否
+> 降权，agent 子进程环境变量凭据清洗（ANTHROPIC_*/OPENAI_*/BLADE_*/TOKEN/SECRET 等）始终生效；
+> 平台自身监听的端口、jwt.key/config.json/traffic/_ca 私钥与云元数据地址由 guard 的硬守卫拒绝。
+
 **默认（不设置 `BLADE_AGENT_USER`）**：agent 的 Bash 与文件工具都在服务进程内、以**同一个
 OS 用户**执行。所以一条被提示注入的 worker 命令，能做管理员能做的任何事：
 

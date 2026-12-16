@@ -3,6 +3,8 @@
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { markdownImagePolicy } from "@/lib/markdown-url";
+
 // Tailwind-styled element overrides (no typography plugin in this project, so we
 // style each element). `node` is stripped — it's not a valid DOM attribute.
 const components: Components = {
@@ -19,16 +21,39 @@ const components: Components = {
   ol: ({ node, ...p }) => <ol className="my-1 list-decimal space-y-0.5 pl-5" {...p} />,
   strong: ({ node, ...p }) => <strong className="font-semibold" {...p} />,
   a: ({ node, ...p }) => (
-    <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" {...p} />
+    <a className="text-primary underline underline-offset-2" target="_blank" rel="noopener noreferrer" {...p} />
   ),
-  img: ({ node, alt, ...p }) => (
-    <img
-      alt={alt ?? ""}
-      loading="lazy"
-      className="my-2 max-h-[560px] w-auto max-w-full rounded-md border bg-background object-contain shadow-xs"
-      {...p}
-    />
-  ),
+  // 目标内容里的远程图片默认不自动加载（防蜜罐回连信标暴露操作台 IP/确认有人在看）。
+  img: ({ node, alt, src, title }) => {
+    const d = markdownImagePolicy(typeof src === "string" ? src : "");
+    if (d.kind === "load") {
+      return (
+        <img
+          alt={alt ?? ""}
+          src={d.src}
+          title={title}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className="my-2 max-h-[560px] w-auto max-w-full rounded-md border bg-background object-contain shadow-xs"
+        />
+      );
+    }
+    if (d.kind === "external") {
+      return (
+        <a
+          href={d.src}
+          target="_blank"
+          rel="noopener noreferrer"
+          referrerPolicy="no-referrer"
+          className="my-1 inline-flex items-center gap-1 rounded border border-dashed px-1.5 py-0.5 text-muted-foreground text-xs underline-offset-2 hover:underline"
+          title={d.src}
+        >
+          外部图片（不自动加载）{alt ? `：${alt}` : ""}
+        </a>
+      );
+    }
+    return <span className="text-muted-foreground text-xs">[已阻止不安全的图片地址]</span>;
+  },
   hr: () => <hr className="my-2 border-border" />,
   blockquote: ({ node, ...p }) => (
     <blockquote className="my-1 border-border border-l-2 pl-2.5 text-muted-foreground" {...p} />

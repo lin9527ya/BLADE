@@ -750,8 +750,17 @@ func (i *Interceptor) CheckScope(ctx context.Context, taskID int64, toolName str
 			continue
 		}
 		if len(rows) == 0 {
-			// 完全没有 scope 行的遗留任务保持原有 fail-open，避免升级后突然全拦。
-			continue
+			// 没有可用授权范围的任务不再静默放行：无法证明目标在范围内时必须人工确认。
+			// 显式 mode=off 的部署仍会在此前返回（保持运维口子）。
+			labels := make([]string, 0, len(hits))
+			for _, hh := range hits {
+				labels = append(labels, hh.Value)
+			}
+			return Decision{
+				Action:   "ask",
+				RuleName: "[RoE] 授权范围",
+				Message:  fmt.Sprintf("任务没有可用的授权范围（task_scope），无法确认目标 %s 是否在范围内，需要人工确认；请先在任务范围页添加授权范围", strings.Join(labels, ", ")),
+			}, true
 		}
 		label := h.Value
 		if h.Source != "raw" {

@@ -617,7 +617,8 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"kind 支持：company(整个公司名下资产) / root_domain(整个根域，含所有子域) / subdomain(单个精确子域) / ip / cidr / icp / keyword。\n"+
 			"说明：worker 逐个碰到的主机会被系统【自动】加进范围(精确子域)；本工具用于【主动扩大】——把整个根域/整个公司纳入，或补充指定某子域/IP。\n"+
 			"value：company 传公司名或 id(公司须已存在)；root_domain/subdomain 传域名；ip/cidr 传 IP 或网段；icp/keyword 传备案号或企业关键词。\n"+
-			"务必给 reason 说明依据(可审计)。多条用 entries 数组。",
+			"务必给 reason 说明依据(可审计)。"+
+			"【硬边界】模型只能补既有授权范围内的细粒度（既有根域/同注册域下的子域、既有 IP/CIDR 内的 ip/cidr）；新增 root_domain / company / icp / 新网段会被拒绝，扩大授权范围必须由管理员在任务范围页手工确认。多条用 entries 数组。",
 		obj(map[string]any{
 			"entries": map[string]any{"type": "array", "description": "批量：[{kind, value}]。kind∈company/root_domain/subdomain/ip/cidr/icp/keyword。", "items": map[string]any{"type": "object"}},
 			"kind":    str("[单条] company / root_domain / subdomain / ip / cidr / icp / keyword"),
@@ -648,7 +649,14 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				guarded := t.worker == "planner" || t.worker == "worker" || t.worker == "mainagent" || t.worker == "pentest"
+				var ts db.TaskScope
+				var err error
+				if guarded {
+					ts, err = t.as.AddAgentScopeGuarded(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				} else {
+					ts, err = t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				}
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue

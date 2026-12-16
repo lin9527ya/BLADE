@@ -287,3 +287,18 @@ func TestPrepareAgentStateDirsProtectsPrivilegedTreesAndGuardBlocksThem(t *testi
 		}
 	}
 }
+
+func TestScrubAgentEnvAlwaysStripsSecretsWithoutDowngrade(t *testing.T) {
+	snapshotIso(t)
+	agentIso = agentIsoState{enabled: false}
+	out := strings.Join(scrubAgentEnv([]string{
+		"HOME=/home/kali", "USER=kali", "ANTHROPIC_API_KEY=sk-ant", "OPENAI_API_KEY=sk",
+		"BLADE_PG_DSN=postgres://blade:secret@127.0.0.1/blade", "PATH=/usr/bin:/bin",
+	}), "\n")
+	if strings.Contains(out, "ANTHROPIC_API_KEY") || strings.Contains(out, "OPENAI_API_KEY") || strings.Contains(out, "BLADE_PG_DSN") {
+		t.Fatalf("secrets leaked without downgrade: %s", out)
+	}
+	if !strings.Contains(out, "HOME=/home/kali") || !strings.Contains(out, "USER=kali") || !strings.Contains(out, "PATH=/usr/bin:/bin") {
+		t.Fatalf("non-secret user env should be preserved when isolation disabled: %s", out)
+	}
+}

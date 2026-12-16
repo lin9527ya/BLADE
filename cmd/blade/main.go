@@ -20,6 +20,7 @@ import (
 
 	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/config"
+	"github.com/lin9527ya/blade/guard"
 	"github.com/lin9527ya/blade/selfupdate"
 	"github.com/lin9527ya/blade/server"
 )
@@ -136,6 +137,14 @@ func run() int {
 			"让源站零入站端口（见 deploy/）", *addr)
 	}
 
+	// 平台自身硬守卫：注入实际监听端口与密钥/数据目录（不依赖 DB，启动即生效）。
+	guard.ConfigureSelfGuard(guard.SelfGuardConfig{
+		ListenAddr: *addr,
+		ProxyAddr:  *proxy,
+		KeyDir:     config.BaseDir(),
+		DataDir:    *dataDir,
+	})
+
 	// hand the build version to the server package so GET /api/health can report it
 	// to the frontend top bar.
 	server.BuildVersion = version
@@ -201,6 +210,7 @@ func run() int {
 	if err := server.InstallFileRootGuard(*dataDir, skillDir); err != nil {
 		log.Fatalf("[file-guard] 安装文件工具边界失败：%v", err)
 	}
+	server.InstallAgentEnvGuard()
 	if err := server.InstallAgentIsolation(*dataDir, config.BaseDir(), skillDir); err != nil {
 		log.Fatalf("[isolation] %v", err)
 	}

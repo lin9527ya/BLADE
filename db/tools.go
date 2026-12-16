@@ -54,6 +54,17 @@ func (d *DB) AddAgentToToolBinding(agentKey string, keys []string) error {
 	return nil
 }
 
+// RemoveAgentFromToolKeys removes agentKey from the given tools' agents arrays
+// (idempotent). Used when a default binding must be revoked on upgrade.
+func (d *DB) RemoveAgentFromToolKeys(agentKey string, keys []string) error {
+	for _, k := range keys {
+		if _, err := d.Exec(`UPDATE tools SET agents = agents - $1 WHERE key=$2 AND agents ? $1`, agentKey, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RemoveAgentFromToolBindings strips an agent key from every tool's `agents`
 // JSONB array — called when a custom agent is deleted so no tool keeps a dangling
 // binding. Uses jsonb `-` (remove array element) guarded by `?` (membership).

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	actool "github.com/lin9527ya/Norma/tool"
 )
@@ -22,13 +23,23 @@ func withPrincipal(ctx context.Context, p runPrincipal) context.Context {
 func systemPrincipal() runPrincipal {
 	return runPrincipal{Role: "system", Actor: "scheduler", ID: "system:scheduler"}
 }
+
+// agentPrincipal is the context principal for EVERY model-driven run (chat,
+// triggered agent, worker, planner). Models never get admin/system platform
+// management authority: a prompt-injected agent must not be able to create
+// stdio MCP servers, install shell custom tools or delete assets.
+func agentPrincipal(surface, id string) runPrincipal {
+	if strings.TrimSpace(surface) == "" {
+		surface = "chat"
+	}
+	return runPrincipal{Role: "agent", Actor: "agent:" + surface, ID: id, Surface: surface}
+}
 func canManagePlatform(ctx context.Context) bool {
-	role := principalFrom(ctx).Role
-	return role == "admin" || role == "system"
+	return principalFrom(ctx).Role == "admin"
 }
 func isPlatformManagementTool(name string) bool {
 	switch name {
-	case "create_skill", "update_skill_file", "create_custom_tool", "update_custom_tool", "create_mcp", "update_mcp":
+	case "create_skill", "update_skill_file", "create_custom_tool", "update_custom_tool", "create_mcp", "update_mcp", "delete_assets_by_host":
 		return true
 	}
 	return false
@@ -48,7 +59,7 @@ func restrictManagementTools(ctx context.Context, tools []actool.CoreTool) []act
 func managementTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return wrTool(name, desc, schema, func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		if !canManagePlatform(ctx) {
-			return actool.Errorf("平台管理工具需要管理员权限"), nil
+			return actool.Errorf("平台管理工具仅限管理员在界面/管理接口操作；模型运行默认无平台管理权限"), nil
 		}
 		return run(ctx, in)
 	})

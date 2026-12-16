@@ -684,14 +684,24 @@ func (s *Server) autoTitleConversation(conversationID int64, agentKey string, pi
 // conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
 // busyKey clears when the run ends (best-effort in-flight marker).
 func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMessage ...string) {
-	s.runConversationAs(withPrincipal(s.ctx, systemPrincipal()), c, msg, busyKey, userMessage...)
+	p := agentPrincipal("chat", "")
+	if c != nil {
+		p = agentPrincipal("chat", fmt.Sprintf("conv:%d", c.ID))
+	}
+	s.runConversationAs(withPrincipal(s.ctx, p), c, msg, busyKey, userMessage...)
 }
 
 func (s *Server) runConversationAs(parent context.Context, c *db.Conversation, msg, busyKey string, userMessage ...string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	// Copy authority, not the HTTP cancellation: a completed response must not
 	// cancel the asynchronous turn or elevate its caller to the service principal.
-	ctx = withPrincipal(ctx, principalFrom(parent))
+	// Model turns always run as the restricted "agent" principal, even when the
+	// HTTP request that kicked them off carried an admin principal.
+	p := principalFrom(parent)
+	if p.Surface != "im" {
+		p = agentPrincipal("chat", fmt.Sprintf("conv:%d", c.ID))
+	}
+	ctx = withPrincipal(ctx, p)
 	// Only the human-message handler supplies this field, before adding the
 	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
 	if len(userMessage) == 1 {
@@ -702,7 +712,11 @@ func (s *Server) runConversationAs(parent context.Context, c *db.Conversation, m
 
 func (s *Server) runConversationWithTask(parent context.Context, c *db.Conversation, msg, busyKey string, taskID int64) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
-	ctx = withPrincipal(ctx, principalFrom(parent))
+	p := principalFrom(parent)
+	if p.Surface != "im" {
+		p = agentPrincipal("chat", fmt.Sprintf("conv:%d", c.ID))
+	}
+	ctx = withPrincipal(ctx, p)
 	ctx = s.attachTaskRunContext(ctx, c, taskID)
 	goSafe("conversations/turn", nil, func() { s.runConversationTurn(ctx, cancel, c, msg, busyKey) })
 }
@@ -726,7 +740,7 @@ func (s *Server) attachTaskRunContext(ctx context.Context, c *db.Conversation, t
 // for completion before starting the next queued fire for the same agent.
 func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, taskID int64, principals ...runPrincipal) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
-	p := systemPrincipal()
+	p := agentPrincipal("trigger", "")
 	if len(principals) > 0 {
 		p = principals[0]
 	}
@@ -902,7 +916,7 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 // merging by task / all / none); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) bool {
-	return s.startTriggeredRunAs(systemPrincipal(), agentKey, title, message, taskID, mergeable, taskDesc, taskGoal)
+	return s.startTriggeredRunAs(agentPrincipal("trigger", "scheduler"), agentKey, title, message, taskID, mergeable, taskDesc, taskGoal)
 }
 
 func (s *Server) startTriggeredRunAs(principal runPrincipal, agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) bool {

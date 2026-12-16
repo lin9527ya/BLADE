@@ -683,9 +683,11 @@ func (s *Server) seedOrchestrationTools() {
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
+	// 平台管理工具（建 MCP/自定义工具/删资产）不再默认绑定给模型 agent：
+	// 模型运行使用受限 agent principal，且默认不暴露这些能力，需管理员在 UI 操作。
 	for _, t := range s.platformTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, autoAgents)
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`[]`))
 	}
 	// P21 情报工具：默认绑 planner/worker/mainagent（决策方向、执行侦察、人工直查）。
 	intelAgents, _ := json.Marshal([]string{"planner", "worker", "mainagent"})
@@ -1437,6 +1439,16 @@ func (s *Server) seedBuiltinBindingBackfill() {
 // before Auto existed still give Auto its default toolset — without re-adding it
 // after a user deliberately unbinds.
 func (s *Server) seedAutoDefaultBindings() {
+	// 一次性解除旧版本已经默认绑给 Auto 的平台管理工具（create_mcp/update_mcp/
+	// create_custom_tool/.../delete_assets_by_host）。模型不能再通过聊天/提示注入
+	// 触发平台管理写入；此后需要管理员在界面操作。
+	if v, _, _ := s.m.pg.GetSetting("auto_platform_admin_closed_v1"); v != "true" {
+		if err := s.m.pg.RemoveAgentFromToolKeys("auto", platformToolKeys); err != nil {
+			log.Printf("[auto] 解除平台管理工具绑定失败: %v（下次启动会重试）", err)
+		} else if err := s.m.pg.SetSetting("auto_platform_admin_closed_v1", "true"); err != nil {
+			log.Printf("[migrate] 记录 auto_platform_admin_closed_v1 失败: %v", err)
+		}
+	}
 	const flag = "auto_default_bindings_v3" // v3: 替换旧资产工具名，加入 insert_assets/add_company_scope
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
@@ -1449,7 +1461,6 @@ func (s *Server) seedAutoDefaultBindings() {
 		}
 		keys = append(keys, t.Name())
 	}
-	keys = append(keys, platformToolKeys...)
 	// 资产工具：Auto 操作平台常要看/登记资产、管理公司范围。
 	keys = append(keys, "insert_assets", "add_company_scope", "list_assets")
 	if err := s.m.pg.AddAgentToToolBinding("auto", keys); err != nil {

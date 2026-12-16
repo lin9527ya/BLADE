@@ -236,11 +236,23 @@ func hardenServerOnlyTree(root string, uid, gid int) error {
 // Norma 的 ExecHook 与 BLADE 自己的两个 spawn 点（run_execution、自定义工具）共用它；
 // 隔离未启用时是 no-op。
 func hardenAgentCmd(cmd *exec.Cmd) {
-	if !agentIso.enabled {
-		return
+	if agentIso.enabled {
+		applyAgentCredential(cmd)
 	}
-	applyAgentCredential(cmd)
+	// 环境变量凭据清洗**始终生效**（即使未启用 BLADE_AGENT_USER 降权）：子进程
+	// 不应继承 LLM key、BLADE_PG_DSN 等平台秘密。HOME/USER 的改写只在降权时做，
+	// 否则会破坏依赖本用户缓存的工具（Playwright 浏览器等）。
 	cmd.Env = scrubAgentEnv(cmd.Env)
+}
+
+// InstallAgentEnvGuard 无条件安装子进程执行钩子：即使未配置 BLADE_AGENT_USER，
+// agent 的 Bash/长任务/自定义工具/MCP stdio 子进程也会先清洗疑似凭据环境变量。
+var agentEnvGuardInstalled bool
+
+func InstallAgentEnvGuard() {
+	agentEnvGuardInstalled = true
+	actool.SetExecHook(hardenAgentCmd)
+	log.Printf("[env-guard] agent 子进程环境变量凭据清洗已启用（ANTHROPIC_*/OPENAI_*/BLADE_*/*TOKEN*/*SECRET* 等不继承）")
 }
 
 // scrubAgentEnv 丢掉疑似凭据的环境变量，并把 HOME/USER 指向 worker。
@@ -258,7 +270,12 @@ func scrubAgentEnv(env []string) []string {
 		}
 		k := kv[:i]
 		if agentEnvDenied(k) {
-			continue
+			up := strings.ToUpper(k)
+			if !agentIso.enabled && agentEnvOverrideKeys[up] {
+				// 未降权：保留本用户 HOME/USER/XDG，避免弄坏 Playwright 缓存等本机工具。
+			} else {
+				continue
+			}
 		}
 		if _, ok := val[k]; !ok {
 			order = append(order, k)
@@ -269,7 +286,9 @@ func scrubAgentEnv(env []string) []string {
 	for _, k := range order {
 		out = append(out, val[k])
 	}
-	out = append(out, "HOME="+agentIso.home, "USER="+agentIso.user, "LOGNAME="+agentIso.user)
+	if agentIso.enabled {
+		out = append(out, "HOME="+agentIso.home, "USER="+agentIso.user, "LOGNAME="+agentIso.user)
+	}
 	return out
 }
 
