@@ -1202,7 +1202,8 @@ const explorationHintBlock = `
 
 【广度/深度信号（仅作参考，不强制轮换）】
 - exploration_hint 给出当前观测：productive_routes（近期有高价值/capability 产出的路线）、stalled_routes（多次执行无产出）、routes_without_live_intent（有历史但当前没有活跃意图的路线），配合 frontier_budget 的空闲槽位/广度缺口/目标缺口一起看。
-- 你可以继续加码高产出或高价值深挖链，也可以在空闲槽位且存在独立未覆盖面时铺开广度；连续无产出的路线先核对 stop_condition 与前提是否变化，再决定换角度、换路线或收敛。平台不会自动替你切换广度/深度。`
+- 你可以继续加码高产出或高价值深挖链，也可以在空闲槽位且存在独立未覆盖面时铺开广度；连续无产出的路线先核对 stop_condition 与前提是否变化，再决定换角度、换路线或收敛。平台不会自动替你切换广度/深度。
+- proof_gaps 是尚未闭合的高价值候选发现：优先用实测补证、降级或明确 park；low_severity_finding_branches 提示从低危发现横向扩张的并行成本，是否继续由你判断。`
 
 const blackboardViewBlock = `
 

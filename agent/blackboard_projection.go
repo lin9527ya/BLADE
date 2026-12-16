@@ -626,6 +626,17 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		if loops, ok := drift["repeated_output_intents"].([]map[string]any); ok && len(loops) > 0 {
 			review = append(review, "有运行中的意图反复得到相同输出")
 		}
+		if gaps, err := t.ts.OutstandingProofGaps(3); err == nil {
+			for _, g := range gaps {
+				if g.Severity == "critical" || g.Severity == "high" {
+					review = append(review, "存在未闭合的高价值证据缺口（open_proof_gap）")
+					break
+				}
+			}
+		}
+		if low, lerr := t.ts.LowSeverityDerivedLiveIntents(3); lerr == nil && len(low) > 0 {
+			review = append(review, "有低危发现派生的意图仍在占用运行槽位")
+		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review
 		}
@@ -664,6 +675,24 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		if len(dormant) > 0 {
 			hint["routes_without_live_intent"] = dormant
+		}
+		if gaps, gerr := t.ts.OutstandingProofGaps(5); gerr == nil && len(gaps) > 0 {
+			rows := make([]map[string]any, 0, len(gaps))
+			for _, g := range gaps {
+				rows = append(rows, map[string]any{"id": g.ID, "severity": g.Severity, "summary": clipLine(g.Summary, 120), "age_min": g.AgeMin})
+			}
+			hint["proof_gaps"] = rows
+			out["proof_gaps"] = rows
+		}
+		if low, lerr := t.ts.LowSeverityDerivedLiveIntents(5); lerr == nil && len(low) > 0 {
+			rows := make([]map[string]any, 0, len(low))
+			for _, l := range low {
+				rows = append(rows, map[string]any{
+					"intent_id": l.IntentID, "finding_id": l.FindingID, "severity": l.Severity,
+					"summary": clipLine(l.Summary, 100),
+				})
+			}
+			hint["low_severity_finding_branches"] = rows
 		}
 		if costs, cerr := t.ts.RouteCostStats(5); cerr == nil && len(costs) > 0 {
 			rows := make([]map[string]any, 0, len(costs))
