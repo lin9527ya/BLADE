@@ -1,0 +1,74 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+
+	actool "github.com/lin9527ya/Norma/tool"
+)
+
+// listExecutionEvents exposes the normalized activity ledger with stable IDs.
+// Those IDs are valid evidence_meta.source_refs (type=activity), giving workers
+// a concrete handle for anchoring observed facts instead of relying only on prose.
+func (t *ToolSet) listExecutionEvents() actool.CoreTool {
+	return t.readExpTool("list_execution_events",
+		"列出本任务最近的规范化执行事件（工具调用/结果/结果汇总/复核），返回 activity id、tool_use_id、摘要与错误标记。返回的 id 可直接写入 record_fact 的 evidence_meta.source_refs[{type:\"activity\",id}]，用于给 observed 事实加结构化锚点；不改变事实，仅用于回查和取证。",
+		obj(map[string]any{
+			"intent_id": idp("可选：只看某个意图节点的事件；不填则用当前 worker 意图（没有则看全任务）"),
+			"after":     idp("可选：只看 activity id 大于该值的事件"),
+			"limit":     intp("最多返回几条，默认 50，上限 200"),
+		}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if t.ts == nil {
+				return actool.Errorf("list_execution_events 需要任务上下文"), nil
+			}
+			var a struct {
+				IntentID json.RawMessage `json:"intent_id"`
+				After    json.RawMessage `json:"after"`
+				Limit    int             `json:"limit"`
+			}
+			_ = json.Unmarshal(in, &a)
+			intentID := pid(a.IntentID)
+			if intentID <= 0 {
+				intentID = t.ownerNode
+			}
+			events, err := t.ts.ExecutionEvents(intentID, pid(a.After), a.Limit)
+			if err != nil {
+				return actool.Errorf("list_execution_events: " + err.Error()), nil
+			}
+			rows := make([]map[string]any, 0, len(events))
+			for _, e := range events {
+				row := map[string]any{
+					"activity_id": e.ID, "kind": e.Kind, "is_error": e.IsError,
+					"created_at": e.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+				}
+				if e.Tool != "" {
+					row["tool"] = e.Tool
+				}
+				if e.ToolUseID != "" {
+					row["tool_use_id"] = e.ToolUseID
+				}
+				if e.Worker != "" {
+					row["worker"] = e.Worker
+				}
+				if e.Summary != "" {
+					row["summary"] = clipLine(e.Summary, 200)
+				}
+				if e.Detail != "" {
+					row["detail_excerpt"] = clipLine(e.Detail, 300)
+					row["has_detail"] = len(e.Detail) > 300
+				}
+				if e.NodeID != nil {
+					row["node_id"] = *e.NodeID
+				}
+				if e.InputTokens > 0 || e.OutputTokens > 0 {
+					row["tokens"] = map[string]int{"input": e.InputTokens, "output": e.OutputTokens}
+				}
+				rows = append(rows, row)
+			}
+			return jsonResult(map[string]any{
+				"events": rows, "count": len(rows), "intent_id": intentID,
+				"note": "activity_id 可作为 evidence_meta.source_refs 的 activity id；事件只是观测记录，是否构成事实仍由你判断。",
+			})
+		})
+}

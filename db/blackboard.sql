@@ -13,6 +13,13 @@ CREATE TABLE IF NOT EXISTS blackboard_versions (
 );
 ALTER TABLE blackboard_versions ADD COLUMN IF NOT EXISTS event_seq BIGINT NOT NULL DEFAULT 0;
 UPDATE blackboard_versions SET event_seq=revision WHERE event_seq=0 AND revision>0;
+CREATE TABLE IF NOT EXISTS observer_watermarks (
+ exploration_id BIGINT NOT NULL,
+ stream TEXT NOT NULL,
+ last_seq BIGINT NOT NULL DEFAULT 0,
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ PRIMARY KEY (exploration_id, stream)
+);
 CREATE TABLE IF NOT EXISTS blackboard_operations (
  id TEXT PRIMARY KEY, exploration_id BIGINT NOT NULL, reason_code TEXT NOT NULL,
  detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
