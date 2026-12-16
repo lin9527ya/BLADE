@@ -2646,17 +2646,21 @@ type intentItem struct {
 	// Observation is a planning note from a lightweight read-only check. It is
 	// handed to the worker as something to verify, never persisted as a fact or
 	// finding on its own (research note ≠ observed evidence).
-	Observation     string            `json:"observation,omitempty"`
-	Hypothesis      string            `json:"hypothesis,omitempty"`
-	SuccessCriteria string            `json:"success_criteria,omitempty"`
-	StopCondition   string            `json:"stop_condition,omitempty"`
-	Mechanism       string            `json:"mechanism,omitempty"`
-	Route           string            `json:"route,omitempty"`
-	Produces        []string          `json:"produces,omitempty"`
-	Acceptance      string            `json:"acceptance,omitempty"`
-	RiskArea        string            `json:"risk_area,omitempty"`
-	Techniques      []string          `json:"techniques,omitempty"`
-	DependsOn       []json.RawMessage `json:"depends_on,omitempty"`
+	Observation     string   `json:"observation,omitempty"`
+	Hypothesis      string   `json:"hypothesis,omitempty"`
+	SuccessCriteria string   `json:"success_criteria,omitempty"`
+	StopCondition   string   `json:"stop_condition,omitempty"`
+	Mechanism       string   `json:"mechanism,omitempty"`
+	Route           string   `json:"route,omitempty"`
+	Produces        []string `json:"produces,omitempty"`
+	Acceptance      string   `json:"acceptance,omitempty"`
+	// Optional bounded-run budget (TaskEnvelope): caps this intent's worker run
+	// without changing the task-wide defaults.
+	MaxTurns           int               `json:"max_turns,omitempty"`
+	MaxDurationSeconds int               `json:"max_duration_seconds,omitempty"`
+	RiskArea           string            `json:"risk_area,omitempty"`
+	Techniques         []string          `json:"techniques,omitempty"`
+	DependsOn          []json.RawMessage `json:"depends_on,omitempty"`
 	// DependsOnMode controls whether depends_on gates dispatch ("strict") or only
 	// orders candidates ("advisory", default). Strict still fail-opens once a
 	// prerequisite reaches any terminal state, so a failed upstream step cannot
@@ -3004,6 +3008,22 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	if stop := strings.TrimSpace(it.StopCondition); stop != "" {
 		payload["stop_condition"] = stop
 	}
+	if it.MaxTurns > 0 || it.MaxDurationSeconds > 0 {
+		budget := map[string]any{}
+		if it.MaxTurns > 0 {
+			if it.MaxTurns > 200 {
+				it.MaxTurns = 200
+			}
+			budget["max_turns"] = it.MaxTurns
+		}
+		if it.MaxDurationSeconds > 0 {
+			if it.MaxDurationSeconds > 86400 {
+				it.MaxDurationSeconds = 86400
+			}
+			budget["max_duration_seconds"] = it.MaxDurationSeconds
+		}
+		payload["budget"] = budget
+	}
 	if ra := strings.TrimSpace(it.RiskArea); ra != "" {
 		payload["risk_area"] = db.NormalizeRiskArea(ra)
 	}
@@ -3240,6 +3260,8 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"route":                str("可选：路线/链路名（如 auth-bypass->shiro-rce），用于态势聚合与并行调度。"),
 			"produces":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：约定产物（rce/foothold/credential/...）。"},
 			"acceptance":           str("可选：产物验收条件（有命令回显/可重复/可读取等）。"),
+			"max_turns":            intp("可选：本次意图 worker 轮次上限（1-200），覆盖任务默认值，用于有界 TaskEnvelope。"),
+			"max_duration_seconds": intp("可选：本次意图 worker 墙钟上限（秒，1-86400），与任务 deadline 取更小值。"),
 			"risk_area":            str("可选：漏洞类别（sqli/xss/rce/ssrf/idor/authz/auth/logic/upload/traversal/disclosure/other）。"),
 			"techniques":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：ATT&CK 技术 ID（T1190 等）。"},
 			"priority":             intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),

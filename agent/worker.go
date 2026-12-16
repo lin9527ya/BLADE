@@ -539,6 +539,20 @@ func taskOutDir(dir string) string { return filepath.Join(dir, "task-output") }
 
 // perIntentWorkerSession 是 worker 会话粒度的 A/B 开关：每个意图一条独立会话
 // （ARTEX 的做法），而不是按槽位跨意图复用历史。默认每意图隔离；显式关闭可恢复槽位复用。既有 logical session 仍保留以便续跑。
+// intentBudget reads optional bounded-run limits from the intent payload.
+func intentBudget(payload json.RawMessage) (maxTurns, maxDurationSeconds int) {
+	var p struct {
+		Budget struct {
+			MaxTurns           int `json:"max_turns"`
+			MaxDurationSeconds int `json:"max_duration_seconds"`
+		} `json:"budget"`
+	}
+	if json.Unmarshal(payload, &p) == nil {
+		return p.Budget.MaxTurns, p.Budget.MaxDurationSeconds
+	}
+	return 0, 0
+}
+
 func perIntentWorkerSession() bool {
 	return db.PerIntentWorkerSession("")
 }
@@ -889,6 +903,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
+	maxTurns := w.maxTurns
+	if bt, bd := intentBudget(intent.Payload); bt > 0 || bd > 0 {
+		if bt > 0 && (maxTurns <= 0 || bt < maxTurns) {
+			maxTurns = bt
+		}
+		if bd > 0 {
+			bdDur := time.Duration(bd) * time.Second
+			if maxDur <= 0 || bdDur < maxDur {
+				maxDur = bdDur
+			}
+		}
+	}
 	// 收尾阶段保留完整 tool schemas（KeepToolSchemas=true）以免剥工具打穿 KV 缓存；
 	// 改在执行入口拦截 Bash / run_execution，继续保留 wait/get/cancel_execution。
 	settle := wrapupSettlement("worker", []string{"Bash", "run_execution"})
@@ -928,7 +954,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return append(proxyEnv(addr, ca), TaskSubprocessEnv(taskRoot, taskID)...)
 		},
 		WorkingDir: runDir,
-		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxTurns:   maxTurns, // 0 = unlimited; per-intent TaskEnvelope may cap it
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
 		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
 		MaxDuration: maxDur,
