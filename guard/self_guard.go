@@ -29,7 +29,6 @@ var (
 	selfGuardMu     sync.RWMutex
 	selfGuardPorts  = []string{"9898", "9899"}
 	selfGuardPaths  []string
-	selfGuardExtra  = []*regexp.Regexp{}
 	metadataDomain  = regexp.MustCompile(`(?i)\b(?:metadata\.google\.internal|instance-data(?:\.ec2\.internal)?)\b`)
 	metadataIP      = regexp.MustCompile(`(?i)(?:\b169\.254\.169\.254\b|\bfd00:ec2::254\b|\b169\.254\.170\.2\b)`)
 	secretJWTKey    = regexp.MustCompile(`(?i)\bjwt\.key\b`)
