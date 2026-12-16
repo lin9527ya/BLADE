@@ -86,7 +86,7 @@ export function LogsPanel() {
   const [paused, setPaused] = React.useState(false);
   const [loadingHistory, setLoadingHistory] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(false);
-  const bottom = React.useRef<HTMLDivElement>(null);
+  const scrollRef = React.useRef<HTMLDivElement>(null);
   const stick = React.useRef(true);
   const pausedRef = React.useRef(false);
   pausedRef.current = paused;
@@ -165,9 +165,13 @@ export function LogsPanel() {
     );
   }, [lines, q, level]);
 
+  // 只滚动日志容器自身，不能用 scrollIntoView：那会把外层页面滚动祖先一起滚走，
+  // 导致点击「实时日志」或新日志到达时整页往上跳。
   // biome-ignore lint/correctness/useExhaustiveDependencies: filtered 是「列表内容变了」的触发信号，用于在贴底时重新滚到底；effect 体内不读取它。
   React.useEffect(() => {
-    if (stick.current && !paused) bottom.current?.scrollIntoView();
+    if (!stick.current || paused) return;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [filtered, paused]);
 
   const counts = React.useMemo(() => {
@@ -225,6 +229,7 @@ export function LogsPanel() {
         </div>
 
         <div
+          ref={scrollRef}
           onScroll={(e) => {
             const el = e.currentTarget;
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
@@ -262,7 +267,6 @@ export function LogsPanel() {
               );
             })
           )}
-          <div ref={bottom} />
         </div>
       </div>
     </div>
