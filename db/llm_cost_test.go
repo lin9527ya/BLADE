@@ -112,8 +112,8 @@ func TestCostSummaryOffpeakWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Beijing 10:00 (peak) and 03:00 (offpeak), with an offpeak window 00:30–08:30.
-	peakAt := time.Date(2026, 11, 16, 10, 0, 0, 0, loc).UTC()
-	offpeakAt := time.Date(2026, 11, 16, 3, 0, 0, 0, loc).UTC()
+	peakAt := costTestAt(loc, 10, 0)
+	offpeakAt := costTestAt(loc, 3, 0)
 	for _, item := range []struct {
 		worker string
 		at     time.Time
@@ -182,8 +182,8 @@ func TestCostSummaryOffpeakCrossMidnight(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Beijing 12:00 (peak) and 23:00 (offpeak) with a 22:30–08:30 window.
-	peakAt := time.Date(2026, 11, 16, 12, 0, 0, 0, loc).UTC()
-	offpeakAt := time.Date(2026, 11, 16, 23, 0, 0, 0, loc).UTC()
+	peakAt := costTestAt(loc, 12, 0)
+	offpeakAt := costTestAt(loc, 23, 0)
 	for _, item := range []struct {
 		worker string
 		at     time.Time
@@ -271,9 +271,9 @@ func TestCostSummaryMultipleOffpeakWindows(t *testing.T) {
 	}
 	// Two off-peak windows: 00:30–08:30 and 12:00–14:00.
 	times := []time.Time{
-		time.Date(2026, 11, 16, 10, 0, 0, 0, loc).UTC(),
-		time.Date(2026, 11, 16, 3, 0, 0, 0, loc).UTC(),
-		time.Date(2026, 11, 16, 13, 0, 0, 0, loc).UTC(),
+		costTestAt(loc, 10, 0),
+		costTestAt(loc, 3, 0),
+		costTestAt(loc, 13, 0),
 	}
 	for i, worker := range workers {
 		if err := d.InsertLLMUsage(&LLMUsage{TaskID: "cost-test-multi-offpeak-task", Worker: worker, Model: model,
@@ -333,8 +333,8 @@ func TestTokenByModelIncludesCostAndUnpriced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peakAt := time.Date(2026, 11, 16, 10, 0, 0, 0, loc).UTC()
-	offpeakAt := time.Date(2026, 11, 16, 3, 0, 0, 0, loc).UTC()
+	peakAt := costTestAt(loc, 10, 0)
+	offpeakAt := costTestAt(loc, 3, 0)
 
 	for _, entry := range []struct {
 		worker string
@@ -640,4 +640,11 @@ func TestSessionAndConversationTokensByModel(t *testing.T) {
 	if err != nil || len(convStats) != 1 || math.Abs(convStats[0].CostUSD-20) > 0.0001 {
 		t.Fatalf("conversation cost = %+v (err=%v), want $20", convStats, err)
 	}
+}
+
+// costTestAt builds a recent timestamp in loc so the 30-day CostSummary window
+// does not rot as wall-clock time advances past hardcoded fixture dates.
+func costTestAt(loc *time.Location, hour, minute int) time.Time {
+	d := time.Now().In(loc).AddDate(0, 0, -1)
+	return time.Date(d.Year(), d.Month(), d.Day(), hour, minute, 0, 0, loc).UTC()
 }

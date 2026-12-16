@@ -5378,6 +5378,10 @@ func accP43(t *testing.T, e *accEnv) {
 	}
 	_, tid3 := e.newTask("accP43-order", "咽喉点顺序")
 	t.Cleanup(func() { _, _ = e.m.pg.Exec(`DELETE FROM credential_attempts WHERE task_id=$1`, tid3) })
+	// 显式授权 10.0.0.8，避免 RoE 范围门在无 scope 任务上转人工审批，干扰本用例。
+	if _, err := e.m.pg.Exec(`INSERT INTO task_scope(task_id,kind,net,source,reason) VALUES($1,'cidr','10.0.0.8/32','manual','accP43') ON CONFLICT DO NOTHING`, tid3); err != nil {
+		t.Fatalf("设置任务范围：%v", err)
+	}
 	g := guard.NewWithInterceptor(ic, tid3)
 	// 先打两发让这本账超预算（预算 1），再验证第三发经 guard 被拦。
 	for i := 0; i < 2; i++ {
