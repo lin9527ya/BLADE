@@ -35,6 +35,12 @@ const DETAIL_LABELS: Record<string, string> = {
   "/system/mcp": "MCP",
   "/system/llm": "LLM 配置",
   "/system/agents": "Agent 管理",
+  "/system/notify": "通知推送",
+  "/system/im": "IM 控制",
+  "/system/diagnostics": "运行体检",
+  "/system/logs": "实时日志",
+  "/system/storage": "存储管理",
+  "/function/llm-records": "LLM 录制",
 };
 
 export function buildSidebarLabelMap(groups: readonly NavGroup[]): Map<string, string> {
