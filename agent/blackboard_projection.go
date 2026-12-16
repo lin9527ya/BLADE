@@ -581,6 +581,13 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	if share, n, err := t.ts.HighPrioritySelfAssignedShare(); err == nil && n > 0 {
 		drift["priority_self_assigned_gt8_share"] = math.Round(share*100) / 100
 	}
+	if loops, err := t.ts.RepeatedCommandIntents(3, 5); err == nil && len(loops) > 0 {
+		rows := make([]map[string]any, 0, len(loops))
+		for _, l := range loops {
+			rows = append(rows, map[string]any{"intent_id": l.IntentID, "count": l.Count, "command": l.Command})
+		}
+		drift["repeated_command_intents"] = rows
+	}
 	if len(drift) > 0 {
 		// Advisory only: highlight signals that usually deserve a second look.
 		// They never change scheduling or reject intents; the planner decides.
@@ -605,6 +612,9 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		if n, ok := drift["unanchored_observed_facts"].(int); ok && n > 0 {
 			review = append(review, "存在只有文字说明、无结构化锚点的 observed 事实")
+		}
+		if loops, ok := drift["repeated_command_intents"].([]map[string]any); ok && len(loops) > 0 {
+			review = append(review, "有运行中的意图重复执行相同命令")
 		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review
