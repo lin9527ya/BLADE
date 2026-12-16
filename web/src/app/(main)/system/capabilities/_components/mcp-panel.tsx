@@ -25,7 +25,8 @@ import {
   MCPTestBanner,
   ToolParams,
 } from "@/app/(main)/system/mcp/_components/mcp-parts";
-import { SubBlock } from "@/components/page-sections";
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader, SubBlock } from "@/components/page-sections";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -34,6 +35,7 @@ import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { ViewportFill } from "@/components/viewport-fill";
 import { api } from "@/lib/api";
 import type { MCP_CATALOG } from "@/lib/mcp-catalog";
 import { formatShellArgs, parseShellArgs, transportLabel, validateMcpForm } from "@/lib/mcp-helpers";
@@ -751,26 +753,27 @@ export function MCPPanel() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-14rem)] min-h-[420px] flex-col overflow-hidden">
-      <div className="flex items-center gap-3 border-b px-0 py-2.5">
-        <div className="flex flex-col gap-0.5">
-          <h1 className="font-semibold text-sm leading-tight">MCP</h1>
-          <p className="text-muted-foreground text-xs">外部 MCP 工具服务器 · 按 Agent 授权可见</p>
-        </div>
-        <div className="ml-auto flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={load}>
-            <RefreshCwIcon className="size-3.5" /> 刷新
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => setCatalogOpen(true)}>
-            <SparklesIcon className="size-3.5" /> 推荐
-          </Button>
-          <Button size="sm" onClick={openAdd}>
-            <PlusIcon className="size-3.5" /> 添加 MCP
-          </Button>
-        </div>
-      </div>
+    <ViewportFill className="overflow-hidden">
+      <PanelHeader
+        className="border-b py-2.5"
+        title="MCP"
+        description="外部 MCP 工具服务器 · 按 Agent 授权可见"
+        actions={
+          <>
+            <Button size="sm" variant="outline" onClick={load}>
+              <RefreshCwIcon className="size-3.5" /> 刷新
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setCatalogOpen(true)}>
+              <SparklesIcon className="size-3.5" /> 推荐
+            </Button>
+            <Button size="sm" onClick={openAdd}>
+              <PlusIcon className="size-3.5" /> 添加 MCP
+            </Button>
+          </>
+        }
+      />
 
-      <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
         {/* ── 左栏：服务器列表（行只读，控件都在右栏，避免两处重复） ── */}
         <div className="flex max-h-[45vh] shrink-0 flex-col border-b lg:max-h-none lg:w-80 lg:border-r lg:border-b-0">
           <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2">
@@ -795,9 +798,17 @@ export function MCPPanel() {
           <ScrollArea className="[&>[data-slot=scroll-area-viewport]>div]:!block flex-1">
             <div className="flex flex-col gap-1 p-2">
               {servers.length === 0 && (
-                <p className="p-3 text-muted-foreground text-xs leading-relaxed">
-                  还没有 MCP 服务器。点右上角「添加 MCP」接入 stdio（本地起进程）或 http/sse（远程）。
-                </p>
+                <EmptyState
+                  className="border-0 p-3 py-6"
+                  icon={<PlugZapIcon />}
+                  title="还没有 MCP 服务器"
+                  description="接入 stdio（本地起进程）或 http/sse（远程）。"
+                  action={
+                    <Button size="sm" onClick={openAdd}>
+                      <PlusIcon className="size-3.5" /> 添加 MCP
+                    </Button>
+                  }
+                />
               )}
               {servers.map((s) => {
                 const g = guards[s.name];
@@ -853,10 +864,12 @@ export function MCPPanel() {
         {/* ── 右栏：选中 server 的完整明细 ── */}
         <div className="flex-1 overflow-y-auto">
           {!selected ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-muted-foreground">
-              <ServerIcon className="size-6" />
-              <p className="text-sm">选择左侧的 MCP 服务器查看明细</p>
-            </div>
+            <EmptyState
+              className="h-full border-0"
+              icon={<ServerIcon />}
+              title="选择左侧的 MCP 服务器"
+              description="查看工具清单、环境变量、Agent 授权与连接测试。"
+            />
           ) : (
             renderDetail(selected)
           )}
@@ -880,6 +893,6 @@ export function MCPPanel() {
         saveForm={() => void saveForm()}
         removeServer={removeServer}
       />
-    </div>
+    </ViewportFill>
   );
 }

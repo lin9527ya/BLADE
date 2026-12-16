@@ -2,8 +2,13 @@
 
 import * as React from "react";
 
+import { FileTextIcon } from "lucide-react";
+
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ViewportFill } from "@/components/viewport-fill";
 import { api, sseUrl } from "@/lib/api";
 import { MOCK } from "@/lib/mock/enabled";
 import type { LogLine } from "@/lib/types";
@@ -186,11 +191,8 @@ export function LogsPanel() {
 
   return (
     <div className="flex flex-1 flex-col gap-3">
-      <div>
-        <h1 className="font-semibold text-xl tracking-tight">系统日志</h1>
-        <p className="text-muted-foreground text-sm">后端实时日志流(planner / worker / 数据库 / 流量 …)</p>
-      </div>
-      <div className="flex flex-1 flex-col gap-3">
+      <PanelHeader title="系统日志" description="后端实时日志流(planner / worker / 数据库 / 流量 …)" />
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Input
             placeholder="过滤(文本 / tag)…"
@@ -228,46 +230,53 @@ export function LogsPanel() {
           </span>
         </div>
 
-        <div
-          ref={scrollRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-          }}
-          className="h-[calc(100vh-14rem)] overflow-auto rounded-lg border bg-card p-2 font-mono text-xs leading-relaxed"
-        >
-          {hasMore && (
-            <div className="flex justify-center py-2">
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 text-xs"
-                disabled={loadingHistory}
-                onClick={loadOlderHistory}
-              >
-                {loadingHistory ? "加载中…" : "加载更早日志"}
-              </Button>
-            </div>
-          )}
-          {filtered.length === 0 ? (
-            <p className="py-10 text-center text-muted-foreground">暂无日志。</p>
-          ) : (
-            filtered.map((l) => {
-              const body =
-                l.tag && l.text.startsWith(`[${l.tag}]`) ? l.text.slice(l.tag.length + 2).trimStart() : l.text;
-              return (
-                <div key={l.seq} className="flex items-start gap-2 px-1 py-0.5 hover:bg-muted/40">
-                  <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
-                  <span className="shrink-0 text-muted-foreground tabular-nums">{fmtTime(l.ts)}</span>
-                  {l.tag && (
-                    <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/70">{l.tag}</span>
-                  )}
-                  <span className={cn("min-w-0 whitespace-pre-wrap break-words", levelTone[l.level])}>{body}</span>
-                </div>
-              );
-            })
-          )}
-        </div>
+        <ViewportFill>
+          <div
+            ref={scrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+            }}
+            className="min-h-0 flex-1 overflow-auto rounded-lg border bg-card p-2 font-mono text-xs leading-relaxed"
+          >
+            {hasMore && (
+              <div className="flex justify-center py-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={loadingHistory}
+                  onClick={loadOlderHistory}
+                >
+                  {loadingHistory ? "加载中…" : "加载更早日志"}
+                </Button>
+              </div>
+            )}
+            {filtered.length === 0 ? (
+              <EmptyState
+                className="border-0 py-8 font-sans"
+                icon={<FileTextIcon />}
+                title="暂无日志"
+                description="等待后端输出，或调整过滤条件。"
+              />
+            ) : (
+              filtered.map((l) => {
+                const body =
+                  l.tag && l.text.startsWith(`[${l.tag}]`) ? l.text.slice(l.tag.length + 2).trimStart() : l.text;
+                return (
+                  <div key={l.seq} className="flex items-start gap-2 px-1 py-0.5 hover:bg-muted/40">
+                    <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
+                    <span className="shrink-0 text-muted-foreground tabular-nums">{fmtTime(l.ts)}</span>
+                    {l.tag && (
+                      <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/70">{l.tag}</span>
+                    )}
+                    <span className={cn("min-w-0 whitespace-pre-wrap break-words", levelTone[l.level])}>{body}</span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </ViewportFill>
       </div>
     </div>
   );

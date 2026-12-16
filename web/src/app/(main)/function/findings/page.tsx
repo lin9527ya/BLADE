@@ -13,10 +13,12 @@ import {
   SearchIcon,
   Trash2Icon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { CopyLinkButton } from "@/components/copy-link-button";
 import { FindingCaseList } from "@/components/finding-case-list";
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
+import { PageHeader } from "@/components/page-sections";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import {
@@ -47,11 +49,10 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
 import type { ActiveFindingRetest, FindingStatus, Severity } from "@/lib/types";
-import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { toast } from "sonner";
 
 import { AssetTree } from "./_components/asset-tree";
 import { FindingCaseDialog } from "./_components/finding-case-dialog";
@@ -136,26 +137,33 @@ export default function FindingsPage() {
   const [batchRetestNotes, setBatchRetestNotes] = React.useState("");
   const [batchRetestBusy, setBatchRetestBusy] = React.useState(false);
   const [batchRetestResults, setBatchRetestResults] = React.useState<
-    { finding_id: number; retest_id?: number; conversation_id?: number; created?: boolean; state?: string; error?: string }[]
+    {
+      finding_id: number;
+      retest_id?: number;
+      conversation_id?: number;
+      created?: boolean;
+      state?: string;
+      error?: string;
+    }[]
   >([]);
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       {triageDialog}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">发现</h1>
-          <p className="text-muted-foreground text-sm">跨任务漏洞汇总</p>
-        </div>
-        <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
-          <TabsList>
-            <TabsTrigger value="cases">按漏洞</TabsTrigger>
-            <TabsTrigger value="flat">原始上报</TabsTrigger>
-            <TabsTrigger value="grouped">按任务分组</TabsTrigger>
-            <TabsTrigger value="asset">按资产</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
+      <PageHeader
+        title="发现"
+        description="跨任务漏洞汇总"
+        actions={
+          <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
+            <TabsList>
+              <TabsTrigger value="cases">按漏洞</TabsTrigger>
+              <TabsTrigger value="flat">原始上报</TabsTrigger>
+              <TabsTrigger value="grouped">按任务分组</TabsTrigger>
+              <TabsTrigger value="asset">按资产</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        }
+      />
       <div className="flex flex-1 flex-col gap-4 md:gap-6">
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
           {statCards.map((stat) => {
@@ -316,7 +324,10 @@ export default function FindingsPage() {
                   size="sm"
                   variant="outline"
                   className="h-7"
-                  onClick={() => { setBatchRetestResults([]); setBatchRetestOpen(true); }}
+                  onClick={() => {
+                    setBatchRetestResults([]);
+                    setBatchRetestOpen(true);
+                  }}
                   disabled={batchBusy}
                 >
                   批量复测
@@ -629,7 +640,8 @@ export default function FindingsPage() {
                     <span className="text-destructive">{r.error}</span>
                   ) : (
                     <span className="text-muted-foreground">
-                      复测 #{r.retest_id} · {r.state}{r.conversation_id ? ` · 会话 #${r.conversation_id}` : ""}
+                      复测 #{r.retest_id} · {r.state}
+                      {r.conversation_id ? ` · 会话 #${r.conversation_id}` : ""}
                     </span>
                   )}
                 </div>
@@ -637,10 +649,15 @@ export default function FindingsPage() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setBatchRetestOpen(false)} disabled={batchRetestBusy}>关闭</Button>
+            <Button variant="outline" onClick={() => setBatchRetestOpen(false)} disabled={batchRetestBusy}>
+              关闭
+            </Button>
             <Button
               onClick={() => {
-                const ids = [...selectedIds].map(Number).filter((n) => Number.isFinite(n) && n > 0).slice(0, 20);
+                const ids = [...selectedIds]
+                  .map(Number)
+                  .filter((n) => Number.isFinite(n) && n > 0)
+                  .slice(0, 20);
                 if (ids.length === 0) {
                   toast.error("请先勾选发现");
                   return;
@@ -651,7 +668,11 @@ export default function FindingsPage() {
                   .then((r) => {
                     setBatchRetestResults(r.items);
                     const failed = r.items.filter((it) => it.error).length;
-                    toast.success(failed > 0 ? `已提交 ${r.items.length - failed} 条，${failed} 条失败` : `已提交 ${r.items.length} 条复测`);
+                    toast.success(
+                      failed > 0
+                        ? `已提交 ${r.items.length - failed} 条，${failed} 条失败`
+                        : `已提交 ${r.items.length} 条复测`,
+                    );
                   })
                   .catch((e: Error) => toast.error(`批量复测失败：${e.message}`))
                   .finally(() => setBatchRetestBusy(false));

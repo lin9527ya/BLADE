@@ -24,6 +24,7 @@ import { AssetImportDialog } from "@/components/asset-import-dialog";
 import { CompanyKnowledgeDialog } from "@/components/company-knowledge-dialog";
 import { CopyLinkButton } from "@/components/copy-link-button";
 import { FofaSearchDialog } from "@/components/fofa-search-dialog";
+import { PageHeader } from "@/components/page-sections";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,6 +42,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ViewportFill } from "@/components/viewport-fill";
 import { api } from "@/lib/api";
 import type { Asset, Company } from "@/lib/types";
 import { readUrlView, useUrlViewPopState, useUrlViewSync } from "@/lib/url-view";
@@ -393,12 +395,10 @@ export default function AssetsPage() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">资产</h1>
-        </div>
-        <div className="flex items-center gap-3">
+    <ViewportFill className="gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PageHeader title="资产" className="min-w-40 flex-1" />
+        <div className="flex flex-wrap items-center gap-2">
           <CopyLinkButton />
           <span className="text-muted-foreground text-sm">
             共 <span className="tabular-nums">{totalAssets}</span> 项资产
@@ -684,6 +684,6 @@ export default function AssetsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </ViewportFill>
   );
 }

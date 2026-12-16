@@ -5,6 +5,8 @@ import * as React from "react";
 import { CheckIcon, CopyIcon, Loader2Icon, RadioIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { TablePagination } from "@/components/table-pagination";
 import {
   AlertDialog,
@@ -22,6 +24,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ViewportFill } from "@/components/viewport-fill";
 import { api } from "@/lib/api";
 import type { LLMRecordDetail, LLMRecordItem, LLMTask } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -268,14 +271,15 @@ export function LLMRecordsPanel() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <RadioIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl tracking-tight">LLM 录制</h1>
-          <Badge variant="secondary">{total}</Badge>
-        </div>
-      </div>
+      <PanelHeader
+        icon={<RadioIcon />}
+        title={
+          <span className="flex items-center gap-2">
+            LLM 录制
+            <Badge variant="secondary">{total}</Badge>
+          </span>
+        }
+      />
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -371,7 +375,7 @@ export function LLMRecordsPanel() {
       </div>
 
       {/* History table + inline detail (Burp-style split) */}
-      <div className="flex h-[calc(100dvh-19rem)] min-h-[420px] flex-col gap-3">
+      <ViewportFill className="gap-3">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
@@ -397,8 +401,13 @@ export function LLMRecordsPanel() {
                   </TableRow>
                 ) : records.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={9} className="py-12 text-center text-muted-foreground text-sm">
-                      暂无 LLM 调用记录
+                    <TableCell colSpan={9} className="p-0">
+                      <EmptyState
+                        className="border-0 py-8"
+                        icon={<RadioIcon />}
+                        title="暂无 LLM 调用记录"
+                        description="调整筛选条件，或等待新的模型调用。"
+                      />
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -561,7 +570,7 @@ export function LLMRecordsPanel() {
             </div>
           </Card>
         )}
-      </div>
+      </ViewportFill>
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>

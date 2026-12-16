@@ -40,7 +40,7 @@ export function SectionNav({
   return (
     <nav
       aria-label={ariaLabel}
-      className="sticky top-0 z-10 -mx-4 flex gap-1 overflow-x-auto bg-background/95 px-4 py-2 backdrop-blur md:-mx-6 md:px-6 lg:mx-0 lg:w-44 lg:shrink-0 lg:flex-col lg:gap-0.5 lg:self-start lg:overflow-visible lg:bg-transparent lg:px-0 lg:py-0 lg:backdrop-blur-none"
+      className="no-scrollbar sticky top-0 z-10 -mx-4 flex gap-1 overflow-x-auto bg-background/95 px-4 py-2 backdrop-blur md:-mx-6 md:px-6 lg:mx-0 lg:w-44 lg:shrink-0 lg:flex-col lg:gap-0.5 lg:self-start lg:overflow-visible lg:bg-transparent lg:px-0 lg:py-0 lg:backdrop-blur-none [html[data-navbar-style=sticky]_&]:top-12"
     >
       {sections.map((sec) => (
         <button
@@ -68,6 +68,62 @@ export function SectionNav({
   );
 }
 
+/** PageHeader：全页唯一的 h1（图标 + 标题 + 说明 + 右侧操作区）；窄屏操作区自动换行。 */
+export function PageHeader({
+  icon,
+  title,
+  description,
+  actions,
+  className,
+}: {
+  icon?: React.ReactNode;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  actions?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-wrap items-start justify-between gap-3", className)}>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <h1 className="flex min-w-0 items-center gap-2 font-semibold text-xl tracking-tight">
+          {icon ? <span className="shrink-0 text-muted-foreground [&>svg]:size-5">{icon}</span> : null}
+          <span className="min-w-0 truncate">{title}</span>
+        </h1>
+        {description ? <p className="text-muted-foreground text-sm leading-relaxed">{description}</p> : null}
+      </div>
+      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+    </div>
+  );
+}
+
+/** PanelHeader：工作台分区内的二级标题（面板一律 h2，页面只保留一个 h1）。 */
+export function PanelHeader({
+  icon,
+  title,
+  description,
+  actions,
+  className,
+}: {
+  icon?: React.ReactNode;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  actions?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-wrap items-start justify-between gap-3", className)}>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <h2 className="flex min-w-0 items-center gap-2 font-semibold text-lg tracking-tight">
+          {icon ? <span className="shrink-0 text-muted-foreground [&>svg]:size-5">{icon}</span> : null}
+          <span className="min-w-0 truncate">{title}</span>
+        </h2>
+        {description ? <p className="text-muted-foreground text-sm leading-relaxed">{description}</p> : null}
+      </div>
+      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+    </div>
+  );
+}
+
 /** PageShell：两栏骨架 + 内容列（页标题由调用方放进内容列顶部）。 */
 export function PageShell({ nav, children }: { nav: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -83,7 +139,7 @@ export function Section({ title, hint, children }: { title: string; hint?: strin
   return (
     <section className="flex flex-col gap-8">
       <div className="flex flex-col gap-1">
-        <h2 className="font-semibold text-xl tracking-tight">{title}</h2>
+        <h2 className="font-semibold text-lg tracking-tight">{title}</h2>
         {hint && <p className="text-muted-foreground text-sm leading-relaxed">{hint}</p>}
       </div>
       {children}

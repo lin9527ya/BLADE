@@ -19,7 +19,9 @@ import {
 import { buildTree, fmtTime } from "@/app/(main)/system/skills/_components/skills-helpers";
 import { SkillsOverview } from "@/app/(main)/system/skills/_components/skills-overview";
 import { useSkillsState } from "@/app/(main)/system/skills/_components/use-skills-state";
+import { EmptyState } from "@/components/empty-state";
 import { Markdown } from "@/components/markdown";
+import { PanelHeader } from "@/components/page-sections";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -48,6 +50,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { ViewportFill } from "@/components/viewport-fill";
 import { cn } from "@/lib/utils";
 
 export function SkillsPanel() {
@@ -112,43 +115,44 @@ export function SkillsPanel() {
   } = useSkillsState();
 
   return (
-    <div className="flex h-[calc(100dvh-14rem)] min-h-[420px] flex-col overflow-hidden">
-      <div className="flex items-center gap-3 border-b px-0 py-2.5">
-        <div className="flex flex-col gap-0.5">
-          <h1 className="font-semibold text-sm leading-tight">Skill</h1>
-          <p className="text-muted-foreground text-xs">技能库 · agentskills.io 规范 · 按 Agent 授权可见</p>
-        </div>
-        {/* 缺口清单：agent 点名调用、但库里没有的 skill —— 直接是该补什么的依据。 */}
-        {missing.length > 0 && (
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button size="sm" variant="outline" className="ml-auto">
-                <AlertTriangleIcon className="size-3.5 text-amber-500" />
-                {missing.length} 个未命中调用
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-80">
-              <p className="mb-2 text-muted-foreground text-xs">
-                Agent 点名调用、但技能库里不存在的 skill。按被点名次数排序。
-              </p>
-              <div className="space-y-1">
-                {missing.map((m) => (
-                  <div key={m.skill} className="flex items-center gap-2 text-sm">
-                    <code className="min-w-0 flex-1 truncate font-mono text-xs" title={m.skill}>
-                      {m.skill}
-                    </code>
-                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{m.calls} 次</span>
-                    <span className="shrink-0 text-muted-foreground text-xs">{fmtTime(m.last_used)}</span>
-                  </div>
-                ))}
-              </div>
-            </PopoverContent>
-          </Popover>
-        )}
-      </div>
-      <div className="flex flex-1 overflow-hidden">
+    <ViewportFill className="overflow-hidden">
+      <PanelHeader
+        className="border-b py-2.5"
+        title="技能"
+        description="技能库 · agentskills.io 规范 · 按 Agent 授权可见"
+        actions={
+          /* 缺口清单：agent 点名调用、但库里没有的 skill —— 直接是该补什么的依据。 */
+          missing.length > 0 ? (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button size="sm" variant="outline">
+                  <AlertTriangleIcon className="size-3.5 text-amber-500" />
+                  {missing.length} 个未命中调用
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-80">
+                <p className="mb-2 text-muted-foreground text-xs">
+                  Agent 点名调用、但技能库里不存在的 skill。按被点名次数排序。
+                </p>
+                <div className="space-y-1">
+                  {missing.map((m) => (
+                    <div key={m.skill} className="flex items-center gap-2 text-sm">
+                      <code className="min-w-0 flex-1 truncate font-mono text-xs" title={m.skill}>
+                        {m.skill}
+                      </code>
+                      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{m.calls} 次</span>
+                      <span className="shrink-0 text-muted-foreground text-xs">{fmtTime(m.last_used)}</span>
+                    </div>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          ) : undefined
+        }
+      />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* ── 左侧文件树 ── */}
-        <div className="flex w-64 shrink-0 flex-col border-r">
+        <div className="flex w-56 shrink-0 flex-col border-r sm:w-64">
           <div className="flex flex-col gap-2 border-b p-2">
             <Button size="sm" variant="outline" className="w-full" onClick={() => setNewOpen(true)}>
               <PlusIcon className="size-3.5" />
@@ -339,16 +343,32 @@ export function SkillsPanel() {
                 );
               })}
 
-              {skills.length === 0 && <p className="p-3 text-muted-foreground text-xs">暂无 Skill，点击「新建」开始</p>}
+              {skills.length === 0 && (
+                <EmptyState
+                  className="m-2 border-0 p-3 py-6"
+                  icon={<FolderIcon />}
+                  title="暂无 Skill"
+                  description="点击左侧「新建 Skill」开始。"
+                />
+              )}
               {skills.length > 0 && filteredSkills.length === 0 && (
-                <p className="p-3 text-muted-foreground text-xs">没有匹配「{skillQuery}」的技能。</p>
+                <EmptyState
+                  className="m-2 border-0 p-3 py-6"
+                  icon={<SearchIcon />}
+                  title={`没有匹配「${skillQuery}」的技能`}
+                  action={
+                    <Button size="sm" variant="outline" onClick={() => setSkillQuery("")}>
+                      清空搜索
+                    </Button>
+                  }
+                />
               )}
             </div>
           </ScrollArea>
         </div>
 
         {/* ── 右侧面板 ── */}
-        <div className="flex flex-1 flex-col overflow-auto p-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
           {!selected && (
             <SkillsOverview
               skills={skills}
@@ -758,6 +778,6 @@ export function SkillsPanel() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </ViewportFill>
   );
 }

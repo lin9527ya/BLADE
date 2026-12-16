@@ -13,6 +13,8 @@ import {
   SearchIcon,
 } from "lucide-react";
 
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
@@ -410,25 +412,23 @@ export function BroadcastPanel() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
-            <RadioIcon className="size-5 text-primary" />
-            全局播报
-          </h1>
-          <p className="text-muted-foreground text-sm">跨全部任务的探索流水，点击一条可直接打开对应会话</p>
-        </div>
-        <div className="flex items-center gap-3 text-muted-foreground text-sm">
-          <span className="tabular-nums">{loading ? "加载中…" : `${items.length} / ${total} 条`}</span>
-          <span className="flex items-center gap-2">
-            {live ? (sseLive ? "SSE 实时" : "轮询") : "已暂停"}
-            <Switch checked={live} onCheckedChange={setLive} aria-label="实时刷新" />
-          </span>
-          <Button variant="outline" size="icon" className="size-8" onClick={manualRefresh} disabled={loading}>
-            {loading ? <Spinner /> : <RefreshCwIcon />}
-          </Button>
-        </div>
-      </div>
+      <PanelHeader
+        icon={<RadioIcon />}
+        title="全局播报"
+        description="跨全部任务的探索流水，点击一条可直接打开对应会话"
+        actions={
+          <div className="flex items-center gap-3 text-muted-foreground text-sm">
+            <span className="tabular-nums">{loading ? "加载中…" : `${items.length} / ${total} 条`}</span>
+            <span className="flex items-center gap-2">
+              {live ? (sseLive ? "SSE 实时" : "轮询") : "已暂停"}
+              <Switch checked={live} onCheckedChange={setLive} aria-label="实时刷新" />
+            </span>
+            <Button variant="outline" size="icon" className="size-8" onClick={manualRefresh} disabled={loading}>
+              {loading ? <Spinner /> : <RefreshCwIcon />}
+            </Button>
+          </div>
+        }
+      />
 
       <Card className="gap-0 overflow-hidden py-0">
         <CardHeader className="gap-3 border-b px-4 py-4 md:px-6">
@@ -584,7 +584,12 @@ export function BroadcastPanel() {
         <CardContent className="p-0">
           {error && <div className="border-b bg-destructive/5 px-4 py-2 text-destructive text-sm md:px-6">{error}</div>}
           {items.length === 0 && !loading ? (
-            <div className="px-4 py-16 text-center text-muted-foreground text-sm">没有匹配的播报</div>
+            <EmptyState
+              className="border-0 py-10"
+              icon={<RadioIcon />}
+              title="没有匹配的播报"
+              description="调整筛选条件或等待新的探索流水。"
+            />
           ) : (
             <div>
               {items.map((item) => (

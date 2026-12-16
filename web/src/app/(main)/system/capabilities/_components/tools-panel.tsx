@@ -6,6 +6,8 @@ import { PlusIcon, SearchIcon } from "lucide-react";
 
 import { CustomToolDialog } from "@/app/(main)/system/tools/_components/custom-tool-dialog";
 import { ToolEditor, ToolGridCard } from "@/app/(main)/system/tools/_components/tool-editor";
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -66,21 +68,21 @@ export function ToolsPanel() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">工具</h1>
-          <p className="text-muted-foreground text-sm">系统工具的描述/绑定，以及自定义工具(command/script/http)</p>
-        </div>
-        <div className="relative w-64">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="h-8 pl-8 text-sm"
-            placeholder="搜索工具名、描述、Agent…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-      </div>
+      <PanelHeader
+        title="工具"
+        description="系统工具的描述/绑定，以及自定义工具(command/script/http)"
+        actions={
+          <div className="relative w-64 max-w-full">
+            <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              className="h-8 pl-8 text-sm"
+              placeholder="搜索工具名、描述、Agent…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+        }
+      />
 
       <Tabs defaultValue="system">
         <TabsList>
@@ -100,9 +102,20 @@ export function ToolsPanel() {
             </CardHeader>
             <CardContent>
               {systemTools.length === 0 ? (
-                <p className="py-6 text-center text-muted-foreground text-sm">
-                  {query.trim() ? "没有匹配的系统工具" : "（暂无系统工具，等待后端 seed）"}
-                </p>
+                <EmptyState
+                  icon={<SearchIcon />}
+                  title={query.trim() ? "没有匹配的系统工具" : "暂无系统工具"}
+                  description={
+                    query.trim() ? "换个关键词试试，或清空搜索查看全部系统工具。" : "等待后端 seed 后会显示在这里。"
+                  }
+                  action={
+                    query.trim() ? (
+                      <Button size="sm" variant="outline" onClick={() => setQuery("")}>
+                        清空搜索
+                      </Button>
+                    ) : null
+                  }
+                />
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {systemTools.map((t) => (
@@ -133,9 +146,26 @@ export function ToolsPanel() {
             </CardHeader>
             <CardContent>
               {customTools.length === 0 ? (
-                <p className="py-6 text-center text-muted-foreground text-sm">
-                  {query.trim() ? "没有匹配的自定义工具" : "（暂无自定义工具，点击右上角「新建自定义工具」）"}
-                </p>
+                <EmptyState
+                  icon={<PlusIcon />}
+                  title={query.trim() ? "没有匹配的自定义工具" : "还没有自定义工具"}
+                  description={
+                    query.trim()
+                      ? "换个关键词试试，或清空搜索查看全部自定义工具。"
+                      : "支持 shell / command / script / http 四种类型。"
+                  }
+                  action={
+                    query.trim() ? (
+                      <Button size="sm" variant="outline" onClick={() => setQuery("")}>
+                        清空搜索
+                      </Button>
+                    ) : (
+                      <Button size="sm" onClick={() => setCustomEdit("new")}>
+                        <PlusIcon /> 新建自定义工具
+                      </Button>
+                    )
+                  }
+                />
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {customTools.map((t) => (

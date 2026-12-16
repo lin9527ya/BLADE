@@ -5,6 +5,8 @@ import * as React from "react";
 import { RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -140,54 +142,51 @@ export function CoveragePanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
-            <ShieldCheckIcon className="size-5" /> 覆盖与检测
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            只统计已标注 ATT&CK 技术的意图与检测记录；不计算覆盖率，「无法判定」独立存在。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={mode}
-            onValueChange={(v) => {
-              setMode(v as "task" | "campaign");
-              setScopeId("");
-            }}
-          >
-            <SelectTrigger className="w-28">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="task">按任务</SelectItem>
-              <SelectItem value="campaign">按战役</SelectItem>
-            </SelectContent>
-          </Select>
-          <Select value={scopeId} onValueChange={setScopeId}>
-            <SelectTrigger className="w-64">
-              <SelectValue placeholder={mode === "task" ? "选择任务" : "选择战役"} />
-            </SelectTrigger>
-            <SelectContent>
-              {mode === "task"
-                ? tasks.map((t) => (
-                    <SelectItem key={t.id} value={String(t.id)}>
-                      {t.name?.trim() || t.description}
-                    </SelectItem>
-                  ))
-                : campaigns.map((c) => (
-                    <SelectItem key={c.id} value={String(c.id)}>
-                      {c.name}
-                    </SelectItem>
-                  ))}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading || !scopeId}>
-            <RefreshCwIcon /> 刷新
-          </Button>
-        </div>
-      </div>
+      <PanelHeader
+        icon={<ShieldCheckIcon />}
+        title="覆盖与检测"
+        description="只统计已标注 ATT&CK 技术的意图与检测记录；不计算覆盖率，「无法判定」独立存在。"
+        actions={
+          <>
+            <Select
+              value={mode}
+              onValueChange={(v) => {
+                setMode(v as "task" | "campaign");
+                setScopeId("");
+              }}
+            >
+              <SelectTrigger className="w-28">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="task">按任务</SelectItem>
+                <SelectItem value="campaign">按战役</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={scopeId} onValueChange={setScopeId}>
+              <SelectTrigger className="w-48 sm:w-64">
+                <SelectValue placeholder={mode === "task" ? "选择任务" : "选择战役"} />
+              </SelectTrigger>
+              <SelectContent>
+                {mode === "task"
+                  ? tasks.map((t) => (
+                      <SelectItem key={t.id} value={String(t.id)}>
+                        {t.name?.trim() || t.description}
+                      </SelectItem>
+                    ))
+                  : campaigns.map((c) => (
+                      <SelectItem key={c.id} value={String(c.id)}>
+                        {c.name}
+                      </SelectItem>
+                    ))}
+              </SelectContent>
+            </Select>
+            <Button variant="outline" size="sm" onClick={load} disabled={loading || !scopeId}>
+              <RefreshCwIcon /> 刷新
+            </Button>
+          </>
+        }
+      />
 
       <Tabs defaultValue="coverage">
         <TabsList>
@@ -219,8 +218,13 @@ export function CoveragePanel() {
                   </TableRow>
                 ) : !coverage || coverage.techniques.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                      {scopeId ? "还没有已标注技术的意图或检测记录。" : "先选择任务或战役。"}
+                    <TableCell colSpan={7} className="p-0">
+                      <EmptyState
+                        className="border-0 py-8"
+                        icon={<ShieldCheckIcon />}
+                        title={scopeId ? "还没有标注技术的意图或检测记录" : "先选择任务或战役"}
+                        description={scopeId ? "录入检测记录或给意图标注 ATT&CK 技术后会显示在这里。" : undefined}
+                      />
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -328,11 +332,13 @@ export function CoveragePanel() {
               <TableBody>
                 {!matrix || matrix.rows.length === 0 ? (
                   <TableRow>
-                    <TableCell
-                      colSpan={matrixTechniques.length + 1}
-                      className="py-10 text-center text-muted-foreground"
-                    >
-                      {scopeId ? "没有可展示的检测矩阵数据。" : "先选择任务或战役。"}
+                    <TableCell colSpan={matrixTechniques.length + 1} className="p-0">
+                      <EmptyState
+                        className="border-0 py-8"
+                        icon={<ShieldCheckIcon />}
+                        title={scopeId ? "没有可展示的检测矩阵数据" : "先选择任务或战役"}
+                        description={scopeId ? "录入检测记录后会显示资产 × 技术的矩阵。" : undefined}
+                      />
                     </TableCell>
                   </TableRow>
                 ) : (

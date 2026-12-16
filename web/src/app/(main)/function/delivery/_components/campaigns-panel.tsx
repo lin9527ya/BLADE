@@ -6,7 +6,8 @@ import { DownloadIcon, FolderKanbanIcon, PlusIcon, RefreshCwIcon, Trash2Icon } f
 import { toast } from "sonner";
 
 import { CostBudgetDialog } from "@/components/cost-budget-dialog";
-import { Field } from "@/components/page-sections";
+import { EmptyState } from "@/components/empty-state";
+import { Field, PanelHeader } from "@/components/page-sections";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -20,6 +21,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ViewportFill } from "@/components/viewport-fill";
 import { api } from "@/lib/api";
 import type {
   Campaign,
@@ -250,31 +252,38 @@ export function CampaignsPanel() {
   const candidates = tasks.filter((t) => !memberIds.includes(Number(t.id)));
 
   return (
-    <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">战役</h1>
-          <p className="text-muted-foreground text-sm">
+    <ViewportFill className="gap-4">
+      <PanelHeader
+        title="战役"
+        description={
+          <>
             一次作业 = 一个客户 + 若干任务。这里看的是这轮作业<b>总共</b>拿到了什么。
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
-            <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} /> 刷新
-          </Button>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <PlusIcon className="size-4" /> 新建战役
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
+              <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} /> 刷新
+            </Button>
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <PlusIcon className="size-4" /> 新建战役
+            </Button>
+          </>
+        }
+      />
 
       <div className="min-h-0 flex-1 overflow-auto">
         {rows.length === 0 ? (
-          <Card className="py-0">
-            <CardContent className="py-12 text-center text-muted-foreground text-sm">
-              还没有战役。把同一轮作业下的任务归到一起，就能在这里看到汇总的战果与技术覆盖。
-            </CardContent>
-          </Card>
+          <EmptyState
+            icon={<FolderKanbanIcon />}
+            title="还没有战役"
+            description="把同一轮作业下的任务归到一起，就能在这里看到汇总的战果与技术覆盖。"
+            action={
+              <Button size="sm" onClick={() => setCreateOpen(true)}>
+                <PlusIcon className="size-4" /> 新建战役
+              </Button>
+            }
+          />
         ) : (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {rows.map((c) => (
@@ -737,6 +746,6 @@ export function CampaignsPanel() {
           scopeName={summary.campaign.name}
         />
       ) : null}
-    </div>
+    </ViewportFill>
   );
 }

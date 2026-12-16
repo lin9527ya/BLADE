@@ -5,6 +5,8 @@ import * as React from "react";
 import { MessageSquare, PencilIcon, PlusIcon, RefreshCwIcon, SendIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -264,16 +266,11 @@ export function IMPanel() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="flex items-center gap-2 text-xl font-semibold">
-            <MessageSquare className="size-5" /> IM 控制
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            通过钉钉 Stream / 飞书长连接在手机上创建、查看、暂停/继续和编辑任务。BLADE 仍只监听本机。
-          </p>
-        </div>
-      </div>
+      <PanelHeader
+        icon={<MessageSquare />}
+        title="IM 控制"
+        description="通过钉钉 Stream / 飞书长连接在手机上创建、查看、暂停/继续和编辑任务。BLADE 仍只监听本机。"
+      />
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
@@ -289,11 +286,11 @@ export function IMPanel() {
             </Button>
           </div>
           {connections.length === 0 && (
-            <Card>
-              <CardContent className="text-muted-foreground p-6 text-sm">
-                还没有连接。新增一个钉钉或飞书应用后，长连接会自动建立。
-              </CardContent>
-            </Card>
+            <EmptyState
+              icon={<MessageSquare />}
+              title="还没有连接"
+              description="新增一个钉钉或飞书应用后，长连接会自动建立。"
+            />
           )}
           {connections.map((c) => (
             <Card key={c.id}>
@@ -337,11 +334,11 @@ export function IMPanel() {
             </Button>
           </div>
           {users.length === 0 && (
-            <Card>
-              <CardContent className="text-muted-foreground p-6 text-sm">
-                还没有允许用户。未登记的用户发消息只会留审计，不会执行任何操作。
-              </CardContent>
-            </Card>
+            <EmptyState
+              icon={<MessageSquare />}
+              title="还没有允许用户"
+              description="未登记的用户发消息只会留审计，不会执行任何操作。"
+            />
           )}
           {users.map((u) => (
             <Card key={u.id}>
@@ -413,8 +410,13 @@ export function IMPanel() {
                   ))}
                   {messages.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="text-muted-foreground p-6 text-center">
-                        还没有消息。
+                      <td colSpan={6} className="p-0">
+                        <EmptyState
+                          className="border-0 py-8"
+                          icon={<MessageSquare />}
+                          title="还没有消息"
+                          description="IM 收到或发出的消息会显示在这里。"
+                        />
                       </td>
                     </tr>
                   )}

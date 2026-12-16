@@ -6,6 +6,8 @@ import { useSearchParams } from "next/navigation";
 
 import { BarChart3Icon, Loader2Icon, SearchIcon, ShieldCheckIcon, TerminalIcon } from "lucide-react";
 
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader, PanelHeader } from "@/components/page-sections";
 import { TablePagination } from "@/components/table-pagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +17,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ViewportFill } from "@/components/viewport-fill";
+import { PanelSkeleton } from "@/components/workbench";
 import { api } from "@/lib/api";
 import type { CommandRecord, ToolStat } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -53,7 +57,13 @@ const CMD_MAX_LEN = 80;
 
 export type CommandsViewMode = "commands" | "verification";
 
-function CommandsWorkbenchInner({ initialView = "commands" }: { initialView?: CommandsViewMode }) {
+function CommandsWorkbenchInner({
+  initialView = "commands",
+  embedded = false,
+}: {
+  initialView?: CommandsViewMode;
+  embedded?: boolean;
+}) {
   const searchParams = useSearchParams();
   const viewParam = searchParams.get("view");
   const [view, setView] = React.useState<CommandsViewMode>(
@@ -151,37 +161,36 @@ function CommandsWorkbenchInner({ initialView = "commands" }: { initialView?: Co
   const statsTotal = stats.reduce((n, s) => n + s.total, 0);
   const statsErrors = stats.reduce((n, s) => n + s.errors, 0);
   const statsMax = stats.reduce((n, s) => Math.max(n, s.total), 0);
+  const Header = embedded ? PanelHeader : PageHeader;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            {view === "commands" ? (
-              <TerminalIcon className="h-5 w-5 text-muted-foreground" />
-            ) : (
-              <ShieldCheckIcon className="h-5 w-5 text-muted-foreground" />
-            )}
-            <h1 className="font-semibold text-xl tracking-tight">工具执行</h1>
+      <Header
+        icon={view === "commands" ? <TerminalIcon /> : <ShieldCheckIcon />}
+        title={
+          <span className="flex items-center gap-2">
+            工具执行
             <Badge variant="secondary">{view === "commands" ? total : (verificationTotal ?? "—")}</Badge>
-          </div>
-          {view === "verification" && (
-            <p className="mt-1 text-muted-foreground text-xs">
-              按工具执行状态、退出码与输出尾部汇总（原验证台账视图；凭据复核与发现复测仍在各自页面）。
-            </p>
-          )}
-        </div>
-        <Tabs value={view} onValueChange={handleViewChange}>
-          <TabsList>
-            <TabsTrigger value="commands">
-              <TerminalIcon className="size-3.5" /> 执行明细
-            </TabsTrigger>
-            <TabsTrigger value="verification">
-              <ShieldCheckIcon className="size-3.5" /> 验证视角
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
+          </span>
+        }
+        description={
+          view === "verification"
+            ? "按工具执行状态、退出码与输出尾部汇总（原验证台账视图；凭据复核与发现复测仍在各自页面）。"
+            : undefined
+        }
+        actions={
+          <Tabs value={view} onValueChange={handleViewChange}>
+            <TabsList>
+              <TabsTrigger value="commands">
+                <TerminalIcon className="size-3.5" /> 执行明细
+              </TabsTrigger>
+              <TabsTrigger value="verification">
+                <ShieldCheckIcon className="size-3.5" /> 验证视角
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        }
+      />
 
       {view === "verification" ? (
         <VerificationLedgerPanel onTotalChange={setVerificationTotal} />
@@ -230,7 +239,7 @@ function CommandsWorkbenchInner({ initialView = "commands" }: { initialView?: Co
             />
           </div>
 
-          <div className="flex h-[calc(100vh-14.5rem)] min-h-0 flex-col">
+          <ViewportFill>
             <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
               <div className="min-h-0 flex-1 overflow-auto">
                 <Table>
@@ -253,8 +262,13 @@ function CommandsWorkbenchInner({ initialView = "commands" }: { initialView?: Co
                       </TableRow>
                     ) : commands.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={6} className="py-12 text-center text-muted-foreground text-sm">
-                          暂无工具执行记录
+                        <TableCell colSpan={6} className="p-0">
+                          <EmptyState
+                            className="border-0 py-8"
+                            icon={<TerminalIcon />}
+                            title="暂无工具执行记录"
+                            description="worker 调用工具后会显示在这里。"
+                          />
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -303,7 +317,7 @@ function CommandsWorkbenchInner({ initialView = "commands" }: { initialView?: Co
                 </Table>
               </div>
             </Card>
-          </div>
+          </ViewportFill>
         </>
       )}
 
@@ -425,10 +439,16 @@ function CommandsWorkbenchInner({ initialView = "commands" }: { initialView?: Co
   );
 }
 
-export function CommandsWorkbench({ initialView = "commands" }: { initialView?: CommandsViewMode }) {
+export function CommandsWorkbench({
+  initialView = "commands",
+  embedded = false,
+}: {
+  initialView?: CommandsViewMode;
+  embedded?: boolean;
+}) {
   return (
-    <React.Suspense fallback={null}>
-      <CommandsWorkbenchInner initialView={initialView} />
+    <React.Suspense fallback={<PanelSkeleton />}>
+      <CommandsWorkbenchInner initialView={initialView} embedded={embedded} />
     </React.Suspense>
   );
 }

@@ -4,8 +4,9 @@ import * as React from "react";
 
 import { useSearchParams } from "next/navigation";
 
-import { PageShell, SectionNav } from "@/components/page-sections";
+import { PageHeader, PageShell, SectionNav } from "@/components/page-sections";
 import { Button } from "@/components/ui/button";
+import { WorkbenchSkeleton } from "@/components/workbench";
 
 import { AdvancedSection } from "./advanced-section";
 import { ApiTokensSection } from "./api-tokens-section";
@@ -86,10 +87,7 @@ function SettingsWorkbenchInner({ initialSection }: { initialSection?: SectionId
     <PageShell
       nav={<SectionNav sections={SECTIONS} active={section} onChange={handleSectionChange} ariaLabel="设置分区" />}
     >
-      <div>
-        <h1 className="font-semibold text-xl tracking-tight">系统配置</h1>
-        <p className="text-muted-foreground text-sm">全局运行时开关与访问令牌</p>
-      </div>
+      <PageHeader title="系统配置" description="全局运行时开关与访问令牌" />
       {renderSectionContent()}
     </PageShell>
   );
@@ -97,7 +95,7 @@ function SettingsWorkbenchInner({ initialSection }: { initialSection?: SectionId
 
 export function SettingsWorkbench({ initialSection }: { initialSection?: SectionId }) {
   return (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<WorkbenchSkeleton />}>
       <SettingsWorkbenchInner initialSection={initialSection} />
     </React.Suspense>
   );

@@ -2,10 +2,9 @@
 
 import * as React from "react";
 
-import { useSearchParams } from "next/navigation";
-
 import { ApprovalRecords } from "@/components/approval-records";
-import { PageShell, Section, SectionNav } from "@/components/page-sections";
+import { PageHeader, PageShell, Section, SectionNav } from "@/components/page-sections";
+import { useWorkbenchTab } from "@/components/workbench";
 import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
 
@@ -29,14 +28,12 @@ const SECTIONS = [
 
 type SectionId = (typeof SECTIONS)[number]["id"];
 
-function isSectionId(v: string): v is SectionId {
-  return SECTIONS.some((s) => s.id === v);
-}
-
 export function InterceptWorkbench({ initialSection }: { initialSection?: SectionId }) {
-  const params = useSearchParams();
-  const tabParam = params?.get("tab") ?? "";
-  const [active, setActive] = React.useState<SectionId>(isSectionId(tabParam) ? tabParam : (initialSection ?? "rules"));
+  const [active, setActive] = useWorkbenchTab({
+    sections: SECTIONS,
+    initialSection,
+    defaultSection: "rules",
+  });
   // 待审批条数：与侧栏红点同一个数据源，进页面先拉一次、之后每 10s 刷一次。
   const [pending, setPending] = React.useState(0);
 
@@ -51,11 +48,6 @@ export function InterceptWorkbench({ initialSection }: { initialSection?: Sectio
     10000,
     [],
   );
-
-  // 深链：?tab=xxx 变化时切过去（静态导出下由外层 Suspense 兜住 useSearchParams）。
-  React.useEffect(() => {
-    if (isSectionId(tabParam)) setActive(tabParam);
-  }, [tabParam]);
 
   const navSections = SECTIONS.map((s) => ({
     ...s,
@@ -73,12 +65,10 @@ export function InterceptWorkbench({ initialSection }: { initialSection?: Sectio
         />
       }
     >
-      <div className="flex flex-col gap-1">
-        <h1 className="font-semibold text-xl tracking-tight">拦截与审批</h1>
-        <p className="text-muted-foreground text-sm">
-          工具调用前先按拦截规则匹配；未命中的可交模型兜底判定，需要人裁决的进审批记录
-        </p>
-      </div>
+      <PageHeader
+        title="拦截与审批"
+        description="工具调用前先按拦截规则匹配；未命中的可交模型兜底判定，需要人裁决的进审批记录"
+      />
 
       {active === "rules" && (
         <Section

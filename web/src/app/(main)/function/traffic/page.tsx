@@ -19,8 +19,10 @@ import {
 import { toast } from "sonner";
 
 import { CopyLinkButton } from "@/components/copy-link-button";
+import { EmptyState } from "@/components/empty-state";
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
+import { PageHeader } from "@/components/page-sections";
 import { TablePagination } from "@/components/table-pagination";
 import { TrafficBlobBar } from "@/components/traffic-evidence-viewer";
 import {
@@ -45,6 +47,7 @@ import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ViewportFill } from "@/components/viewport-fill";
 import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
 import { trafficSourceLabel } from "@/lib/mobile-utils";
@@ -499,44 +502,44 @@ export default function TrafficPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">流量</h1>
-          <p className="text-muted-foreground text-sm">全局录制代理 · 所有 HTTP 往来</p>
-        </div>
-        <div className="flex items-center gap-3 text-sm">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setMobileModalOpen(true);
-              void api
-                .trafficMobileSetup()
-                .then(setMobileSetup)
-                .catch((e: Error) => toast.error(e.message));
-            }}
-          >
-            <SmartphoneIcon className="size-3.5" />
-            移动端接入 / CA 证书
-          </Button>
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium text-xs",
-              traffic?.enabled
-                ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                : "border-transparent bg-muted text-muted-foreground",
-            )}
-          >
-            <RadioTowerIcon className="size-3.5" />
-            {traffic?.enabled ? "录制中" : "已停用"}
-          </span>
-          {traffic?.proxy && <span className="font-mono text-muted-foreground text-xs">{traffic.proxy}</span>}
-          <CopyLinkButton />
-          <span className="text-muted-foreground text-xs">
-            共 <span className="tabular-nums">{traffic?.count ?? 0}</span> 条
-          </span>
-        </div>
-      </div>
+      <PageHeader
+        title="流量"
+        description="全局录制代理 · 所有 HTTP 往来"
+        actions={
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setMobileModalOpen(true);
+                void api
+                  .trafficMobileSetup()
+                  .then(setMobileSetup)
+                  .catch((e: Error) => toast.error(e.message));
+              }}
+            >
+              <SmartphoneIcon className="size-3.5" />
+              移动端接入 / CA 证书
+            </Button>
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium text-xs",
+                traffic?.enabled
+                  ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                  : "border-transparent bg-muted text-muted-foreground",
+              )}
+            >
+              <RadioTowerIcon className="size-3.5" />
+              {traffic?.enabled ? "录制中" : "已停用"}
+            </span>
+            {traffic?.proxy && <span className="font-mono text-muted-foreground text-xs">{traffic.proxy}</span>}
+            <CopyLinkButton />
+            <span className="text-muted-foreground text-xs">
+              共 <span className="tabular-nums">{traffic?.count ?? 0}</span> 条
+            </span>
+          </div>
+        }
+      />
 
       {pinningAlerts.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
@@ -859,7 +862,7 @@ export default function TrafficPage() {
         ) : null}
       </div>
       {/* History table */}
-      <div className="flex h-[calc(100vh-15rem)] min-h-0 flex-col">
+      <ViewportFill>
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
@@ -971,8 +974,19 @@ export default function TrafficPage() {
                 ))}
                 {exchanges.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-muted-foreground text-sm">
-                      {traffic === null ? "加载中…" : "没有匹配的流量。"}
+                    <TableCell colSpan={8} className="p-0">
+                      {traffic === null ? (
+                        <div className="flex items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
+                          <Loader2Icon className="size-4 animate-spin" /> 加载中…
+                        </div>
+                      ) : (
+                        <EmptyState
+                          className="border-0 py-8"
+                          icon={<RadioTowerIcon />}
+                          title="没有匹配的流量"
+                          description="调整过滤条件，或在任务中开启录制后重试。"
+                        />
+                      )}
                     </TableCell>
                   </TableRow>
                 )}
@@ -980,7 +994,7 @@ export default function TrafficPage() {
             </Table>
           </div>
         </Card>
-      </div>
+      </ViewportFill>
 
       {linking ? (
         <LinkTrafficDialog

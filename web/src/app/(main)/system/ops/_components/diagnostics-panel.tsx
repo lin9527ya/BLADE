@@ -7,6 +7,7 @@ import Link from "next/link";
 import { ActivityIcon, AlertTriangleIcon, DownloadIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { PanelHeader } from "@/components/page-sections";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -133,29 +134,25 @@ export function DiagnosticsPanel() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 font-semibold text-xl">
-            <ActivityIcon />
-            运行体检与缓存诊断
-          </h1>
-          <p className="mt-1 text-muted-foreground text-sm">
-            读取运行状态和计量；不会请求模型或目标。最新页每 10 秒刷新，历史页不自动翻回。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            onClick={() => void api.downloadDiagnosticsBundle().catch((e: Error) => toast.error(e.message))}
-          >
-            <DownloadIcon /> 诊断包
-          </Button>
-          <Button variant="outline" onClick={() => setVersion((v) => v + 1)} disabled={loading}>
-            <RefreshCwIcon />
-            {loading ? "刷新中…" : "刷新"}
-          </Button>
-        </div>
-      </div>
+      <PanelHeader
+        icon={<ActivityIcon />}
+        title="运行体检"
+        description="读取运行状态和计量；不会请求模型或目标。最新页每 10 秒刷新，历史页不自动翻回。"
+        actions={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => void api.downloadDiagnosticsBundle().catch((e: Error) => toast.error(e.message))}
+            >
+              <DownloadIcon /> 诊断包
+            </Button>
+            <Button variant="outline" onClick={() => setVersion((v) => v + 1)} disabled={loading}>
+              <RefreshCwIcon />
+              {loading ? "刷新中…" : "刷新"}
+            </Button>
+          </>
+        }
+      />
       {errors && (
         <div role="alert" className="rounded border p-3 text-sm">
           <AlertTriangleIcon className="mr-2 inline size-4" />

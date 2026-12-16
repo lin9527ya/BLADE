@@ -8,6 +8,7 @@ import { ArchiveIcon, CalendarClockIcon, DownloadIcon, PauseIcon, PlayIcon, Sear
 import { toast } from "sonner";
 
 import { CopyLinkButton } from "@/components/copy-link-button";
+import { PageHeader } from "@/components/page-sections";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -655,10 +656,7 @@ function TasksWorkbenchInner({ initialTab = "current" }: { initialTab?: TasksTab
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="font-semibold text-xl tracking-tight">任务</h1>
-        <p className="text-muted-foreground text-sm">每个任务是一次独立的探索：一个目标、一棵探索图、一份交付物。</p>
-      </div>
+      <PageHeader title="任务" description="每个任务是一次独立的探索：一个目标、一棵探索图、一份交付物。" />
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as TasksTab)}>
         <TabsList>
           <TabsTrigger value="current">当前任务</TabsTrigger>

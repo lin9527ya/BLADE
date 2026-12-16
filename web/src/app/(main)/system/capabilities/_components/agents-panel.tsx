@@ -6,6 +6,8 @@ import { Bot, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { AgentEditor } from "@/components/agent-editor";
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -203,18 +205,18 @@ export function AgentsPanel() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">Agent</h1>
-          <p className="text-muted-foreground text-sm">内置 Agent 的提示词/配置，以及自定义会话 Agent 的创建与管理</p>
-        </div>
-        <CreateAgentDialog
-          onCreated={(key) => {
-            reload();
-            setEditKey(key);
-          }}
-        />
-      </div>
+      <PanelHeader
+        title="Agent 管理"
+        description="内置 Agent 的提示词/配置，以及自定义会话 Agent 的创建与管理"
+        actions={
+          <CreateAgentDialog
+            onCreated={(key) => {
+              reload();
+              setEditKey(key);
+            }}
+          />
+        }
+      />
 
       <Card>
         <CardHeader>
@@ -223,7 +225,7 @@ export function AgentsPanel() {
         </CardHeader>
         <CardContent>
           {agents.length === 0 ? (
-            <p className="py-6 text-center text-muted-foreground text-sm">（暂无 Agent）</p>
+            <EmptyState icon={<Bot />} title="暂无 Agent" description="后端 seed 完成后，内置 Agent 会显示在这里。" />
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {agents.map((a) => (

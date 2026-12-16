@@ -6,6 +6,8 @@ import { FileCheck2Icon, FileDownIcon, GitCompareIcon, LayersIcon, PlusIcon, Sen
 import { toast } from "sonner";
 
 import { AggregateDeliverableDialog } from "@/app/(main)/function/deliverables/_components/aggregate-dialog";
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { StatusBadge } from "@/components/status-badge";
 import {
   AlertDialog,
@@ -479,22 +481,21 @@ export function DeliverablesPanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
-            <FileCheck2Icon className="size-5" /> 交付物
-          </h1>
-          <p className="text-muted-foreground text-sm">版本、签收与导出；报告正文仍由任务报告生成。</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => setAggregateOpen(true)}>
-            <LayersIcon /> 从战役/公司生成
-          </Button>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <PlusIcon /> 新建交付物
-          </Button>
-        </div>
-      </div>
+      <PanelHeader
+        icon={<FileCheck2Icon />}
+        title="交付物"
+        description="版本、签收与导出；报告正文仍由任务报告生成。"
+        actions={
+          <>
+            <Button size="sm" variant="outline" onClick={() => setAggregateOpen(true)}>
+              <LayersIcon /> 从战役/公司生成
+            </Button>
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <PlusIcon /> 新建交付物
+            </Button>
+          </>
+        }
+      />
 
       <Card className="py-0">
         <CardContent className="px-0">
@@ -513,8 +514,24 @@ export function DeliverablesPanel() {
             <TableBody>
               {rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="py-12 text-center text-muted-foreground">
-                    {loading ? "加载中…" : "还没有交付物。"}
+                  <TableCell colSpan={7} className="p-0">
+                    {loading ? (
+                      <div className="flex items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
+                        <Spinner /> 加载中…
+                      </div>
+                    ) : (
+                      <EmptyState
+                        className="border-0 py-8"
+                        icon={<FileCheck2Icon />}
+                        title="还没有交付物"
+                        description="从战役/公司聚合，或手动新建一个交付物。"
+                        action={
+                          <Button size="sm" onClick={() => setCreateOpen(true)}>
+                            <PlusIcon /> 新建交付物
+                          </Button>
+                        }
+                      />
+                    )}
                   </TableCell>
                 </TableRow>
               ) : (

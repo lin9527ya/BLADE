@@ -6,6 +6,7 @@ import Link from "next/link";
 
 import { ExternalLinkIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 
+import { EmptyState } from "@/components/empty-state";
 import { TablePagination } from "@/components/table-pagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ViewportFill } from "@/components/viewport-fill";
 import { api } from "@/lib/api";
 import type { VerificationLedgerRow } from "@/lib/types";
 
@@ -156,7 +158,7 @@ export function VerificationLedgerPanel({ onTotalChange }: { onTotalChange?: (to
       </div>
 
       {error ? <p className="text-destructive text-sm">加载失败：{error}</p> : null}
-      <div className="flex h-[calc(100vh-14.5rem)] min-h-0 flex-col">
+      <ViewportFill>
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
@@ -180,8 +182,13 @@ export function VerificationLedgerPanel({ onTotalChange }: { onTotalChange?: (to
                   </TableRow>
                 ) : rows.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-10 text-center text-muted-foreground text-sm">
-                      没有匹配的执行记录。
+                    <TableCell colSpan={7} className="p-0">
+                      <EmptyState
+                        className="border-0 py-8"
+                        icon={<SearchIcon />}
+                        title="没有匹配的执行记录"
+                        description="调整搜索关键词、任务或状态筛选后再试。"
+                      />
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -239,7 +246,7 @@ export function VerificationLedgerPanel({ onTotalChange }: { onTotalChange?: (to
             </Table>
           </div>
         </Card>
-      </div>
+      </ViewportFill>
     </div>
   );
 }

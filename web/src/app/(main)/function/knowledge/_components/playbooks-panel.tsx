@@ -5,8 +5,10 @@ import * as React from "react";
 import { BookOpenIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmptyState } from "@/components/empty-state";
 import { KnowledgeTransferButtons } from "@/components/knowledge-transfer-buttons";
 import { Markdown } from "@/components/markdown";
+import { PanelHeader } from "@/components/page-sections";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Badge } from "@/components/ui/badge";
@@ -303,40 +305,35 @@ export function PlaybooksPanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 font-semibold text-lg">
-            <BookOpenIcon className="size-5" />
-            打法库
-          </h1>
-          <p className="mt-1 text-muted-foreground text-sm">
-            打穿目标后自动沉淀的「目标指纹 → 攻击手法」，全局共享：下次遇到相同指纹，规划者/worker
-            会自动看到并按需取完整步骤快速验证。用后的 worked/failed 反馈决定卡片排序。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索标题 / 技术栈 / 步骤…"
-              className="w-64 pl-8"
-            />
-          </div>
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger className="w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="active">启用中</SelectItem>
-              <SelectItem value="deprecated">已废弃</SelectItem>
-              <SelectItem value="all">全部</SelectItem>
-            </SelectContent>
-          </Select>
-          <KnowledgeTransferButtons kind="playbooks" onImported={load} />
-        </div>
-      </div>
+      <PanelHeader
+        icon={<BookOpenIcon />}
+        title="打法库"
+        description="打穿目标后自动沉淀的「目标指纹 → 攻击手法」，全局共享：下次遇到相同指纹，规划者/worker 会自动看到并按需取完整步骤快速验证。用后的 worked/failed 反馈决定卡片排序。"
+        actions={
+          <>
+            <div className="relative w-48 sm:w-64">
+              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索标题 / 技术栈 / 步骤…"
+                className="pl-8"
+              />
+            </div>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active">启用中</SelectItem>
+                <SelectItem value="deprecated">已废弃</SelectItem>
+                <SelectItem value="all">全部</SelectItem>
+              </SelectContent>
+            </Select>
+            <KnowledgeTransferButtons kind="playbooks" onImported={load} />
+          </>
+        }
+      />
 
       <Card className="overflow-hidden">
         {/* 与 CVE 库列表同款：固定表格布局 + 百分比列宽，内容只在列内截断，
@@ -362,8 +359,13 @@ export function PlaybooksPanel() {
               </TableRow>
             ) : rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={7} className="py-12 text-center text-muted-foreground">
-                  还没有打法卡片：worker 拿到据点（report_foothold）后会自动沉淀。
+                <TableCell colSpan={7} className="p-0">
+                  <EmptyState
+                    className="border-0 py-8"
+                    icon={<BookOpenIcon />}
+                    title="还没有打法卡片"
+                    description="worker 拿到据点（report_foothold）后会自动沉淀。"
+                  />
                 </TableCell>
               </TableRow>
             ) : (

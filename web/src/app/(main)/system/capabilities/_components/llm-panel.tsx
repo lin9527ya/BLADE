@@ -11,6 +11,8 @@ import { LLMPriceTab } from "@/app/(main)/system/llm/_components/price-tab";
 import { ProfileDialog } from "@/app/(main)/system/llm/_components/profile-dialog";
 import { LLMQuotaTab } from "@/app/(main)/system/llm/_components/quota-tab";
 import { RetryPolicyPanel } from "@/app/(main)/system/llm/_components/retry";
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -207,27 +209,25 @@ export function LLMPanel() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">LLM</h1>
-          <p className="text-muted-foreground text-sm">
-            全 Agent 共享的格式 / 模型 / 限速配置。点击卡片编辑，星标为当前激活配置。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
-            <ZapIcon /> 轮询配置
-            {poolOn && (
-              <Badge variant="outline" className="ml-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
-                已开启
-              </Badge>
-            )}
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => openEditor(null)}>
-            <PlusIcon /> 新建
-          </Button>
-        </div>
-      </div>
+      <PanelHeader
+        title="LLM 配置"
+        description="全 Agent 共享的格式 / 模型 / 限速配置。点击卡片编辑，星标为当前激活配置。"
+        actions={
+          <>
+            <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
+              <ZapIcon /> 轮询配置
+              {poolOn && (
+                <Badge variant="outline" className="ml-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
+                  已开启
+                </Badge>
+              )}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => openEditor(null)}>
+              <PlusIcon /> 新建
+            </Button>
+          </>
+        }
+      />
 
       <Tabs defaultValue="profiles" className="flex-1">
         <TabsList>
@@ -403,9 +403,17 @@ export function LLMPanel() {
               );
             })}
             {profiles.length === 0 && (
-              <div className="col-span-full rounded-lg border border-dashed p-10 text-center text-muted-foreground text-sm">
-                还没有模型配置，点击右上角「新建」创建第一个。
-              </div>
+              <EmptyState
+                className="col-span-full"
+                icon={<ZapIcon />}
+                title="还没有模型配置"
+                description="新建一个模型配置后，各 Agent 才能调用模型。"
+                action={
+                  <Button size="sm" onClick={() => openEditor(null)}>
+                    <PlusIcon /> 新建配置
+                  </Button>
+                }
+              />
             )}
           </div>
         </TabsContent>

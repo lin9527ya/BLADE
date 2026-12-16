@@ -5,6 +5,8 @@ import * as React from "react";
 import { DatabaseIcon, HardDriveIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -385,27 +387,24 @@ export function StoragePanel() {
 
   return (
     <div className="flex flex-1 flex-col gap-6">
-      <div className="flex flex-wrap items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
-            <HardDriveIcon className="size-5" /> 存储
-          </h1>
-          <p className="mt-1 text-muted-foreground text-sm">
-            支持按任务精确查看磁盘与数据库占用并定点清理（保留任务记录、漏洞与资产），或按全局分类保留天数清理与回收数据库空洞。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-            <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} /> 重新试算
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => setVacuumOpen(true)}>
-            <DatabaseIcon className="size-4" /> 回收数据库空洞
-          </Button>
-          <Button size="sm" variant="destructive" disabled={pendingUnits === 0} onClick={() => setConfirmOpen(true)}>
-            <Trash2Icon className="size-4" /> 执行过期清理（{pendingUnits} 项）
-          </Button>
-        </div>
-      </div>
+      <PanelHeader
+        icon={<HardDriveIcon />}
+        title="存储"
+        description="支持按任务精确查看磁盘与数据库占用并定点清理（保留任务记录、漏洞与资产），或按全局分类保留天数清理与回收数据库空洞。"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+              <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} /> 重新试算
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setVacuumOpen(true)}>
+              <DatabaseIcon className="size-4" /> 回收数据库空洞
+            </Button>
+            <Button size="sm" variant="destructive" disabled={pendingUnits === 0} onClick={() => setConfirmOpen(true)}>
+              <Trash2Icon className="size-4" /> 执行过期清理（{pendingUnits} 项）
+            </Button>
+          </>
+        }
+      />
 
       {report && (
         <Card className="py-0">
@@ -481,7 +480,18 @@ export function StoragePanel() {
           </div>
 
           {taskRows.length === 0 ? (
-            <p className="text-muted-foreground text-sm">{loading ? "扫描各任务占用中…" : "暂无任务存储数据。"}</p>
+            loading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
+                <RefreshCwIcon className="size-4 animate-spin" /> 扫描各任务占用中…
+              </div>
+            ) : (
+              <EmptyState
+                className="border-0 py-8"
+                icon={<HardDriveIcon />}
+                title="暂无任务存储数据"
+                description="任务产生数据后会在这里显示各自占用。"
+              />
+            )
           ) : (
             <div className="grid gap-2">
               {taskRows.map((t) => {

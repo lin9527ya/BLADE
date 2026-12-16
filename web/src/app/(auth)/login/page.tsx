@@ -4,13 +4,14 @@ import { useEffect, useRef, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
-import { AlertTriangle, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Eye, EyeOff, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
 
@@ -22,6 +23,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
   const [agreed, setAgreed] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
   const [readToEnd, setReadToEnd] = useState(false);
   const termsBodyRef = useRef<HTMLDivElement>(null);
@@ -87,14 +89,14 @@ export default function LoginPage() {
 
   if (checking) {
     return (
-      <div role="status" className="flex min-h-dvh items-center justify-center text-muted-foreground">
-        正在检查登录状态…
+      <div role="status" className="flex min-h-dvh items-center justify-center gap-2 text-muted-foreground">
+        <Spinner /> 正在检查登录状态…
       </div>
     );
   }
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex min-h-dvh">
       {/* Left panel */}
       <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
         <div className="relative flex items-center justify-center">
@@ -107,8 +109,13 @@ export default function LoginPage() {
       </div>
 
       {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
+      <div className="flex w-full items-center justify-center bg-background px-6 py-12 sm:px-8 lg:w-2/3 lg:py-24">
+        <div className="w-full max-w-md space-y-8">
+          <div className="flex items-center justify-center gap-2 lg:hidden">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/logo.png" alt="BLADE" width={40} height={40} className="rounded-lg shadow-sm" />
+            <span className="font-semibold text-xl tracking-tight">BLADE</span>
+          </div>
           <div className="space-y-4 text-center">
             <h2 className="font-medium text-2xl tracking-tight">登录</h2>
             <p className="mx-auto max-w-xl text-muted-foreground">欢迎回来，请输入用户名和密码以继续使用 BLADE</p>
@@ -119,28 +126,53 @@ export default function LoginPage() {
               <Input
                 id="username"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (error) setError("");
+                }}
                 placeholder="请输入用户名"
                 autoFocus
                 autoComplete="username"
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "login-error" : undefined}
               />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password">密码</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="请输入密码"
-                autoComplete="current-password"
-              />
+              <div className="relative">
+                <Input
+                  id="password"
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (error) setError("");
+                  }}
+                  placeholder="请输入密码"
+                  autoComplete="current-password"
+                  className="pr-10"
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? "login-error" : undefined}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                  aria-pressed={showPassword}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
             </div>
             <div className="flex items-start gap-2">
               <Checkbox
                 id="agree-terms"
                 checked={agreed}
-                onCheckedChange={(v) => setAgreed(v === true)}
+                onCheckedChange={(v) => {
+                  setAgreed(v === true);
+                  if (error) setError("");
+                }}
                 className="mt-0.5"
               />
               <Label htmlFor="agree-terms" className="font-normal text-muted-foreground text-sm leading-relaxed">
@@ -154,10 +186,15 @@ export default function LoginPage() {
                 </button>
               </Label>
             </div>
-            {error && <p className="text-destructive text-sm">{error}</p>}
-            <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
+            {error && (
+              <p id="login-error" role="alert" className="text-destructive text-sm">
+                {error}
+              </p>
+            )}
+            <Button type="submit" className="w-full" disabled={loading || !password || !agreed} aria-busy={loading}>
               {loading ? "登录中..." : "登录"}
             </Button>
+            {!agreed && <p className="text-center text-muted-foreground text-xs">勾选《使用须知》后可登录</p>}
           </form>
         </div>
       </div>

@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmptyState } from "@/components/empty-state";
+import { PanelHeader } from "@/components/page-sections";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -220,10 +222,7 @@ export function WorkspacePanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="font-semibold text-xl tracking-tight">工作空间</h1>
-        <p className="text-muted-foreground text-sm">任务产物与上传文件的浏览、编辑与下载。</p>
-      </div>
+      <PanelHeader title="工作空间" description="任务产物与上传文件的浏览、编辑与下载。" />
       {/* 头部：面包屑 + 操作 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-1 text-sm">
@@ -272,8 +271,19 @@ export function WorkspacePanel() {
             <TableBody>
               {entries.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground text-sm">
-                    {loading ? "加载中…" : "空目录"}
+                  <TableCell colSpan={4} className="p-0">
+                    {loading ? (
+                      <div className="flex items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
+                        <RefreshCwIcon className="size-4 animate-spin" /> 加载中…
+                      </div>
+                    ) : (
+                      <EmptyState
+                        className="border-0 py-8"
+                        icon={<HardDriveIcon />}
+                        title="空目录"
+                        description="上传文件或新建文件夹后会显示在这里。"
+                      />
+                    )}
                   </TableCell>
                 </TableRow>
               )}
