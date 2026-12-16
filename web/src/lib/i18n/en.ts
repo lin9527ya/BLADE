@@ -69,7 +69,7 @@ export const en: Record<string, string> = {
   "nav.commands": "Executions",
   "nav.verification-ledger": "Verification ledger",
   "nav.workspace": "Workspace",
-  "nav.capabilities": "Capabilities",
+  "nav.capabilities": "Capabilities & models",
   "nav.tools": "Tools",
   "nav.skills": "Skills",
   "nav.mcp": "MCP",

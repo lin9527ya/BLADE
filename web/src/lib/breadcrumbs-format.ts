@@ -22,6 +22,16 @@ const DETAIL_LABELS: Record<string, string> = {
   "/system/api-tokens": "API 令牌",
   "/system/intercept/approvals": "审批记录",
   "/system/intercept/assets": "资产黑名单",
+  "/function/campaigns": "战役",
+  "/function/deliverables": "交付物",
+  "/function/coverage": "覆盖与检测",
+  "/function/playbooks": "打法库",
+  "/function/cve": "CVE 库",
+  "/system/tools": "工具",
+  "/system/skills": "技能",
+  "/system/mcp": "MCP",
+  "/system/llm": "LLM 配置",
+  "/system/agents": "Agent 管理",
 };
 
 export function buildSidebarLabelMap(groups: readonly NavGroup[]): Map<string, string> {

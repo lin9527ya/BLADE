@@ -6,7 +6,13 @@ import test from "node:test";
 
 test("sidebar maintains slim top-level footprint, unique ids, and covers legacy routes", () => {
   const topLevelCount = sidebarItems.reduce((sum, g) => sum + g.items.length, 0);
+  const leafCount = sidebarItems.reduce(
+    (sum, g) => sum + g.items.reduce((n, item) => n + ("subItems" in item ? item.subItems.length : 1), 0),
+    0,
+  );
   assert.equal(sidebarItems.length, 3);
+  assert.equal(topLevelCount, 15);
+  assert.equal(leafCount, 21);
   assert.ok(topLevelCount <= 16, `expected <= 16 top-level items, got ${topLevelCount}`);
 
   const ids = new Set();
@@ -68,6 +74,9 @@ test("sidebar maintains slim top-level footprint, unique ids, and covers legacy 
     "/function/llm-records",
     "/system/settings",
     "/system/api-tokens",
+    "/function/delivery",
+    "/function/knowledge",
+    "/system/capabilities",
   ];
   for (const route of requiredRoutes) {
     assert.ok(matchedPrefixes.has(route), `route ${route} not matched by any sidebar item`);
@@ -98,5 +107,14 @@ test("resolveBreadcrumbCrumbs prevents clickable 404 on virtual /function and /s
   assert.deepEqual(apiTokens, [
     { href: "/system", label: "系统", clickable: false },
     { href: "/system/api-tokens", label: "API 令牌", clickable: false },
+  ]);
+  // 合并后的旧路由（alias 壳页）仍保留各自的面包屑标签。
+  assert.deepEqual(resolveBreadcrumbCrumbs("/function/campaigns", labels), [
+    { href: "/function", label: "功能", clickable: false },
+    { href: "/function/campaigns", label: "战役", clickable: false },
+  ]);
+  assert.deepEqual(resolveBreadcrumbCrumbs("/system/tools", labels), [
+    { href: "/system", label: "系统", clickable: false },
+    { href: "/system/tools", label: "工具", clickable: false },
   ]);
 });
