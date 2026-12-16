@@ -22,6 +22,7 @@
 - **推理层与追踪**：新增 `hypothesis` 节点、`supports/refutes` 证据边、证据计数、`add_hypothesis` / `set_hypothesis_state` 工具；新增 `graph_trace` 有界因果链查询。
 - **建议性守望信号**：新增重复命令/重复输出意图、worker 侧 `loop_signals`、`drift.review_suggested` 等只读建议，不自动限制探索。
 - **计划与恢复**：`reprioritize_intents` 支持基于黑板 revision 的乐观并发校验；新增 `save_checkpoint` 结构化检查点与 `submit_task_result` 结构化结果提交工具。
+- **探索效率提示**：新增 `proof_gaps`（按严重度列出未闭合高价值证据缺口并进入 focus lane）、`low_severity_finding_branches`（低危发现派生运行意图成本提示）及对应复核建议。
 - **离线评估**：`bladeeval` 增加 `-events`、`-project`、路线成本归因、证据漂移与依赖审计指标。
 
 ### 修复与回归
