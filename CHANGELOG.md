@@ -17,8 +17,12 @@
 
 ### 黑板与执行
 
-- `add_intent` 支持可选 `max_turns` / `max_duration_seconds` 有界任务预算（TaskEnvelope 第一版）。
-- 新增 `list_execution_events` worker 工具、规范化执行事件查询与 `observer_watermarks` 表，为证据锚点和异步 Projector 做准备。
+- **有界任务预算**：`add_intent` 支持 `max_turns` / `max_duration_seconds`，worker 按 epoch 累计扣除已用轮次和耗时，并在上下文中显示跨运行累计预算账本。
+- **执行事件与 Artifact 句柄**：新增 `ExecutionEvents`、`ToolPairs`、`ExecutionHandles`、`list_execution_events`、`read_artifact`（按 `output_sha256` 分片读取输出），执行输出记录 SHA-256 与重复引用；新增 `observer_watermarks` 与 `ObserverBatch` 水位消费入口。
+- **推理层与追踪**：新增 `hypothesis` 节点、`supports/refutes` 证据边、证据计数、`add_hypothesis` / `set_hypothesis_state` 工具；新增 `graph_trace` 有界因果链查询。
+- **建议性守望信号**：新增重复命令/重复输出意图、worker 侧 `loop_signals`、`drift.review_suggested` 等只读建议，不自动限制探索。
+- **计划与恢复**：`reprioritize_intents` 支持基于黑板 revision 的乐观并发校验；新增 `save_checkpoint` 结构化检查点与 `submit_task_result` 结构化结果提交工具。
+- **离线评估**：`bladeeval` 增加 `-events`、`-project`、路线成本归因、证据漂移与依赖审计指标。
 
 ### 修复与回归
 
