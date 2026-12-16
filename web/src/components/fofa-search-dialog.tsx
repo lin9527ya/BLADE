@@ -198,7 +198,7 @@ export function FofaSearchDialog({ onImported }: { onImported: () => void }) {
               {searching ? "查询中…" : "还没有结果。填表达式后回车或点「搜索」。"}
             </p>
           ) : (
-            <Table>
+            <Table className="min-w-[56rem]">
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead className="w-8">

@@ -446,7 +446,7 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </EmptyHeader>
           </Empty>
         ) : (
-          <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
+          <Table className="min-w-[60rem] **:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
             <TableHeader className="[&_tr]:border-t">
               <TableRow>
                 <TableHead className="w-10">

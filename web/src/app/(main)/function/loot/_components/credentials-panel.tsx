@@ -274,7 +274,7 @@ export function CredentialsSection() {
         </Card>
 
         <Card className="overflow-hidden py-0">
-          <Table>
+          <Table className="min-w-[56rem]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10">

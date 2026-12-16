@@ -71,7 +71,7 @@ export function TaskCompareDialog({
             <Spinner />
           </div>
         ) : (
-          <Table>
+          <Table className="min-w-[56rem]">
             <TableHeader>
               <TableRow>
                 <TableHead>任务</TableHead>

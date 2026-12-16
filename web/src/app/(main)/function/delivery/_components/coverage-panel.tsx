@@ -197,7 +197,7 @@ export function CoveragePanel() {
 
         <TabsContent value="coverage" className="mt-3">
           <Card className="overflow-hidden py-0">
-            <Table>
+            <Table className="min-w-[52rem]">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-28">技术</TableHead>

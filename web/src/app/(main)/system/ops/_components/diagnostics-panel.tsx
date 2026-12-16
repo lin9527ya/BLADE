@@ -256,7 +256,7 @@ export function DiagnosticsPanel() {
           <CardTitle className="text-base">模型配置统计（近 24 小时）</CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto">
-          <Table>
+          <Table className="min-w-[48rem]">
             <TableHeader>
               <TableRow>
                 <TableHead>配置</TableHead>
@@ -396,7 +396,7 @@ export function DiagnosticsPanel() {
             条；不保存正文、请求头或凭据，重启即丢失。角色/缓存筛选作用于计量，结构样本按任务筛选。
           </p>
           <div className="overflow-x-auto">
-            <Table>
+            <Table className="min-w-[52rem]">
               <TableHeader>
                 <TableRow>
                   <TableHead>时间 / 调用 ID</TableHead>

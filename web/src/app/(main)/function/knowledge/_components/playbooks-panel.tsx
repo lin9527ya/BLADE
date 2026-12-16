@@ -336,18 +336,18 @@ export function PlaybooksPanel() {
       />
 
       <Card className="overflow-hidden">
-        {/* 与 CVE 库列表同款：固定表格布局 + 百分比列宽，内容只在列内截断，
+        {/* 与 CVE 库列表同款：固定表格布局 + 最小宽度，窄屏时表格内部横向滚动，
             不再让长标题/长技术栈把「检索次数」「状态」挤成换行。 */}
-        <Table className="table-fixed">
+        <Table className="min-w-[48rem] table-fixed">
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[57%]">打法</TableHead>
-              <TableHead className="w-[15%]">指纹</TableHead>
-              <TableHead className="w-[6%] px-1">实战战绩</TableHead>
-              <TableHead className="w-[4%] px-1">检索</TableHead>
-              <TableHead className="w-[10%] px-1">最近验证</TableHead>
-              <TableHead className="w-[4%] px-1">状态</TableHead>
-              <TableHead className="w-[4%] px-1">操作</TableHead>
+              <TableHead>打法</TableHead>
+              <TableHead className="w-36">指纹</TableHead>
+              <TableHead className="w-20 px-1">实战战绩</TableHead>
+              <TableHead className="w-16 px-1">检索</TableHead>
+              <TableHead className="w-24 px-1">最近验证</TableHead>
+              <TableHead className="w-20 px-1">状态</TableHead>
+              <TableHead className="w-16 px-1">操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

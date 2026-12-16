@@ -100,7 +100,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
       </div>
 
       <Card className="py-0">
-        <Table>
+        <Table className="min-w-[52rem]">
           <TableHeader>
             <TableRow>
               <TableHead className="w-40">时间</TableHead>

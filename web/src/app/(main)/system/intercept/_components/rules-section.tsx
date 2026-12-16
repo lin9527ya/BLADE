@@ -392,7 +392,7 @@ export function RulesSection() {
               </Button>
             </div>
           ) : (
-            <Table>
+            <Table className="min-w-[56rem]">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="w-[72px]">优先级</TableHead>

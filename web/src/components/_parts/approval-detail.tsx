@@ -389,7 +389,7 @@ export function ApprovalTable({
     });
   }
   return (
-    <Table className="table-fixed" aria-label={label}>
+    <Table className="min-w-[32rem] table-fixed" aria-label={label}>
       <TableHeader>
         <TableRow>
           {selectable ? (

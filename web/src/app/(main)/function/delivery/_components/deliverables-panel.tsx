@@ -499,7 +499,7 @@ export function DeliverablesPanel() {
 
       <Card className="py-0">
         <CardContent className="px-0">
-          <Table>
+          <Table className="min-w-[52rem]">
             <TableHeader>
               <TableRow>
                 <TableHead>名称</TableHead>

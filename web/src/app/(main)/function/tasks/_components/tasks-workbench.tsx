@@ -826,7 +826,7 @@ function TasksWorkbenchInner({ initialTab = "current" }: { initialTab?: TasksTab
                   没有匹配的任务。
                 </div>
               ) : (
-                <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
+                <Table className="min-w-[64rem] **:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
                   <TableHeader className="[&_tr]:border-t">
                     <TableRow>
                       <TableHead className="w-10">

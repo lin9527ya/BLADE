@@ -378,7 +378,7 @@ export function LLMRecordsPanel() {
       <ViewportFill className="gap-3">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
+            <Table className="min-w-[60rem]">
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead className="w-[130px]">时间</TableHead>

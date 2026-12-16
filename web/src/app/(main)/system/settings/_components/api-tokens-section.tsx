@@ -157,7 +157,7 @@ export function ApiTokensSection() {
           <TabsContent value="tokens" className="mt-3">
             <Card className="py-0">
               <CardContent className="px-0">
-                <Table>
+                <Table className="min-w-[48rem]">
                   <TableHeader>
                     <TableRow>
                       <TableHead>名称</TableHead>

@@ -436,7 +436,7 @@ function SyncWorkbench({ onSynced }: { onSynced?: () => void }) {
         </div>
 
         <div className="rounded-md border">
-          <Table>
+          <Table className="min-w-[48rem]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10">

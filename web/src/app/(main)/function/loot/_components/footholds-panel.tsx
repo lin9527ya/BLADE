@@ -129,7 +129,7 @@ export function FootholdsSection() {
 
           <TabsContent value="footholds" className="mt-3">
             <Card className="overflow-hidden py-0">
-              <Table>
+              <Table className="min-w-[56rem]">
                 <TableHeader>
                   <TableRow>
                     <TableHead>据点</TableHead>
@@ -213,7 +213,7 @@ export function FootholdsSection() {
 
           <TabsContent value="tunnels" className="mt-3">
             <Card className="overflow-hidden py-0">
-              <Table>
+              <Table className="min-w-[52rem]">
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-24">执行</TableHead>

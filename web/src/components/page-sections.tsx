@@ -83,15 +83,15 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-wrap items-start justify-between gap-3", className)}>
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
+    <div className={cn("flex flex-wrap items-start justify-between gap-x-3 gap-y-2", className)}>
+      <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-[16rem] sm:flex-1 sm:basis-0">
         <h1 className="flex min-w-0 items-center gap-2 font-semibold text-xl tracking-tight">
           {icon ? <span className="shrink-0 text-muted-foreground [&>svg]:size-5">{icon}</span> : null}
           <span className="min-w-0 truncate">{title}</span>
         </h1>
         {description ? <p className="text-muted-foreground text-sm leading-relaxed">{description}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{actions}</div> : null}
     </div>
   );
 }
@@ -111,15 +111,15 @@ export function PanelHeader({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-wrap items-start justify-between gap-3", className)}>
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
+    <div className={cn("flex flex-wrap items-start justify-between gap-x-3 gap-y-2", className)}>
+      <div className="flex min-w-0 basis-full flex-col gap-1 sm:min-w-[16rem] sm:flex-1 sm:basis-0">
         <h2 className="flex min-w-0 items-center gap-2 font-semibold text-lg tracking-tight">
           {icon ? <span className="shrink-0 text-muted-foreground [&>svg]:size-5">{icon}</span> : null}
           <span className="min-w-0 truncate">{title}</span>
         </h2>
         {description ? <p className="text-muted-foreground text-sm leading-relaxed">{description}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{actions}</div> : null}
     </div>
   );
 }
