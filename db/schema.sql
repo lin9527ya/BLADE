@@ -283,6 +283,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
         (kind='intent'  AND state IN ('open','running','paused','waiting','done','negative','out-of-scope','blocked','exhausted','stopped','no_output','deleted','race_lost')) OR
         (kind='goal'    AND state IN ('open','met','abandoned')) OR
         (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
+        (kind='hypothesis' AND state IN ('open','supported','refuted')) OR
         (kind='finding' AND state IN ('confirmed','dismissed','ruled_out','open_proof_gap')) OR
         (kind='hint'    AND state IN ('active','consumed')) OR
         (kind='digest'  AND state IN ('active','superseded')) OR
@@ -370,7 +371,8 @@ BEGIN
                -- waiting（休眠等前置）/ race_lost（赛马落败）是本轮新增的意图状态。
                -- race_lost 必须用全词匹配：foothold/credential 已有 'lost' 状态，'%lost%' 会误判为已包含。
                OR pg_get_constraintdef(oid) NOT LIKE '%waiting%'
-               OR pg_get_constraintdef(oid) NOT LIKE '%race_lost%')
+               OR pg_get_constraintdef(oid) NOT LIKE '%race_lost%'
+               OR pg_get_constraintdef(oid) NOT LIKE '%hypothesis%')
     ) THEN
         ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_state;
         ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_state CHECK (
@@ -378,6 +380,7 @@ BEGIN
             (kind='intent'  AND state IN ('open','running','paused','waiting','done','negative','out-of-scope','blocked','exhausted','stopped','no_output','deleted','race_lost')) OR
             (kind='goal'    AND state IN ('open','met','abandoned')) OR
             (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
+            (kind='hypothesis' AND state IN ('open','supported','refuted')) OR
             (kind='finding' AND state IN ('confirmed','dismissed','ruled_out','open_proof_gap')) OR
             (kind='hint'    AND state IN ('active','consumed')) OR
             (kind='digest'  AND state IN ('active','superseded')) OR
@@ -463,7 +466,7 @@ CREATE TABLE IF NOT EXISTS exploration_edges (
     PRIMARY KEY (exploration_id, src_id, rel, dst_id),
     CONSTRAINT ck_edge_noself CHECK (src_id <> dst_id),
     CONSTRAINT ck_edge_rel CHECK (rel IN ('spawns','derived_from','yields','proves','covers','uses',
-                                          'member_of','admin_to','session_on','can','depends_on','reaches','leaves','contradicts','supersedes'))
+                                          'member_of','admin_to','session_on','can','depends_on','reaches','leaves','contradicts','supersedes','supports','refutes'))
 );
 ALTER TABLE exploration_edges ADD COLUMN IF NOT EXISTS attrs JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_expedges_src ON exploration_edges(src_id, rel);
@@ -526,12 +529,14 @@ BEGIN
             OR pg_get_constraintdef(oid) NOT LIKE '%reaches%'
             OR pg_get_constraintdef(oid) NOT LIKE '%leaves%'
             OR pg_get_constraintdef(oid) NOT LIKE '%contradicts%'
-            OR pg_get_constraintdef(oid) NOT LIKE '%supersedes%');
+            OR pg_get_constraintdef(oid) NOT LIKE '%supersedes%'
+            OR pg_get_constraintdef(oid) NOT LIKE '%supports%'
+            OR pg_get_constraintdef(oid) NOT LIKE '%refutes%');
     IF cname IS NOT NULL THEN
         EXECUTE 'ALTER TABLE exploration_edges DROP CONSTRAINT '||quote_ident(cname);
         ALTER TABLE exploration_edges ADD CONSTRAINT ck_edge_rel
             CHECK (rel IN ('spawns','derived_from','yields','proves','covers','uses',
-                           'member_of','admin_to','session_on','can','depends_on','reaches','leaves','contradicts','supersedes'));
+                           'member_of','admin_to','session_on','can','depends_on','reaches','leaves','contradicts','supersedes','supports','refutes'));
     END IF;
 END $$;
 

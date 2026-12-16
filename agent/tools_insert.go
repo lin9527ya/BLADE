@@ -841,7 +841,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		// list_findings 保留：报漏洞前先查本任务已确认漏洞，避免重复上报同一漏洞。
 		t.listFindings(),
-		t.addFinding(), t.closeCandidate(), t.recordFact(),
+		t.addFinding(), t.closeCandidate(), t.recordFact(), t.addHypothesis(),
 		// 战果：拿到据点/凭据是「往深打穿」的产物，必须由产出它的 worker 当场记下来，
 		// 否则规划层看不见这条通路，下一轮从外面重打一遍。
 		t.reportFoothold(), t.reportCredential(), t.reportDetection(),

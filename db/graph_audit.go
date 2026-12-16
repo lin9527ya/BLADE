@@ -71,6 +71,7 @@ var allowedStatesByKind = map[string]map[string]bool{
 	KindIntent:      intentStates,
 	KindGoal:        {"open": true, "met": true, "abandoned": true},
 	KindFact:        {"confirmed": true, "dismissed": true, "origin": true},
+	KindHypothesis:  {"open": true, "supported": true, "refuted": true},
 	KindFinding:     {"confirmed": true, "dismissed": true, "ruled_out": true, "open_proof_gap": true},
 	KindHint:        {"active": true, "consumed": true},
 	KindDigest:      {"active": true, "superseded": true},

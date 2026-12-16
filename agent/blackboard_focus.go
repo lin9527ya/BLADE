@@ -83,6 +83,7 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 		{"recent_leads", "lead", "lead", 30},
 		{"finding_list", "finding", "finding", 36},
 		{"attention_conflicts", "conflict", "conflict", 50},
+		{"hypotheses", "hypothesis", "hypothesis", 28},
 	}
 	seen := map[string]bool{}
 	var cands []focusCandidate

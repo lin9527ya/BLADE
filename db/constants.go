@@ -58,13 +58,14 @@ func NormalizeTechniques(in []string) []string {
 
 // Exploration node kinds (exploration_nodes.kind).
 const (
-	KindBegin   = "begin"   // DEPRECATED: legacy task root; new tasks seed an origin fact (KindFact + StateOrigin) instead
-	KindGoal    = "goal"    // a task objective
-	KindIntent  = "intent"  // an exploration direction (planner-generated)
-	KindFact    = "fact"    // a worker's exploration result/conclusion (incl. negative results), tied to its intent
-	KindFinding = "finding" // a confirmed vulnerability (report_finding), distinct from a fact
-	KindHint    = "hint"
-	KindDigest  = "digest" // a compressed fold of cold intents/facts (cold-digest-spec §1); lossless — members kept, restorable by id
+	KindBegin      = "begin"      // DEPRECATED: legacy task root; new tasks seed an origin fact (KindFact + StateOrigin) instead
+	KindGoal       = "goal"       // a task objective
+	KindIntent     = "intent"     // an exploration direction (planner-generated)
+	KindFact       = "fact"       // a worker's exploration result/conclusion (incl. negative results), tied to its intent
+	KindHypothesis = "hypothesis" // an explicit verifiable hypothesis; evidence links are supports/refutes
+	KindFinding    = "finding"    // a confirmed vulnerability (report_finding), distinct from a fact
+	KindHint       = "hint"
+	KindDigest     = "digest" // a compressed fold of cold intents/facts (cold-digest-spec §1); lossless — members kept, restorable by id
 	// 战果层：利用成功之后的产物。此前 worker 只能把「拿到了 shell」压成一段 fact 文本，
 	// 于是规划层看不到「我有哪些据点、能横到哪、握着哪些凭据」——每轮都从外面重新打一遍，
 	// 交付报告里的「提权/横向」也只能靠文案。这两个 kind 把战果变成可以据此规划的一等公民。
@@ -361,6 +362,8 @@ const GoalDoneIntentDeleteReason = "任务目标已达成，自动取消未执�
 // Exploration edge relations (exploration_edges.rel).
 const (
 	RelContradicts = "contradicts"
+	RelSupports    = "supports" // evidence fact/finding -> hypothesis
+	RelRefutes     = "refutes"  // evidence fact/finding -> hypothesis
 	RelSupersedes  = "supersedes"
 	RelSpawns      = "spawns"
 	RelDerivedFrom = "derived_from"
