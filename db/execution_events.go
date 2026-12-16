@@ -174,3 +174,25 @@ ORDER BY c.id DESC LIMIT $3`, s.expID, intentID, limit)
 	}
 	return out, rows.Err()
 }
+
+// ObserverBatch consumes up to limit normalized execution events after the
+// persisted stream watermark and advances the watermark to the last returned
+// activity id. This is the cursor contract for an asynchronous Observer /
+// Projector: each batch is processed at most once per stream.
+func (s *ExplorationStore) ObserverBatch(stream string, limit int) ([]ExecutionEvent, error) {
+	if stream == "" {
+		stream = "default"
+	}
+	wm, err := s.ObserverWatermark(stream)
+	if err != nil {
+		return nil, err
+	}
+	events, err := s.ExecutionEvents(0, wm, limit)
+	if err != nil || len(events) == 0 {
+		return events, err
+	}
+	if err := s.SaveObserverWatermark(stream, events[len(events)-1].ID); err != nil {
+		return nil, err
+	}
+	return events, nil
+}

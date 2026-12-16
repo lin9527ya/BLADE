@@ -6161,7 +6161,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.addFinding(), t.addHypothesis(), t.setHypothesisState(), t.addTaskScope(), t.addCompanyScope(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(),
+		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.readArtifactOutput(),
 		// list_worker_traces 只作工具目录保留（defaultUnbound）：规划者用
 		// search_all_worker_traces 已能翻全量轨迹，默认不再重复给。
 		t.listWorkerTraces(),

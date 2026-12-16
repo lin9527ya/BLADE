@@ -872,7 +872,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// 跨 work 回看：worker 也可复用其他 work 的观察，避免重复劳动。
 		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
 		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
-		t.searchAllWorkerTraces(), t.getWorkerTrace(), t.listExecutionEvents(),
+		t.searchAllWorkerTraces(), t.getWorkerTrace(), t.listExecutionEvents(), t.readArtifactOutput(),
 		// node_detail：worker 拿到 intent_id/节点 id 后可查该节点完整详情（配合上面的回看）。
 		t.nodeDetail(),
 		// ad_paths（P32）：手上已经有域内凭据/会话时，读「从这到 DA/域控怎么走」——

@@ -16,6 +16,11 @@ func main() {
 	expID := flag.Int64("exploration", 0, "exploration id")
 	taskID := flag.Int64("task", 0, "task id (resolves its exploration)")
 	timeline := flag.Bool("timeline", false, "print merged blackboard/activity timeline instead of metrics")
+	events := flag.Bool("events", false, "print normalized execution events/tool pairs/handles for an intent")
+	project := flag.Bool("project", false, "consume one Observer/Projector batch from the persisted watermark")
+	stream := flag.String("stream", "cli", "observer stream name for -project")
+	batchLimit := flag.Int("batch-limit", 100, "max events for -project")
+	intentID := flag.Int64("intent", 0, "intent id for -events")
 	timelineLimit := flag.Int("timeline-limit", 200, "max timeline rows")
 	flag.Parse()
 	if *dsn == "" {
@@ -44,6 +49,38 @@ func main() {
 		os.Exit(2)
 	}
 	store := d.Exploration(*expID)
+	if *project {
+		batch, err := store.ObserverBatch(*stream, *batchLimit)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "project:", err)
+			os.Exit(1)
+		}
+		wm, _ := store.ObserverWatermark(*stream)
+		b, _ := json.MarshalIndent(map[string]any{"stream": *stream, "watermark": wm, "events": batch}, "", "  ")
+		fmt.Println(string(b))
+		return
+	}
+	if *events {
+		if *intentID <= 0 {
+			fmt.Fprintln(os.Stderr, "-events requires -intent")
+			os.Exit(2)
+		}
+		ev, err := store.ExecutionEvents(*intentID, 0, 200)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "events:", err)
+			os.Exit(1)
+		}
+		pairs, _ := store.ToolPairs(*intentID, 100)
+		handles, _ := store.ExecutionHandles(*intentID, 100)
+		signals, _ := store.IntentLoopSignals(*intentID)
+		usage, _ := store.IntentBudgetUsage(*intentID)
+		b, _ := json.MarshalIndent(map[string]any{
+			"events": ev, "tool_pairs": pairs, "executions": handles,
+			"loop_signals": signals, "budget_usage": usage,
+		}, "", "  ")
+		fmt.Println(string(b))
+		return
+	}
 	if *timeline {
 		rows, err := store.Timeline(*timelineLimit)
 		if err != nil {
