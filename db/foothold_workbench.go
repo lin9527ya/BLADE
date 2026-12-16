@@ -84,9 +84,10 @@ func (d *DB) ListFootholdWorkbench(f FootholdWorkbenchFilter) ([]*FootholdWorkbe
 		add("(n.payload->>'host') ILIKE $%d", "%"+strings.ToLower(h)+"%")
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
-		add("(n.payload::text ILIKE $%d OR COALESCE(n.origin,'') ILIKE $%d)", "%"+q+"%")
-		// add() only appends one arg; fix the second placeholder manually.
-		conds[len(conds)-1] = fmt.Sprintf("(n.payload::text ILIKE $%d OR COALESCE(n.origin,'') ILIKE $%d)", len(args), len(args))
+		// 一个参数供两个 ILIKE 复用（同号占位符在 PG 里合法且类型同为 text）。
+		args = append(args, "%"+q+"%")
+		n := len(args)
+		conds = append(conds, fmt.Sprintf("(n.payload::text ILIKE $%d OR COALESCE(n.origin,'') ILIKE $%d)", n, n))
 	}
 	where := strings.Join(conds, " AND ")
 	var total int
@@ -142,18 +143,15 @@ ORDER BY n.id DESC LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(a
 
 // footholdActivity 批量取关联隧道与最近使用时间。
 func (d *DB) footholdActivity(ids []int64) (map[int64][]FootholdTunnelView, map[int64]*time.Time, error) {
-	marks, args := inMarks(ids)
 	textIDs := make([]string, len(ids))
 	for i, id := range ids {
 		textIDs[i] = fmt.Sprint(id)
 	}
-	args = append(args, textIDs)
-	tunnelArg := len(args)
 	rows, err := d.Query(`SELECT id, status, started_at, created_at, meta
 FROM tool_executions
 WHERE (tool='tunnel_open' OR description LIKE '隧道：%')
-  AND COALESCE(meta->>'foothold_id','') = ANY($`+fmt.Sprint(tunnelArg)+`::text[])
-ORDER BY id DESC`, args...)
+  AND COALESCE(meta->>'foothold_id','') = ANY($1::text[])
+ORDER BY id DESC`, textIDs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -189,7 +187,6 @@ ORDER BY id DESC`, args...)
 			lastUsed[m.FootholdID] = at
 		}
 	}
-	_ = marks
 	return tunnels, lastUsed, rows.Err()
 }
 
