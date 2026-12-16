@@ -30,6 +30,9 @@ var untrustedOutputSkip = map[string]bool{
 	"insert_assets": true, "update_finding_report": true, "save_task_report": true,
 	"create_goal": true, "set_goals": true, "set_constraints": true, "TodoWrite": true,
 	"TaskCreate": true, "TaskUpdate": true, "TaskList": true, "TaskGet": true,
+	// Structured DB metadata owned by the platform (binding ids/versions), not
+	// arbitrary target text; callers parse it as JSON.
+	"get_finding_traffic": true,
 }
 
 var injectionSignalPatterns = []*regexp.Regexp{

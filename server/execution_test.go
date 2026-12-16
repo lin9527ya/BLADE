@@ -109,9 +109,9 @@ func TestExecutionServiceSubmitAndWait(t *testing.T) {
 // proxy + CA, without which a long scan bypasses the MITM and fails TLS.
 func TestExecutionServiceInheritsAgentShellEnvAndCwd(t *testing.T) {
 	svc, _, td, task := newExecFixture(t)
-	svc.SetEnvResolver(func() []string { return []string{"BLADE_EXEC_TEST_ENV=proxied"} })
+	svc.SetEnvResolver(func() []string { return []string{"EXEC_TEST_ENV=proxied"} })
 	st, err := svc.Submit(context.Background(), task, 7, "work#1",
-		`pwd; printf 'env=%s\n' "$BLADE_EXEC_TEST_ENV"`, "环境与目录", 0)
+		`pwd; printf 'env=%s\n' "$EXEC_TEST_ENV"`, "环境与目录", 0)
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
