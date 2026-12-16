@@ -4908,3 +4908,24 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, string(raw), id, s.expID)
 	}
 	return nil
 }
+
+// SetIntentResult stores a structured final result on an intent payload
+// (summary/status/evidence ids/artifacts/open questions). It is a structured
+// handoff record, not a fact/finding and does not itself change intent state.
+func (s *ExplorationStore) SetIntentResult(id int64, result map[string]any) error {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET payload=payload||jsonb_build_object('result',$1::jsonb), content_version=content_version+1
+WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, string(raw), id, s.expID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("intent %d not found", id)
+	}
+	return nil
+}

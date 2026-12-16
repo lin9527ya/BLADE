@@ -868,7 +868,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.lookupCVEs(), t.cveExploit(),
 		// conclude_intent：worker 对领到的意图声明语义终态（negative / out-of-scope / blocked）。
 		// 没测成（blocked/exhausted）由引擎判定，不归本工具。
-		t.concludeIntent(), t.saveCheckpoint(),
+		t.concludeIntent(), t.saveCheckpoint(), t.submitTaskResult(),
 		// 跨 work 回看：worker 也可复用其他 work 的观察，避免重复劳动。
 		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
 		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
