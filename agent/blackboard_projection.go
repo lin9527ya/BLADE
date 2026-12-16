@@ -588,6 +588,13 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		drift["repeated_command_intents"] = rows
 	}
+	if loops, err := t.ts.RepeatedOutputIntents(2, 5); err == nil && len(loops) > 0 {
+		rows := make([]map[string]any, 0, len(loops))
+		for _, l := range loops {
+			rows = append(rows, map[string]any{"intent_id": l.IntentID, "count": l.Count, "sha256": l.SHA256})
+		}
+		drift["repeated_output_intents"] = rows
+	}
 	if len(drift) > 0 {
 		// Advisory only: highlight signals that usually deserve a second look.
 		// They never change scheduling or reject intents; the planner decides.
@@ -615,6 +622,9 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		if loops, ok := drift["repeated_command_intents"].([]map[string]any); ok && len(loops) > 0 {
 			review = append(review, "有运行中的意图重复执行相同命令")
+		}
+		if loops, ok := drift["repeated_output_intents"].([]map[string]any); ok && len(loops) > 0 {
+			review = append(review, "有运行中的意图反复得到相同输出")
 		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review

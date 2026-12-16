@@ -54,3 +54,47 @@ func btrimRunes(s string) string {
 	}
 	return s[start:end]
 }
+
+// RepeatedOutputIntent is the output-content twin of RepeatedCommandIntent:
+// an intent whose executions produced the same output hash several times even
+// when the command text differs. Advisory only.
+type RepeatedOutputIntent struct {
+	IntentID int64  `json:"intent_id"`
+	Count    int    `json:"count"`
+	SHA256   string `json:"sha256"`
+}
+
+func (s *ExplorationStore) RepeatedOutputIntents(minCount, limit int) ([]RepeatedOutputIntent, error) {
+	if minCount <= 0 {
+		minCount = 2
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	rows, err := s.db.Query(`SELECT e.intent_id, COUNT(*)::int, e.output_sha256
+FROM tool_executions e
+JOIN tasks t ON e.task_id = t.id::text
+JOIN exploration_nodes n ON n.id=e.intent_id AND n.exploration_id=t.exploration_id
+WHERE t.exploration_id=$1 AND e.intent_id IS NOT NULL AND n.kind='intent' AND n.state='running'
+  AND e.output_sha256 <> '' AND e.status='completed'
+GROUP BY e.intent_id, e.output_sha256
+HAVING COUNT(*) >= $2
+ORDER BY COUNT(*) DESC, e.intent_id ASC
+LIMIT $3`, s.expID, minCount, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RepeatedOutputIntent{}
+	for rows.Next() {
+		var r RepeatedOutputIntent
+		if err := rows.Scan(&r.IntentID, &r.Count, &r.SHA256); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
