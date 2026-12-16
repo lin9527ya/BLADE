@@ -12,7 +12,7 @@ test("sidebar maintains slim top-level footprint, unique ids, and covers legacy 
   );
   assert.equal(sidebarItems.length, 3);
   assert.equal(topLevelCount, 15);
-  assert.equal(leafCount, 21);
+  assert.equal(leafCount, 19);
   assert.ok(topLevelCount <= 16, `expected <= 16 top-level items, got ${topLevelCount}`);
 
   const ids = new Set();
@@ -76,6 +76,7 @@ test("sidebar maintains slim top-level footprint, unique ids, and covers legacy 
     "/system/api-tokens",
     "/function/delivery",
     "/function/knowledge",
+    "/function/audit",
     "/system/capabilities",
   ];
   for (const route of requiredRoutes) {
@@ -116,5 +117,9 @@ test("resolveBreadcrumbCrumbs prevents clickable 404 on virtual /function and /s
   assert.deepEqual(resolveBreadcrumbCrumbs("/system/tools", labels), [
     { href: "/system", label: "系统", clickable: false },
     { href: "/system/tools", label: "工具", clickable: false },
+  ]);
+  assert.deepEqual(resolveBreadcrumbCrumbs("/function/broadcast", labels), [
+    { href: "/function", label: "功能", clickable: false },
+    { href: "/function/broadcast", label: "全局播报", clickable: false },
   ]);
 });

@@ -751,8 +751,8 @@ export function MCPPanel() {
   }
 
   return (
-    <div data-content-padding="false" className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex items-center gap-3 border-b px-4 py-2.5 lg:px-6">
+    <div className="flex h-[calc(100dvh-14rem)] min-h-[420px] flex-col overflow-hidden">
+      <div className="flex items-center gap-3 border-b px-0 py-2.5">
         <div className="flex flex-col gap-0.5">
           <h1 className="font-semibold text-sm leading-tight">MCP</h1>
           <p className="text-muted-foreground text-xs">外部 MCP 工具服务器 · 按 Agent 授权可见</p>
