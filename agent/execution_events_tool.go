@@ -71,6 +71,35 @@ func (t *ToolSet) listExecutionEvents() actool.CoreTool {
 				"note": "activity_id / execution_id 可作为 evidence_meta.source_refs（type=activity/execution）；事件只是观测记录，是否构成事实仍由你判断。",
 			}
 			if intentID > 0 {
+				if sig, serr := t.ts.IntentLoopSignals(intentID); serr == nil && sig.Executions > 0 {
+					out["loop_signals"] = map[string]any{
+						"executions": sig.Executions, "failed": sig.Failed,
+						"max_same_command": sig.MaxSameCommand, "max_same_output": sig.MaxSameOutput,
+						"note": "只是重复度提示，不阻止继续；若同一命令/输出反复出现，先核对 stop_condition 与前提是否变化。",
+					}
+				}
+			}
+			if intentID > 0 {
+				if pairs, perr := t.ts.ToolPairs(intentID, 20); perr == nil && len(pairs) > 0 {
+					rows := make([]map[string]any, 0, len(pairs))
+					for _, p := range pairs {
+						row := map[string]any{
+							"tool_use_id": p.ToolUseID, "tool": p.Tool,
+							"call_activity_id": p.CallID, "is_error": p.IsError,
+						}
+						if p.ResultID > 0 {
+							row["result_activity_id"] = p.ResultID
+						}
+						if p.CallSummary != "" {
+							row["call_summary"] = clipLine(p.CallSummary, 120)
+						}
+						if p.ResultSummary != "" {
+							row["result_summary"] = clipLine(p.ResultSummary, 160)
+						}
+						rows = append(rows, row)
+					}
+					out["tool_pairs"] = rows
+				}
 				if handles, herr := t.ts.ExecutionHandles(intentID, 20); herr == nil && len(handles) > 0 {
 					execs := make([]map[string]any, 0, len(handles))
 					for _, h := range handles {
@@ -79,6 +108,9 @@ func (t *ToolSet) listExecutionEvents() actool.CoreTool {
 						}
 						if h.OutputSHA256 != "" {
 							row["output_sha256"] = h.OutputSHA256
+						}
+						if h.DuplicateOf != nil {
+							row["duplicate_of_execution_id"] = *h.DuplicateOf
 						}
 						if h.ExitCode != nil {
 							row["exit_code"] = *h.ExitCode

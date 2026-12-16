@@ -98,3 +98,33 @@ LIMIT $3`, s.expID, minCount, limit)
 	}
 	return out, rows.Err()
 }
+
+type IntentLoopSignals struct {
+	Executions     int `json:"executions"`
+	Failed         int `json:"failed"`
+	MaxSameCommand int `json:"max_same_command"`
+	MaxSameOutput  int `json:"max_same_output"`
+}
+
+// IntentLoopSignals summarizes one intent's execution history for the worker's
+// own loop watchdog. Advisory only: repeated work may still be intentional.
+func (s *ExplorationStore) IntentLoopSignals(intentID int64) (IntentLoopSignals, error) {
+	var sig IntentLoopSignals
+	if intentID <= 0 {
+		return sig, nil
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE e.status='failed')
+FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
+WHERE t.exploration_id=$1 AND e.intent_id=$2`, s.expID, intentID).Scan(&sig.Executions, &sig.Failed); err != nil {
+		return sig, err
+	}
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(c),0) FROM (
+  SELECT COUNT(*) c FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
+  WHERE t.exploration_id=$1 AND e.intent_id=$2 GROUP BY md5(btrim(e.command))
+) x`, s.expID, intentID).Scan(&sig.MaxSameCommand)
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(c),0) FROM (
+  SELECT COUNT(*) c FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
+  WHERE t.exploration_id=$1 AND e.intent_id=$2 AND e.output_sha256<>'' GROUP BY e.output_sha256
+) x`, s.expID, intentID).Scan(&sig.MaxSameOutput)
+	return sig, nil
+}

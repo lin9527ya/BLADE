@@ -83,6 +83,7 @@ type ExecutionHandle struct {
 	ExitCode     *int   `json:"exit_code,omitempty"`
 	OutputBytes  int64  `json:"output_bytes"`
 	OutputSHA256 string `json:"output_sha256,omitempty"`
+	DuplicateOf  *int64 `json:"duplicate_of,omitempty"`
 	Description  string `json:"description,omitempty"`
 }
 
@@ -96,7 +97,11 @@ func (s *ExplorationStore) ExecutionHandles(intentID int64, limit int) ([]Execut
 	if limit > 100 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT e.id, e.tool, e.status, e.exit_code, e.output_bytes, e.output_sha256, COALESCE(e.description,'')
+	rows, err := s.db.Query(`SELECT e.id, e.tool, e.status, e.exit_code, e.output_bytes, e.output_sha256, COALESCE(e.description,''),
+  CASE WHEN e.output_sha256 <> '' THEN (
+    SELECT MIN(e2.id) FROM tool_executions e2 JOIN tasks t2 ON e2.task_id=t2.id::text
+    WHERE t2.exploration_id=$1 AND e2.output_sha256=e.output_sha256 AND e2.id<>e.id
+  ) END AS duplicate_of
 FROM tool_executions e
 JOIN tasks t ON e.task_id = t.id::text
 WHERE t.exploration_id=$1 AND e.intent_id=$2
@@ -108,10 +113,64 @@ ORDER BY e.id DESC LIMIT $3`, s.expID, intentID, limit)
 	out := []ExecutionHandle{}
 	for rows.Next() {
 		var h ExecutionHandle
-		if err := rows.Scan(&h.ID, &h.Tool, &h.Status, &h.ExitCode, &h.OutputBytes, &h.OutputSHA256, &h.Description); err != nil {
+		var dup sql.NullInt64
+		if err := rows.Scan(&h.ID, &h.Tool, &h.Status, &h.ExitCode, &h.OutputBytes, &h.OutputSHA256, &h.Description, &dup); err != nil {
 			return nil, err
 		}
+		if dup.Valid {
+			v := dup.Int64
+			h.DuplicateOf = &v
+		}
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// ToolPair is a normalized tool_use/tool_result pair keyed by tool_use_id. It is
+// the bounded observation unit an Observer/Projector or loop watchdog can read
+// without reparsing the raw agent transcript.
+type ToolPair struct {
+	ToolUseID     string    `json:"tool_use_id"`
+	Tool          string    `json:"tool"`
+	Worker        string    `json:"worker,omitempty"`
+	CallID        int64     `json:"call_activity_id"`
+	ResultID      int64     `json:"result_activity_id,omitempty"`
+	CallSummary   string    `json:"call_summary,omitempty"`
+	ResultSummary string    `json:"result_summary,omitempty"`
+	IsError       bool      `json:"is_error,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+func (s *ExplorationStore) ToolPairs(intentID int64, limit int) ([]ToolPair, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT c.tool_use_id, COALESCE(c.tool,''), COALESCE(c.worker,''), c.id,
+       COALESCE(r.id,0), COALESCE(c.summary,''), COALESCE(r.summary,''), COALESCE(r.is_error,false), c.created_at
+FROM activity c
+LEFT JOIN LATERAL (
+  SELECT id, summary, is_error FROM activity r
+  WHERE r.exploration_id=c.exploration_id AND r.tool_use_id=c.tool_use_id AND r.kind='tool_result'
+  ORDER BY r.id DESC LIMIT 1
+) r ON true
+WHERE c.exploration_id=$1 AND c.kind='tool_use' AND c.tool_use_id IS NOT NULL AND c.tool_use_id<>''
+  AND ($2=0 OR c.node_id=$2)
+ORDER BY c.id DESC LIMIT $3`, s.expID, intentID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ToolPair{}
+	for rows.Next() {
+		var p ToolPair
+		if err := rows.Scan(&p.ToolUseID, &p.Tool, &p.Worker, &p.CallID, &p.ResultID,
+			&p.CallSummary, &p.ResultSummary, &p.IsError, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }

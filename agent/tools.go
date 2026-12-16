@@ -6155,7 +6155,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	tools := []actool.CoreTool{
-		t.graphOverview(), t.blackboardView(), t.listFindings(), t.listFacts(), t.listLeads(), t.nodeDetail(),
+		t.graphOverview(), t.blackboardView(), t.listFindings(), t.listFacts(), t.listLeads(), t.nodeDetail(), t.graphTrace(),
 		// ARTEX planner exploration entries: the planner may register a finding it
 		// already verified and widen task/company scope when the model decides to.
 		t.addFinding(), t.addHypothesis(), t.setHypothesisState(), t.addTaskScope(), t.addCompanyScope(),
