@@ -77,12 +77,13 @@ ON CONFLICT (exploration_id,stream) DO UPDATE SET last_seq=GREATEST(observer_wat
 // ExecutionHandle is a compact reference to a hosted tool execution. Its ID is
 // a valid evidence_meta.source_refs entry (type=execution).
 type ExecutionHandle struct {
-	ID          int64  `json:"id"`
-	Tool        string `json:"tool"`
-	Status      string `json:"status"`
-	ExitCode    *int   `json:"exit_code,omitempty"`
-	OutputBytes int64  `json:"output_bytes"`
-	Description string `json:"description,omitempty"`
+	ID           int64  `json:"id"`
+	Tool         string `json:"tool"`
+	Status       string `json:"status"`
+	ExitCode     *int   `json:"exit_code,omitempty"`
+	OutputBytes  int64  `json:"output_bytes"`
+	OutputSHA256 string `json:"output_sha256,omitempty"`
+	Description  string `json:"description,omitempty"`
 }
 
 func (s *ExplorationStore) ExecutionHandles(intentID int64, limit int) ([]ExecutionHandle, error) {
@@ -95,7 +96,7 @@ func (s *ExplorationStore) ExecutionHandles(intentID int64, limit int) ([]Execut
 	if limit > 100 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT e.id, e.tool, e.status, e.exit_code, e.output_bytes, COALESCE(e.description,'')
+	rows, err := s.db.Query(`SELECT e.id, e.tool, e.status, e.exit_code, e.output_bytes, e.output_sha256, COALESCE(e.description,'')
 FROM tool_executions e
 JOIN tasks t ON e.task_id = t.id::text
 WHERE t.exploration_id=$1 AND e.intent_id=$2
@@ -107,7 +108,7 @@ ORDER BY e.id DESC LIMIT $3`, s.expID, intentID, limit)
 	out := []ExecutionHandle{}
 	for rows.Next() {
 		var h ExecutionHandle
-		if err := rows.Scan(&h.ID, &h.Tool, &h.Status, &h.ExitCode, &h.OutputBytes, &h.Description); err != nil {
+		if err := rows.Scan(&h.ID, &h.Tool, &h.Status, &h.ExitCode, &h.OutputBytes, &h.OutputSHA256, &h.Description); err != nil {
 			return nil, err
 		}
 		out = append(out, h)

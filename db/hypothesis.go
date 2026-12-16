@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // Hypothesis nodes separate an explicit expectation from confirmed facts.
 // Evidence facts/findings point at a hypothesis with supports/refutes edges;
@@ -39,6 +42,71 @@ func (s *ExplorationStore) LinkHypothesisEvidence(hypothesisID int64, rel string
 			s.expID, eid, rel, hypothesisID); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+type HypothesisSummary struct {
+	ID         int64  `json:"id"`
+	State      string `json:"state"`
+	Summary    string `json:"summary"`
+	Hypothesis string `json:"hypothesis,omitempty"`
+	Supports   int    `json:"supports"`
+	Refutes    int    `json:"refutes"`
+}
+
+func (s *ExplorationStore) ListHypotheses(limit int) ([]HypothesisSummary, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT n.id, n.state, COALESCE(n.payload->>'summary',''), COALESCE(n.payload->>'hypothesis',''),
+  (SELECT COUNT(*) FROM exploration_edges e WHERE e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='supports')::int,
+  (SELECT COUNT(*) FROM exploration_edges e WHERE e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='refutes')::int
+FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.kind='hypothesis' AND n.state IN ('open','supported','refuted')
+ORDER BY (n.state='open') DESC, n.id DESC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []HypothesisSummary{}
+	for rows.Next() {
+		var h HypothesisSummary
+		if err := rows.Scan(&h.ID, &h.State, &h.Summary, &h.Hypothesis, &h.Supports, &h.Refutes); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func (s *ExplorationStore) SetHypothesisState(id int64, state, note string) error {
+	if state != "open" && state != "supported" && state != "refuted" {
+		return fmt.Errorf("hypothesis state must be open/supported/refuted")
+	}
+	payload := map[string]any{}
+	if note != "" {
+		payload["state_note"] = note
+	}
+	var res interface{ RowsAffected() (int64, error) }
+	var err error
+	if len(payload) > 0 {
+		raw, _ := json.Marshal(payload)
+		res, err = s.db.Exec(`UPDATE exploration_nodes SET state=$1, payload=payload||$2::jsonb, content_version=content_version+1
+WHERE id=$3 AND exploration_id=$4 AND kind='hypothesis'`, state, string(raw), id, s.expID)
+	} else {
+		res, err = s.db.Exec(`UPDATE exploration_nodes SET state=$1, content_version=content_version+1
+WHERE id=$2 AND exploration_id=$3 AND kind='hypothesis'`, state, id, s.expID)
+	}
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("hypothesis %d not found", id)
 	}
 	return nil
 }

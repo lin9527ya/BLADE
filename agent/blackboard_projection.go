@@ -669,14 +669,13 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 			out["exploration_hint"] = hint
 		}
 	}
-	if hyps, err := t.ts.ListByKindState(db.KindHypothesis, "open", 10); err == nil && len(hyps) > 0 {
+	if hyps, err := t.ts.ListHypotheses(10); err == nil && len(hyps) > 0 {
 		rows := make([]map[string]any, 0, len(hyps))
 		for _, h := range hyps {
-			var p map[string]any
-			_ = json.Unmarshal(h.Payload, &p)
-			row := map[string]any{"id": h.ID, "state": h.State, "summary": asText(p["summary"])}
-			if v := asText(p["hypothesis"]); v != "" {
-				row["hypothesis"] = clipLine(v, 160)
+			row := map[string]any{"id": h.ID, "state": h.State, "summary": h.Summary,
+				"supports": h.Supports, "refutes": h.Refutes}
+			if h.Hypothesis != "" {
+				row["hypothesis"] = clipLine(h.Hypothesis, 160)
 			}
 			rows = append(rows, row)
 		}

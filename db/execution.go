@@ -49,28 +49,29 @@ type ToolExecution struct {
 	Limits json.RawMessage `json:"limits,omitempty"`
 	// Meta 是结构化执行上下文（隧道/凭据使用/文件传输），供据点与隧道面板按 tool
 	// 查询；command 仍是执行事实，meta 只是索引。
-	Meta        json.RawMessage `json:"meta,omitempty"`
-	ID          int64           `json:"id"`
-	TaskID      string          `json:"task_id"`
-	IntentID    int64           `json:"intent_id,omitempty"`
-	Worker      string          `json:"worker"`
-	Tool        string          `json:"tool"`
-	Command     string          `json:"command"`
-	Description string          `json:"description,omitempty"`
-	Status      string          `json:"status"`
-	ExitCode    *int            `json:"exit_code,omitempty"`
-	OutputPath  string          `json:"output_path"`
-	OutputBytes int64           `json:"output_bytes"`
-	PartialTail string          `json:"partial_tail,omitempty"`
-	CancelNote  string          `json:"cancel_note,omitempty"`
-	Error       string          `json:"error,omitempty"`
-	StartedAt   *time.Time      `json:"started_at,omitempty"`
-	EndedAt     *time.Time      `json:"ended_at,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
+	Meta         json.RawMessage `json:"meta,omitempty"`
+	ID           int64           `json:"id"`
+	TaskID       string          `json:"task_id"`
+	IntentID     int64           `json:"intent_id,omitempty"`
+	Worker       string          `json:"worker"`
+	Tool         string          `json:"tool"`
+	Command      string          `json:"command"`
+	Description  string          `json:"description,omitempty"`
+	Status       string          `json:"status"`
+	ExitCode     *int            `json:"exit_code,omitempty"`
+	OutputPath   string          `json:"output_path"`
+	OutputBytes  int64           `json:"output_bytes"`
+	OutputSHA256 string          `json:"output_sha256,omitempty"`
+	PartialTail  string          `json:"partial_tail,omitempty"`
+	CancelNote   string          `json:"cancel_note,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	StartedAt    *time.Time      `json:"started_at,omitempty"`
+	EndedAt      *time.Time      `json:"ended_at,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
 }
 
 const executionCols = `id, task_id, COALESCE(intent_id,0), worker, tool, command, COALESCE(description,''), status,
-	COALESCE(exit_code,-1), output_path, output_bytes, partial_tail, cancel_note, error,
+	COALESCE(exit_code,-1), output_path, output_bytes, output_sha256, partial_tail, cancel_note, error,
 	started_at, ended_at, created_at, limits,logical_session_id,execution_generation,execution_owner,
 	COALESCE(meta,'{}'::jsonb)`
 
@@ -78,7 +79,7 @@ func scanExecution(sc interface{ Scan(...any) error }) (*ToolExecution, error) {
 	var e ToolExecution
 	var exit int
 	if err := sc.Scan(&e.ID, &e.TaskID, &e.IntentID, &e.Worker, &e.Tool, &e.Command, &e.Description, &e.Status,
-		&exit, &e.OutputPath, &e.OutputBytes, &e.PartialTail, &e.CancelNote, &e.Error,
+		&exit, &e.OutputPath, &e.OutputBytes, &e.OutputSHA256, &e.PartialTail, &e.CancelNote, &e.Error,
 		&e.StartedAt, &e.EndedAt, &e.CreatedAt, &e.Limits, &e.LogicalSessionID, &e.ExecutionGeneration, &e.ExecutionOwner,
 		&e.Meta); err != nil {
 		return nil, err
@@ -167,6 +168,12 @@ func (d *DB) FinishExecution(id int64, status string, exitCode int, outputBytes 
 	_, err := d.Exec(`UPDATE tool_executions
 SET status=$1, exit_code=$2, output_bytes=$3, partial_tail=$4, error=$5, ended_at=now()
 WHERE id=$6`, status, exit, outputBytes, tail, errMsg, id)
+	return err
+}
+
+// SetExecutionOutputHash stores the content hash of the captured output file.
+func (d *DB) SetExecutionOutputHash(id int64, hash string) error {
+	_, err := d.Exec(`UPDATE tool_executions SET output_sha256=$1 WHERE id=$2`, hash, id)
 	return err
 }
 

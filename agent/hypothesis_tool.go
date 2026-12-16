@@ -55,3 +55,29 @@ func (t *ToolSet) addHypothesis() actool.CoreTool {
 			})
 		})
 }
+
+func (t *ToolSet) setHypothesisState() actool.CoreTool {
+	return t.writeExpTool("set_hypothesis_state",
+		"更新假设状态为 open/supported/refuted，并可写明判断依据。状态只是推理层标注，不会自动生成事实或证明目标；证据仍以 supports/refutes 边为准。",
+		obj(map[string]any{
+			"hypothesis_id": idp("假设节点 id"),
+			"state":         str("目标状态：open | supported | refuted"),
+			"note":          str("可选：为什么改成这个状态"),
+		}, "hypothesis_id", "state"),
+		func(_ context.Context, raw json.RawMessage) (actool.Result, error) {
+			var a struct {
+				HypothesisID json.RawMessage `json:"hypothesis_id"`
+				State        string          `json:"state"`
+				Note         string          `json:"note"`
+			}
+			_ = json.Unmarshal(raw, &a)
+			id := pid(a.HypothesisID)
+			if id <= 0 {
+				return actool.Errorf("hypothesis_id 必填"), nil
+			}
+			if err := t.ts.SetHypothesisState(id, a.State, a.Note); err != nil {
+				return actool.Errorf("set_hypothesis_state: " + err.Error()), nil
+			}
+			return jsonResult(map[string]any{"hypothesis_id": id, "state": a.State, "note": "状态已更新"})
+		})
+}

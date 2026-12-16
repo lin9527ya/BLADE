@@ -77,6 +77,9 @@ func (t *ToolSet) listExecutionEvents() actool.CoreTool {
 						row := map[string]any{
 							"execution_id": h.ID, "tool": h.Tool, "status": h.Status, "output_bytes": h.OutputBytes,
 						}
+						if h.OutputSHA256 != "" {
+							row["output_sha256"] = h.OutputSHA256
+						}
 						if h.ExitCode != nil {
 							row["exit_code"] = *h.ExitCode
 						}
