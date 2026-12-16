@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"os"
@@ -66,6 +69,7 @@ type execRun struct {
 	logFile    *os.File
 	tail       *tailRing
 	bytes      atomic.Int64
+	hasher     hash.Hash
 	cancelled  atomic.Bool
 	hardKilled atomic.Bool
 	done       chan struct{}
@@ -219,9 +223,10 @@ func (s *ExecutionService) submitTool(ctx context.Context, taskID string, intent
 	// （未启用时 no-op）。放在 env 拼好之后，清洗看到的就是子进程最终会拿到的那份。
 	hardenAgentCmd(cmd)
 	run := &execRun{id: id, taskID: taskID, intentID: intentID, cmd: cmd, logFile: logFile,
-		tail: newTailRing(execTailBytes), done: make(chan struct{})}
+		tail: newTailRing(execTailBytes), hasher: sha256.New(), done: make(chan struct{})}
 	w := io.MultiWriter(logFile, writerFunc(func(p []byte) (int, error) {
 		_, _ = run.tail.Write(p)
+		_, _ = run.hasher.Write(p)
 		run.bytes.Add(int64(len(p)))
 		return len(p), nil
 	}))
@@ -415,6 +420,9 @@ func (s *ExecutionService) reap(run *execRun) {
 	}
 	if ferr := s.pg.FinishExecution(run.id, status, exitCode, run.bytes.Load(), run.tail.String(), errMsg); ferr != nil {
 		log.Printf("[exec] %d 终态落库失败: %v", run.id, ferr)
+	}
+	if run.hasher != nil {
+		_ = s.pg.SetExecutionOutputHash(run.id, hex.EncodeToString(run.hasher.Sum(nil)))
 	}
 	close(run.done)
 	s.mu.Lock()
