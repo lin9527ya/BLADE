@@ -905,13 +905,29 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
 	maxTurns := w.maxTurns
 	if bt, bd := intentBudget(intent.Payload); bt > 0 || bd > 0 {
-		if bt > 0 && (maxTurns <= 0 || bt < maxTurns) {
-			maxTurns = bt
+		used := db.IntentBudgetUsage{IntentID: intent.ID}
+		if u, uerr := tsx.ts.IntentBudgetUsage(intent.ID); uerr == nil {
+			used = u
+		}
+		if bt > 0 {
+			remaining := bt - int(used.Turns)
+			if remaining <= 0 {
+				// One wrap-up turn is reserved so the worker can write its
+				// checkpoint/evidence and stop instead of being killed silently.
+				remaining = 1
+			}
+			if maxTurns <= 0 || remaining < maxTurns {
+				maxTurns = remaining
+			}
 		}
 		if bd > 0 {
-			bdDur := time.Duration(bd) * time.Second
-			if maxDur <= 0 || bdDur < maxDur {
-				maxDur = bdDur
+			budgetDur := time.Duration(bd) * time.Second
+			remaining := budgetDur - time.Duration(used.ElapsedMS)*time.Millisecond
+			if remaining <= 0 {
+				remaining = 30 * time.Second
+			}
+			if maxDur <= 0 || remaining < maxDur {
+				maxDur = remaining
 			}
 		}
 	}
@@ -989,8 +1005,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 仅在槽位复用模式下会跨意图携带历史对话；按实际 sessionID 渲染对应提示。
 	intentTurn := renderWorkerIntentTurnWithMode(intent, assetsJSON, runDir, slot, strings.Contains(sessionID, "-slot"))
 	if u, uerr := tsx.ts.IntentBudgetUsage(intent.ID); uerr == nil && (u.ActivityRows > 0 || u.Executions > 0) {
-		intentTurn += fmt.Sprintf("\n\n【累计预算账本（跨暂停/续跑累计，不随本次启动清零）】已执行 %d 次托管命令，activity %d 条，tokens in=%d out=%d cache_read=%d。请据此判断剩余投入是否值得；预算上限只是本次运行约束，不改变你的探索判断。",
-			u.Executions, u.ActivityRows, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
+		intentTurn += fmt.Sprintf("\n\n【累计预算账本（跨暂停/续跑累计，不随本次启动清零）】已执行 %d 次托管命令，LLM 轮次 %d，累计耗时 %ds，activity %d 条，tokens in=%d out=%d cache_read=%d。请据此判断剩余投入是否值得；预算上限只是本次运行约束，不改变你的探索判断。",
+			u.Executions, u.Turns, u.ElapsedMS/1000, u.ActivityRows, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
 	}
 	if TaskMobileInfo != nil {
 		if mobSummary, hasApp, hasDev := TaskMobileInfo(taskID); hasApp || hasDev {
@@ -1078,6 +1094,16 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// enters the wrap-up phase on the live ctx, so a run whose tool overran the budget
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
+	runStarted := time.Now()
+	defer func() {
+		if tsx != nil && tsx.ts != nil {
+			nodeID := intentID
+			meta, _ := json.Marshal(map[string]any{"duration_ms": time.Since(runStarted).Milliseconds()})
+			_, _ = tsx.ts.AppendActivity(db.Activity{
+				NodeID: &nodeID, Worker: name, Kind: "run_time", Summary: "worker_run", Metadata: meta,
+			})
+		}
+	}()
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
 	return reason, tsx.Writes(), err
 }
