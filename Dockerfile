@@ -53,9 +53,25 @@ ARG NODE_SHA256_ARM64=08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-      adb apksigner aapt zipalign radare2 libimobiledevice-utils openjdk-17-jre-headless \
+      adb apksigner aapt zipalign libimobiledevice-utils openjdk-17-jre-headless \
     && pip install --no-cache-dir frida==${FRIDA_VERSION} frida-tools==${FRIDA_TOOLS_VERSION} \
     && rm -rf /var/lib/apt/lists/*
+# radare2 已从 Debian bookworm 主仓库移除，改从上游固定版本 .deb 安装并校验写死 sha256。
+ARG RADARE2_VERSION=6.2.6
+ARG RADARE2_SHA256_AMD64=0dddf90e217e38a6a658881b9ec7e217198487c75b7f82a332b3cbd30834636f
+ARG RADARE2_SHA256_ARM64=527a8c8a970d5d5013d46ba20d50ef884e33650285c9b3ced64f225b87b7573d
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) r2_arch=amd64; r2_sha="${RADARE2_SHA256_AMD64}" ;; \
+      arm64) r2_arch=arm64; r2_sha="${RADARE2_SHA256_ARM64}" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/radare2.deb "https://github.com/radareorg/radare2/releases/download/${RADARE2_VERSION}/radare2_${RADARE2_VERSION}_${r2_arch}.deb"; \
+    echo "${r2_sha}  /tmp/radare2.deb" | sha256sum -c -; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends /tmp/radare2.deb; \
+    rm -f /tmp/radare2.deb; rm -rf /var/lib/apt/lists/*; \
+    radare2 -v
 # Node（官方二进制，按目标架构校验 sha256）。
 RUN set -eux; \
     case "${TARGETARCH}" in \
