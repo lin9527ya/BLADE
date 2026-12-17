@@ -92,6 +92,46 @@ func TestTaskMetadataPatchReturnsRenameAndPin(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("overlong task name status=%d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// 任务级并发覆盖：更新即时落库并失效缓存，0 = 跟随全局。
+	body, _ = json.Marshal(map[string]any{"worker_count": 4})
+	req = httptest.NewRequest(http.MethodPatch, "/api/tasks/"+task.ID, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("worker_count patch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var workerResp struct {
+		WorkerCount int `json:"worker_count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &workerResp); err != nil {
+		t.Fatal(err)
+	}
+	if workerResp.WorkerCount != 4 || m.TaskWorkerCount(task.ID) != 4 {
+		t.Fatalf("worker_count 未生效：resp=%+v cached=%d", workerResp, m.TaskWorkerCount(task.ID))
+	}
+	body, _ = json.Marshal(map[string]any{"worker_count": 0})
+	req = httptest.NewRequest(http.MethodPatch, "/api/tasks/"+task.ID, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("worker_count reset status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := m.TaskWorkerCount(task.ID); got != 0 {
+		t.Fatalf("worker_count=0 应恢复跟随全局，实际缓存=%d", got)
+	}
+	for _, invalid := range []int{-1, db.MaxTaskWorkerCount + 1} {
+		body, _ = json.Marshal(map[string]any{"worker_count": invalid})
+		req = httptest.NewRequest(http.MethodPatch, "/api/tasks/"+task.ID, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec = httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("worker_count=%d 应被拒绝，status=%d body=%s", invalid, rec.Code, rec.Body.String())
+		}
+	}
 }
 
 func TestConversationBatchDeleteReportsMissing(t *testing.T) {

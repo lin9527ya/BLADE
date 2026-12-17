@@ -575,11 +575,15 @@ type TaskPatch struct {
 	Remark                  *string
 	LootExecEnabled         *bool
 	CredentialAttemptBudget *int
+	WorkerCount             *int
 }
 
 // UpdateTask applies a partial task name/pin mutation and returns the updated row.
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
+	if patch.WorkerCount != nil && (*patch.WorkerCount < 0 || *patch.WorkerCount > MaxTaskWorkerCount) {
+		return nil, fmt.Errorf("worker_count 必须在 0-%d 之间（0 = 跟随全局）", MaxTaskWorkerCount)
+	}
 	task, err := scanTask(d.QueryRow(`UPDATE tasks SET
 	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
 	pinned_at = CASE
@@ -589,11 +593,13 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	END,
 	remark = CASE WHEN $5::boolean THEN $6 ELSE remark END,
 	loot_exec_enabled = CASE WHEN $7::boolean THEN $8 ELSE loot_exec_enabled END,
-	credential_attempt_budget = CASE WHEN $9::boolean THEN $10 ELSE credential_attempt_budget END
+	credential_attempt_budget = CASE WHEN $9::boolean THEN $10 ELSE credential_attempt_budget END,
+	worker_count = CASE WHEN $11::boolean THEN $12 ELSE worker_count END
 WHERE id=$1 AND deleted_at IS NULL
 RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Remark != nil, patch.Remark,
 		patch.LootExecEnabled != nil, patch.LootExecEnabled,
-		patch.CredentialAttemptBudget != nil, patch.CredentialAttemptBudget))
+		patch.CredentialAttemptBudget != nil, patch.CredentialAttemptBudget,
+		patch.WorkerCount != nil, patch.WorkerCount))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

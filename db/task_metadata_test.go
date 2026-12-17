@@ -66,6 +66,23 @@ func TestTaskPinOrderingAndRename(t *testing.T) {
 	if err != nil || first == nil || first.Pinned || first.PinnedAt != nil {
 		t.Fatalf("unpin first = %+v, %v", first, err)
 	}
+
+	workers := 7
+	first, err = d.UpdateTask(first.ID, TaskPatch{WorkerCount: &workers})
+	if err != nil || first == nil || first.WorkerCount != workers {
+		t.Fatalf("update worker_count = %+v, %v", first, err)
+	}
+	zero := 0
+	first, err = d.UpdateTask(first.ID, TaskPatch{WorkerCount: &zero})
+	if err != nil || first == nil || first.WorkerCount != 0 {
+		t.Fatalf("reset worker_count = %+v, %v", first, err)
+	}
+	for _, invalid := range []int{-1, MaxTaskWorkerCount + 1} {
+		bad := invalid
+		if _, err := d.UpdateTask(first.ID, TaskPatch{WorkerCount: &bad}); err == nil {
+			t.Fatalf("worker_count=%d 应被拒绝", invalid)
+		}
+	}
 }
 
 func TestDeleteConversationsReturnsExistingIDs(t *testing.T) {

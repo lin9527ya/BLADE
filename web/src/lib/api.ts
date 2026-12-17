@@ -629,6 +629,7 @@ export const api = {
       asset_scope_policy?: "exact" | "target";
       loot_exec_enabled?: boolean;
       credential_attempt_budget?: number;
+      worker_count?: number;
     },
   ) => patch<Task>(`/tasks/${id}`, input),
   findingCaseRows: (q: FindingQuery) => {

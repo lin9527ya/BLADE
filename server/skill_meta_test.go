@@ -141,3 +141,39 @@ func TestListSkillsFlagsFrontmatter(t *testing.T) {
 		t.Fatalf("缺字段应带 meta_warning：%+v", th)
 	}
 }
+
+// TestListSkillsFlagsEmptyOrMissingManifest 覆盖空技能目录和缺 SKILL.md 的目录：
+// 两者都应返回 meta_warning，且不误报 meta_error。
+func TestListSkillsFlagsEmptyOrMissingManifest(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "nomanifest"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nomanifest", "notes.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	(&Server{m: &Manager{}, skillDir: dir}).fsListSkills(rr, httptest.NewRequest(http.MethodGet, "/api/skills", nil))
+	if rr.Code != 200 {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Skills []skillFileNode `json:"skills"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("列表不是合法 JSON: %v", err)
+	}
+	byName := map[string]skillFileNode{}
+	for _, n := range out.Skills {
+		byName[n.Name] = n
+	}
+	if n := byName["empty"]; n.MetaError != "" || !strings.Contains(n.MetaWarning, "空技能目录") || !strings.Contains(n.MetaWarning, "SKILL.md") {
+		t.Fatalf("空目录应带明确 meta_warning：%+v", n)
+	}
+	if n := byName["nomanifest"]; n.MetaError != "" || !strings.Contains(n.MetaWarning, "缺少 SKILL.md") {
+		t.Fatalf("缺 SKILL.md 应带 meta_warning：%+v", n)
+	}
+}

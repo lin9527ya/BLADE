@@ -1618,6 +1618,10 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 		}
 		if raw, rerr := os.ReadFile(filepath.Join(s.skillDir, dirName, "SKILL.md")); rerr == nil {
 			node.MetaError, node.MetaWarning = skillManifestIssues(raw)
+		} else if len(node.Files) == 0 {
+			node.MetaWarning = "空技能目录：缺少 SKILL.md，Agent 无法加载该技能"
+		} else {
+			node.MetaWarning = "缺少 SKILL.md，Agent 无法加载该技能"
 		}
 		nodes = append(nodes, node)
 	}

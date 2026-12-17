@@ -230,6 +230,7 @@ type taskLifecycleState struct {
 	AssetScopePolicy        string
 	LootExecEnabled         bool
 	CredentialAttemptBudget int
+	WorkerCount             int
 	AppMode                 string
 	AppPlatform             string
 	AppPackageName          string
@@ -275,6 +276,7 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		AssetScopePolicy:        t.AssetScopePolicy,
 		LootExecEnabled:         t.LootExecEnabled,
 		CredentialAttemptBudget: t.CredentialAttemptBudget,
+		WorkerCount:             t.WorkerCount,
 		AppMode:                 t.AppMode,
 		AppPlatform:             t.AppPlatform,
 		AppPackageName:          t.AppPackageName,
@@ -320,6 +322,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CategoryName = state.CategoryName
 	t.LootExecEnabled = state.LootExecEnabled
 	t.CredentialAttemptBudget = state.CredentialAttemptBudget
+	t.WorkerCount = state.WorkerCount
 	t.AppMode = state.AppMode
 	t.AppPlatform = state.AppPlatform
 	t.AppPackageName = state.AppPackageName
@@ -2256,7 +2259,9 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
 		state.LootExecEnabled = updated.LootExecEnabled
 		state.CredentialAttemptBudget = updated.CredentialAttemptBudget
+		state.WorkerCount = updated.WorkerCount
 	})
+	task.NotifyWorkers()
 	return task, nil
 }
 

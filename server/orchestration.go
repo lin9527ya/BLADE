@@ -406,13 +406,14 @@ func (s *Server) toolResumeTask() actool.CoreTool {
 }
 
 func (s *Server) toolUpdateTaskMetadata() actool.CoreTool {
-	return wrTool("update_task_metadata", "修改任务的列表元数据：名称、备注、资产范围策略、凭据尝试预算。不修改任务生命周期、目标或描述。",
+	return wrTool("update_task_metadata", "修改任务的列表元数据：名称、备注、资产范围策略、凭据尝试预算、任务并发覆盖。不修改任务生命周期、目标或描述。",
 		objSchema(map[string]any{
 			"task_id":                   strParam("任务 id"),
 			"name":                      strParam("可选：新任务名称"),
 			"remark":                    strParam("可选：新任务备注"),
 			"asset_scope_policy":        strParam("可选：exact|target"),
 			"credential_attempt_budget": map[string]any{"type": "integer", "description": "可选：每 30 分钟凭据尝试预算；-1=继承全局，0=不限"},
+			"worker_count":              map[string]any{"type": "integer", "description": "可选：本任务并发 worker 覆盖，0=跟随全局，上限 50"},
 		}, "task_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -421,11 +422,13 @@ func (s *Server) toolUpdateTaskMetadata() actool.CoreTool {
 				Remark                  *string `json:"remark"`
 				AssetScopePolicy        *string `json:"asset_scope_policy"`
 				CredentialAttemptBudget *int    `json:"credential_attempt_budget"`
+				WorkerCount             *int    `json:"worker_count"`
 			}
 			_ = json.Unmarshal(in, &a)
 			t, status, err := s.updateTaskMetadataCore(a.TaskID, taskMetadataPatch{
 				Name: a.Name, Remark: a.Remark, AssetScopePolicy: a.AssetScopePolicy,
 				CredentialAttemptBudget: a.CredentialAttemptBudget,
+				WorkerCount:             a.WorkerCount,
 			})
 			if err != nil {
 				return actool.Errorf(fmt.Sprintf("%d: %s", status, err.Error())), nil

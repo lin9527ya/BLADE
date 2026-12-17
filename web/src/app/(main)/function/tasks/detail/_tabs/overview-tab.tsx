@@ -53,6 +53,7 @@ import {
   TaskInterceptRulesCard,
   TaskLootExecCard,
   TaskRuntimeCard,
+  TaskWorkerCountCard,
 } from "./_components/task-policy-cards";
 import { TaskRelationsCard } from "./_components/task-relations-card";
 import { useOverviewState } from "./_components/use-overview-state";
@@ -931,6 +932,7 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
       <TaskAssetScopeCard taskId={taskId} policy={task?.asset_scope_policy} />
       <TaskLootExecCard taskId={taskId} enabled={task?.loot_exec_enabled} />
       <TaskCredentialBudgetCard taskId={taskId} budget={task?.credential_attempt_budget} />
+      <TaskWorkerCountCard taskId={taskId} count={task?.worker_count} />
       <TaskRuntimeCard task={task} />
       <Collapsible open={showPlannerState} onOpenChange={setShowPlannerState}>
         <Card>

@@ -523,3 +523,65 @@ export function TaskCredentialBudgetCard({ taskId, budget }: { taskId: string; b
     </Card>
   );
 }
+
+// TaskWorkerCountCard 覆盖本任务并发 worker 上限（0 = 跟随全局 workers）。
+// 派发循环每轮现读上限：调高会立即唤醒空闲槽位补齐；调低只停止新派发，
+// 已在跑的意图会自然跑完，避免中断正在进行的探索。
+export function TaskWorkerCountCard({ taskId, count }: { taskId: string; count?: number }) {
+  const current = count ?? 0;
+  const [value, setValue] = React.useState(String(current));
+  const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => setValue(String(current)), [current]);
+
+  async function save() {
+    const n = value.trim() === "" ? 0 : Number(value);
+    if (!Number.isInteger(n) || n < 0 || n > 50) {
+      toast.error("并发 worker 数必须是 0–50 的整数（0 = 跟随全局）");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateTask(taskId, { worker_count: n });
+      toast.success(n === 0 ? "已恢复跟随全局并发" : `本任务并发上限：${n}`);
+    } catch (e) {
+      toast.error(`保存失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <CpuIcon className="size-4 text-sky-500" /> 任务并发上限
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id="task-worker-count"
+            inputMode="numeric"
+            autoComplete="off"
+            className="h-8 w-48"
+            placeholder="0 = 跟随全局并发"
+            value={value}
+            disabled={busy}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void save();
+            }}
+          />
+          <Button size="sm" onClick={() => void save()} disabled={busy}>
+            保存
+          </Button>
+        </div>
+        <p className="text-muted-foreground text-xs">
+          仅对本任务生效，0 = 跟随全局设置（上限 50）。调高后空闲槽位立即补齐；调低后不再派发新意图，已在运行的 worker
+          会自然跑完，不中断当前探索。
+        </p>
+      </CardContent>
+    </Card>
+  );
+}

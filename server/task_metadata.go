@@ -26,6 +26,7 @@ type taskMetadataPatch struct {
 	AssetScopePolicy        *string `json:"asset_scope_policy"`
 	LootExecEnabled         *bool   `json:"loot_exec_enabled"`
 	CredentialAttemptBudget *int    `json:"credential_attempt_budget"`
+	WorkerCount             *int    `json:"worker_count"`
 }
 
 // updateTaskMetadata changes list-only task metadata. It intentionally does not
@@ -58,8 +59,8 @@ func (s *Server) updateTaskMetadataCore(taskID string, request taskMetadataPatch
 	if !ok || task == nil {
 		return nil, http.StatusNotFound, errors.New("task not found")
 	}
-	if request.Name == nil && request.Pinned == nil && request.Remark == nil && request.AssetScopePolicy == nil && request.LootExecEnabled == nil && request.CredentialAttemptBudget == nil {
-		return nil, http.StatusBadRequest, errors.New("至少需要提供 name、pinned、remark、asset_scope_policy、loot_exec_enabled 或 credential_attempt_budget")
+	if request.Name == nil && request.Pinned == nil && request.Remark == nil && request.AssetScopePolicy == nil && request.LootExecEnabled == nil && request.CredentialAttemptBudget == nil && request.WorkerCount == nil {
+		return nil, http.StatusBadRequest, errors.New("至少需要提供 name、pinned、remark、asset_scope_policy、loot_exec_enabled、credential_attempt_budget 或 worker_count")
 	}
 	if request.Name != nil {
 		name := strings.TrimSpace(*request.Name)
@@ -80,6 +81,9 @@ func (s *Server) updateTaskMetadataCore(taskID string, request taskMetadataPatch
 	}
 	if request.CredentialAttemptBudget != nil && *request.CredentialAttemptBudget < -1 {
 		return nil, http.StatusBadRequest, errors.New("credential_attempt_budget 必须 >= -1（-1=继承全局，0=不限）")
+	}
+	if request.WorkerCount != nil && (*request.WorkerCount < 0 || *request.WorkerCount > db.MaxTaskWorkerCount) {
+		return nil, http.StatusBadRequest, fmt.Errorf("worker_count 必须在 0-%d 之间（0 = 跟随全局并发）", db.MaxTaskWorkerCount)
 	}
 	if request.AssetScopePolicy != nil {
 		policy := strings.ToLower(strings.TrimSpace(*request.AssetScopePolicy))
@@ -109,6 +113,7 @@ func (s *Server) updateTaskMetadataCore(taskID string, request taskMetadataPatch
 		Name: request.Name, Pinned: request.Pinned, Remark: request.Remark,
 		LootExecEnabled:         request.LootExecEnabled,
 		CredentialAttemptBudget: request.CredentialAttemptBudget,
+		WorkerCount:             request.WorkerCount,
 	})
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
