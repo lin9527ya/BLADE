@@ -39,10 +39,12 @@ services:
     mem_limit: 128m
 
   blade:
-    # 本地构建（不再引用任何外部镜像）：先 ./build.sh --docker 产出 dist/<arch>/blade，
-    # 再 docker compose up -d --build。
+    # 拉取模式：.env 设置 BLADE_IMAGE=linya9527/blade:0.9.53-dev 后执行
+    #   docker compose pull blade && docker compose up -d --no-build blade
+    # 本地构建模式：不设 BLADE_IMAGE，先 ./build.sh --docker 产出 dist/<arch>/blade，
+    # 再 docker compose up -d --build（镜像名为 blade:${BLADE_TAG:-local}）。
     build: .
-    image: blade:${BLADE_TAG:-local}
+    image: ${BLADE_IMAGE:-blade:${BLADE_TAG:-local}}
     depends_on:
       postgres:
         condition: service_healthy

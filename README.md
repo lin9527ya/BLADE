@@ -103,9 +103,19 @@ docker compose up -d --build  # 本地构建镜像 + postgres
 # → http://localhost:19898
 ```
 
+也可以直接拉取 Docker Hub 镜像运行：在 `.env` 中设置
+`BLADE_IMAGE=linya9527/blade:0.9.53-dev`，然后执行：
+
+```bash
+docker compose pull blade
+docker compose up -d --no-build blade
+```
+
+不设置 `BLADE_IMAGE` 时保持本地 `build: .` 构建模式（镜像名 `blade:${BLADE_TAG:-local}`）。
+
 镜像已含常用工具（ripgrep/curl/vim/npm/nmap…，以及移动端用的 adb/jadx/apktool —— 版本与校验值在 Dockerfile 固定）；
 `./skills` 与 `./data` 以绑定挂载持久化。本地编译部署不带这些系统工具，需要时自行安装。
-Compose 使用本仓 `build: .`，不会再拉取上游镜像；Playwright/MCP 版本在 Dockerfile 中固定。
+默认 Compose 使用本仓 `build: .` 本地构建；设置 `BLADE_IMAGE` 后可改为直接拉取发布镜像。Playwright/MCP 版本在 Dockerfile 中固定。
 
 远程 MCP 可在系统设置中选择 `http`（Streamable HTTP）或 `sse`（旧版 SSE）。
 旧版 SSE 服务通常使用 `GET /sse` 建立事件流，再通过服务返回的

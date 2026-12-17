@@ -425,8 +425,54 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 ### 9.3 容器与数据库最小权限
 
 - `docker-compose.yml` 中控制面使用非超级用户 `POSTGRES_APP_USER`（默认 `blade_app`）连接数据库；一次性 `postgres-roles` 服务负责创建该角色、预创建 `pg_trgm` 并把 schema/对象属主转给它，超级用户口令只出现在 `postgres` 与 `postgres-roles` 两个服务中。`.env` 必须设置独立的 `POSTGRES_APP_PASSWORD`（`install.sh` 会生成；旧部署升级时也会提示补齐）。
-- compose 已固定 Postgres 镜像摘要与 SearXNG 版本；为控制面/数据库/搜索服务设置 pids 与内存限额。BLADE 启动时会自动收紧 `jwt.key`/`config.json`/`.env`/`.blade-tls` 权限，并把 `data/` 目录、任务目录与服务端托管子目录（`executions`/`cve`/`intel`/`screenshots`/`cmd-output`/`task-output`/`transcripts`）改为 root 持有、worker 不可替换；任务内写入走 `safefs`（拒绝任何软链穿越）与跨任务路径守卫。
+- compose 已固定 Postgres 镜像摘要与 SearXNG 版本；searxng 容器保留 `DAC_OVERRIDE` 以读取被 BLADE 收紧的配置并生成 `general.contact_url`；为控制面/数据库/搜索服务设置 pids 与内存限额。BLADE 启动时会自动收紧 `jwt.key`/`config.json`/`.env`/`.blade-tls` 权限，并把 `data/` 目录、任务目录与服务端托管子目录（`executions`/`cve`/`intel`/`screenshots`/`cmd-output`/`task-output`/`transcripts`）改为 root 持有、worker 不可替换；任务内写入走 `safefs`（拒绝任何软链穿越）与跨任务路径守卫。
 - 出站 SSRF 守卫在初始 URL、实际拨号 IP 与重定向处拒绝云元数据、链路本地地址、平台自身端口以及 `postgres`/`searxng`/`blade` 等内部服务主机；`setsid`/双 fork 脱离进程组的 agent 子孙会在取消/超时/退出时一并清理。
+
+### 9.4 Docker 镜像、端口与运行约束
+
+**镜像来源（二选一）**
+
+- **拉取发布镜像（推荐）**：在 `.env` 设置 `BLADE_IMAGE=linya9527/blade:0.9.53-dev`，然后执行：
+  ```bash
+  docker compose pull blade
+  docker compose up -d --no-build blade
+  ```
+- **本地构建**：不设置 `BLADE_IMAGE`，先产出本机架构二进制，再构建：
+  ```bash
+  ./build.sh --docker
+  docker compose up -d --build blade
+  ```
+  默认镜像名为 `blade:${BLADE_TAG:-local}`（`BLADE_TAG` 可覆盖本地 tag）。
+
+**默认端口**
+
+- 管理端/前端：容器内默认监听 `:19898`，compose 默认只发布到宿主 `127.0.0.1:19898`（可用 `.env` 的 `BLADE_DOCKER_PORT` 改宿主端口）。远程访问请走 SSH 隧道或 Cloudflare Tunnel，不要直接暴露公网。
+- 流量代理：`127.0.0.1:9899` 只在容器内监听，不发布到宿主；容器内 agent 的 curl/自定义工具会自动使用它。
+- 裸机本地启动仍默认 `127.0.0.1:9898`，与 Docker 默认端口不同。
+
+**Compose 服务与 SearXNG**
+
+- `docker compose up -d` 会启动 `postgres`、`postgres-roles`、`blade`、`searxng` 全栈；只启动 `blade`（`docker compose up -d blade`）不会自动拉起 `searxng`，此时 `web_search` 的 SearXNG 后端会连接失败。
+- `data/searxng` 由 blade 与 searxng 共享挂载：blade 启动时写入 `settings.yml`（`search.formats` 含 `json`、`limiter: false`、`general.contact_url`），并把该目录收紧为 root `0700/0600` 防 worker 读取；因此 searxng 容器需要保留 `DAC_OVERRIDE` capability（已写入 compose），否则会启动失败、探针返回空回复/EOF。
+- 宿主已有程序占用 `8888` 时 searxng 端口映射会失败，请设置 `SEARXNG_PORT` 换端口或停掉宿主服务。
+- 搜索容器需要出网；受限网络通过 `.env` 的 `SEARXNG_HTTP_PROXY` / `SEARXNG_HTTPS_PROXY` 配置出口代理。
+
+**Docker 内安全默认值**
+
+- 控制面 root 启动但 `cap_drop: ALL` 只保留 `CHOWN/DAC_OVERRIDE/FOWNER/KILL/SETGID/SETUID`；启用 `no-new-privileges` 与 `deploy/seccomp-blade.json` 受限 seccomp。
+- `BLADE_AGENT_USER=blade-worker` 默认开启降权与 os.Root 文件工具根约束；每任务 UID/GID 隔离默认启用（`BLADE_AGENT_PER_TASK_UID=0` 关闭，`BLADE_AGENT_UID_BASE` 调整基数）。
+- 默认 `BLADE_REQUIRE_SANDBOX_HARDENING=1`：启动时实测 worker 子进程 `Capabilities=0 / NoNewPrivs=1 / Seccomp=2`，不满足则拒绝启动；可通过 `/api/system/info` 的 `security_posture` 查看。
+- 控制面连接非超级用户 `blade_app`，超级用户口令只用于 `postgres` 与一次性 `postgres-roles`。
+
+**Docker 启动后受影响的功能/使用约束**
+
+- 容器内 `127.0.0.1` 是容器自身而非宿主机：本地 LLM（如 `127.0.0.1:11434`）、宿主机本地靶场、宿主机 MCP/SearXNG 等需改用宿主机 IP 或启用 `host.docker.internal`（compose 中已注释 `extra_hosts`，按需取消注释）。
+- Android 真机/模拟器需按 compose 注释启用 `ADB_SERVER_SOCKET`、`extra_hosts` 与 `/dev/bus/usb` 挂载，并在宿主机运行 adb server；默认容器内无法访问宿主 USB 设备。
+- 容器内 Playwright/Chromium 可用但无宿主显示器/GPU；需要 headful 浏览器时确认 Xvfb/display；移动端 GPU 与部分宿主设备不可用。
+- 录制代理 `9899` 不发布到宿主机，宿主浏览器或外部设备不能直接借它抓包；手机抓包需 `adb reverse`/显式代理或额外端口映射。
+- 宿主机 `deploy/backup.sh` 等若直连 `127.0.0.1:5432` 会连不上（compose 未发布 postgres 端口），请通过 `docker exec`/compose 容器内备份，或仅在可信环境临时映射端口。
+- `./data`、`./skills` 为宿主 bind mount：容器 root 会按需要 chown/收紧密钥与 searxng 配置，宿主机普通用户直接编辑可能权限不足；备份/恢复请使用 root 或容器卷。
+- 容器内 `/proc`、磁盘与 CPU 指标反映容器/cgroup 限额而非宿主机全量；在线更新镜像后需同步 compose 环境变量与数据卷。
 
 ## 十、一致备份与恢复
 
