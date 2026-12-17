@@ -18,6 +18,7 @@
 - **每任务 UID/GID 隔离**：隔离模式下默认启用 per-task uid/gid（`uid = BLADE_AGENT_UID_BASE + taskID`，默认基数 200000；`BLADE_AGENT_PER_TASK_UID=0` 可关闭）；`hardenAgentCmd` 按 `cmd.Dir` 的任务目录解析身份并切换 Credential，首次执行前将任务树迁移到该任务 uid/gid、任务目录保持 root 持有 setgid+sticky、服务端托管子目录保持 root 只读；任务间文件/进程/临时目录不再共享同一 UID；`StageScript` 等任务级目录权限同步使用任务 gid。
 - **Norma 文件工具 os.Root 根约束**：升级依赖 Norma v0.5.18；`InstallFileRootGuard` 安装 `SetPathRootResolver`（按 `fileGuard.roots` 解析允许根与相对路径并继续执行 denied 子路径检查），Read/Write/Edit/MultiEdit/LS/Glob/Grep 通过 `os.Root` 操作，消除路径检查与写入之间的软链 TOCTOU 逃逸；新增集成测试验证软链逃逸被拒且根内读写正常。
 - **worker 子进程 no_new_privileges 强制**：降权执行路径优先用 util-linux `setpriv --no-new-privs --` 包装命令，使裸机部署的 worker 子进程也设置 `PR_SET_NO_NEW_PRIVS`（容器部署仍由 Docker 注入并由运行态探针校验）；缺失时保留原命令路径。
+- **Docker SearXNG 伴生修复**：searxng 容器补 `DAC_OVERRIDE`，避免 BLADE 启动把 `data/searxng` 收紧为 owner 0700/0600 后 root 进程（无该 cap）读不到配置导致启动失败/探针 EOF；生成 settings 补 `general.contact_url`，修复新版 SearXNG 的 wikipedia/wikidata/openstreetmap 引擎因缺 contact_url 注册失败。
 - **Docker 默认端口改为 19898**：镜像内默认监听 `:19898`，compose 默认映射 `127.0.0.1:19898:19898`（可用 `BLADE_DOCKER_PORT` 覆盖宿主端口），健康检查与安装提示同步更新；本地裸机默认端口仍为 9898。
 - **Docker 镜像构建修复**：`radare2` 已从 Debian bookworm 主仓库移除，Dockerfile 改为从 radare2 上游下载固定版本 `6.2.6` 的 amd64/arm64 `.deb` 并校验写死 SHA-256 后安装（不再依赖 apt 的 radare2 包），完整镜像可正常构建且 `radare2 -v` 验证通过。
 - **受限 seccomp profile**：新增 `deploy/seccomp-blade.json` 并在 docker-compose 挂载（默认允许，拒绝 `ptrace/process_vm_*`、`mount/pivot_root`、`unshare/setns`、`bpf/perf_event_open`、`keyctl/*_key`、`userfaultfd`、`io_uring_*`、内核模块加载、`open_by_handle_at`、`personality`），补 profile 校验单测。

@@ -142,6 +142,10 @@ services:
       - CHOWN
       - SETGID
       - SETUID
+      # 镜像 entrypoint 以 root 运行不变 root；BLADE 启动会把 data/searxng 收紧为
+      # root 0700/0600（防 worker 读到配置），没有 DAC_OVERRIDE 的 root 进程无法
+      # 读取非自己属主的收紧配置，会表现为 SearXNG 启动失败/探针 EOF。
+      - DAC_OVERRIDE
     restart: unless-stopped
     pids_limit: 512
     mem_limit: ${SEARXNG_MEM_LIMIT:-1g}
