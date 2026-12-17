@@ -251,9 +251,10 @@ func GoalRequiresCapabilityEvidence(text string) bool {
 func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus, findingSeverity, confidence string, evidencePayload []byte, goalText string, external, hasIntents bool) error {
 	capabilityGoal := GoalRequiresCapabilityEvidence(goalText)
 	var payload struct {
-		Polarity     string `json:"polarity"`
-		Severity     string `json:"severity"`
-		EvidenceMeta struct {
+		Polarity       string `json:"polarity"`
+		Severity       string `json:"severity"`
+		EvidenceOrigin string `json:"evidence_origin"`
+		EvidenceMeta   struct {
 			ValidUntil string `json:"valid_until"`
 		} `json:"evidence_meta"`
 	}
@@ -281,6 +282,9 @@ WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, ex
 		}
 		if strings.EqualFold(strings.TrimSpace(confidence), ConfidenceObserved) && !factPayloadHasStructuredAnchor(evidencePayload) {
 			return fmt.Errorf("证据事实 %d 是 observed 但没有可回查锚点（evidence_meta.source_refs：执行/活动/流量绑定回执）：只有模型写的 evidence 文本不足以证明目标，请补结构化来源或改用已验证的 finding/战果", evidenceID)
+		}
+		if strings.EqualFold(strings.TrimSpace(payload.EvidenceOrigin), "external_claim") {
+			return fmt.Errorf("证据事实 %d 仅来自外部自述/文本（external_claim，无结构化来源回执）：不能证明目标，请补充带 source_refs 的远端观测证据", evidenceID)
 		}
 		if strings.EqualFold(strings.TrimSpace(payload.Polarity), "negative") {
 			return fmt.Errorf("证据事实 %d 的 polarity 是 negative：否定结论不能证明目标达成", evidenceID)

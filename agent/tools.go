@@ -3747,15 +3747,19 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 				// 与 prove_goal 同一条纪律：推断不能冒充观测。goal_met 是 legacy 路径
 				// （只给无目标任务用），但证据门槛不能比 prove_goal 松。
 				var fp struct {
-					Confidence   string `json:"confidence"`
-					Polarity     string `json:"polarity"`
-					EvidenceMeta struct {
+					Confidence     string `json:"confidence"`
+					Polarity       string `json:"polarity"`
+					EvidenceOrigin string `json:"evidence_origin"`
+					EvidenceMeta   struct {
 						ValidUntil string `json:"valid_until"`
 					} `json:"evidence_meta"`
 				}
 				_ = json.Unmarshal(node.Payload, &fp)
 				if strings.EqualFold(strings.TrimSpace(fp.Confidence), db.ConfidenceInferred) {
 					return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 的 confidence 是 inferred（据现象推断）：推断不能证明任务达成，请补充 observed 事实", ev)), nil
+				}
+				if strings.EqualFold(strings.TrimSpace(fp.EvidenceOrigin), "external_claim") {
+					return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 仅来自外部自述/文本（external_claim，无结构化来源回执），不能作为目标达成证明；请补充带 source_refs（执行/活动/流量绑定）的远端观测证据", ev)), nil
 				}
 				if strings.EqualFold(strings.TrimSpace(fp.Polarity), "negative") {
 					return actool.Errorf(fmt.Sprintf("goal_met: 证据事实 #%d 是否定结论，不能证明任务达成", ev)), nil
@@ -4248,6 +4252,23 @@ func factNotifyUrgency(kind string) int {
 	}
 }
 
+// classifyEvidenceOrigin grades how a fact's claim was obtained so goals and
+// reviewers can reject pure target self-assertion as proof.
+func classifyEvidenceOrigin(confidence string, meta *db.EvidenceMetadata) string {
+	if strings.EqualFold(strings.TrimSpace(confidence), db.ConfidenceInferred) {
+		return "inference"
+	}
+	if meta != nil && len(meta.Sources) > 0 {
+		for _, ref := range meta.Sources {
+			if ref.Type == "finding_binding" {
+				return "remote_target_observed"
+			}
+		}
+		return "worker_local_effect"
+	}
+	return "external_claim"
+}
+
 // recordOneFact 写一条 fact 节点并连到意图（intent→yields→fact）。defaultIntent 为
 // 批量时的默认意图（本条未给 intent_id 时用）。
 func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
@@ -4322,6 +4343,11 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	default:
 		payload["provenance"] = "external_text"
 	}
+	// Anti-false-evidence grading (ARTEX anti-honeypot): distinguish external
+	// claims (page/log self-assertions), worker-local effects (tool/activity
+	// refs) and remote target observations (bound traffic). Host-derived; never
+	// trust a model-supplied origin label.
+	payload["evidence_origin"] = classifyEvidenceOrigin(confidence, it.EvidenceMeta)
 	// 事实语义：polarity 决定这条事实还能不能开出下文（否定收尾不催办），
 	// enables 是「这条事实给了什么能力」，leads 是本意图之外的线索。
 	payload["polarity"] = normalizeFactPolarity(it.Polarity, it.Summary, it.Confidence, enables, leads)

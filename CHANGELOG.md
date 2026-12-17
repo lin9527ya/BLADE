@@ -6,6 +6,11 @@
 
 ### 安全加固（反制防护）
 
+- **反蜜罐/反外泄 Guard（借鉴 ARTEX 反蜜罐）**：新增有界检测视图（raw/canonical/compacted/path-normalized/decoded）与精确规则 EX-01~08（身份/env 经参数/管道/编码/`/dev/tcp` 外发、下载内容管道或落盘后交给解释器执行），仅高置信 Shell 数据流形态直接拒绝；单引号字面量/echo 文本等负例不误判。敏感源+变换+出口、C2 路径等模糊组合只进入 ASK/Judge，不直接给模型行为定罪。
+- **审计脱敏与消耗型蜜罐提示**：guard 审计记录自动脱敏命令中的 Bearer/API Key/token/password 等凭据值；当运行中的意图同时出现重复命令与重复输出时追加“疑似消耗型蜜罐/空转”复核建议（仅 advisory，不自动停止探索）。
+- **伪证来源分级**：`record_fact` 由宿主为事实写入 `evidence_origin`（`inference`/`external_claim`/`worker_local_effect`/`remote_target_observed`，流量绑定计为远端观测），`prove_goal` 与 legacy `goal_met` 拒绝仅由外部自述/文本构成的事实作为目标证明，要求补充结构化 `source_refs`。
+- **被动蜜罐行为信号**：黑板投影新增 `honeypot_signals`（`review_only=true`）：汇总重复输出、重复命令、停滞路线等被动信号及复核建议，仅提示人工/规划者复核，不修改调度硬约束、不自动停止或降级探索。
+
 - **文件系统边界（借鉴 ARTEX v0.3.41 软链加固）**：新增 `safefs` 安全文件工具集（Linux `openat2 RESOLVE_BENEATH|NO_SYMLINKS`，逐级拒绝软链/目录穿越），服务端与 agent 对 `data/tasks` 的执行日志、暂存脚本、HTTP 响应、cookie jar、压缩落盘、归档/交付包、工作区编辑、截图与上传等写入统一走该层；任务目录由 root 持有并带 setgid+sticky，`executions/cve/intel/screenshots/cmd-output/task-output/transcripts` 等 root 托管子目录不再对 worker 可写，阻止 worker 预放软链或替换目录把 root 写入导向 `/app/blade`、`jwt.key`、`config.json`。
 - **跨任务文件隔离**：guard 在文件工具调用前校验任务归属，拒绝访问其它任务 `data/tasks/<id>`（含相对路径穿越与软链解析）。
 - **出站目标硬校验**：新增共享 `guard.CheckOutboundDestination`，在初始 URL、实际拨号解析 IP（防 DNS rebinding）与 HTTP 重定向处统一拒绝云元数据/链路本地地址、平台监听/管理端口及 `postgres`/`searxng`/`blade` 等内部服务主机；接入 `http_request`/`session_login`/自定义 HTTP 工具，探测代理自身地址显式豁免。

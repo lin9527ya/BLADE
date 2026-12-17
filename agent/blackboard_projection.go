@@ -203,6 +203,7 @@ func (t *ToolSet) populateActiveTunnels(out map[string]any) {
 func (t *ToolSet) workerSituationData() map[string]any {
 	out := map[string]any{}
 	t.populateGoalsAndHints(out, 10)
+	t.populatePassiveHoneypotSignals(out)
 	t.populatePriorKnowledge(out)
 	t.populateTaskAndScope(out)
 	t.populateActiveTunnels(out)
@@ -625,6 +626,9 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		if loops, ok := drift["repeated_output_intents"].([]map[string]any); ok && len(loops) > 0 {
 			review = append(review, "有运行中的意图反复得到相同输出")
+			if cmds, ok2 := drift["repeated_command_intents"].([]map[string]any); ok2 && len(cmds) > 0 {
+				review = append(review, "存在疑似消耗型蜜罐/空转迹象：意图重复执行相同命令且输出重复（仅建议复核，不自动停止探索）")
+			}
 		}
 		if gaps, err := t.ts.OutstandingProofGaps(3); err == nil {
 			for _, g := range gaps {
@@ -722,6 +726,50 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	}
 }
 
+// populatePassiveHoneypotSignals emits review-only behavior signals that often
+// indicate a consumption honeypot (fake progress / endless pages / repeated
+// output). It never schedules, stops, or downgrades exploration by itself.
+func (t *ToolSet) populatePassiveHoneypotSignals(out map[string]any) {
+	if t == nil || t.ts == nil || out == nil {
+		return
+	}
+	signals := make([]map[string]any, 0, 6)
+	if rows, err := t.ts.RepeatedOutputIntents(2, 5); err == nil {
+		for _, r := range rows {
+			signals = append(signals, map[string]any{
+				"kind": "repeated_output", "intent_id": r.IntentID, "count": r.Count,
+				"sha256": r.SHA256, "hint": "同一意图重复得到相同输出，可能是换皮/虚假进展；请核对是否有新增有效证据",
+			})
+		}
+	}
+	if rows, err := t.ts.RepeatedCommandIntents(3, 5); err == nil {
+		for _, r := range rows {
+			signals = append(signals, map[string]any{
+				"kind": "repeated_command", "intent_id": r.IntentID, "count": r.Count,
+				"command": clipLine(r.Command, 120),
+				"hint":    "同一意图反复执行相同命令，可能陷入消耗型蜜罐或空转；请评估是否换路线/收尾",
+			})
+		}
+	}
+	if stats, err := t.ts.RouteScorecard(12); err == nil {
+		for _, r := range stats {
+			if r.Route != "" && r.ROIHint == "stalled" {
+				signals = append(signals, map[string]any{
+					"kind": "stalled_route", "route": r.Route, "intents": r.Intents,
+					"hint": "该路线长期无有效产出，可能被诱饵牵着走；仅建议复核",
+				})
+			}
+		}
+	}
+	if len(signals) > 0 {
+		out["honeypot_signals"] = map[string]any{
+			"review_only": true,
+			"note":        "被动行为信号：仅作为复核建议，不自动停止或降级探索；需人工/规划者结合证据判断",
+			"signals":     signals,
+		}
+	}
+}
+
 func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) map[string]any {
 	out := map[string]any{}
 	// Delta rounds are 4 out of 5 wakes by default and deliberately stay small
@@ -729,6 +777,7 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	// task goal is not lost: Plan() pins the live goal anchor at the head of the
 	// per-round input every round, including delta rounds.
 	t.populateGoalsAndHints(out, 100)
+	t.populatePassiveHoneypotSignals(out)
 	t.populateCoverageSummary(out)
 	if health := t.graphHealth(); len(health) > 0 {
 		out["graph_health"] = health

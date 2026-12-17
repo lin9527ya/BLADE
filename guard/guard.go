@@ -136,6 +136,32 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		g.record(innerEv.ToolName, "block", reason, cmd)
 		return g.block(innerEv.ToolName, systemBlockMessage(reason), cmd)
 	}
+	// 反蜜罐/反外泄 Guard：精确规则（真实 Shell 数据流）直接拒绝；模糊组件组合
+	// 仅作为信号进入 ASK/Judge，不自动给模型行为定罪。
+	if dec := checkExfilInput(innerEv.ToolName, innerEv.Input); dec.Rule != "" {
+		if dec.Exact {
+			g.record(innerEv.ToolName, "block", "["+dec.Sig+"] "+dec.Reason, "")
+			return g.block(innerEv.ToolName, systemBlockMessage(dec.Reason+"；规则 "+dec.Sig), "")
+		}
+		if g.interceptor != nil {
+			res := g.settle(ctx, innerEv, intercept.Decision{
+				Action:         "ask",
+				RuleName:       "[内置] 反蜜罐可疑外泄 " + dec.Rule,
+				Message:        dec.Reason,
+				TimeoutEnabled: true,
+				TimeoutSeconds: 120,
+				TimeoutAction:  "deny",
+			})
+			if unwrapped && len(res.UpdatedInput) > 0 {
+				if wrapped := wrapDeferredUpdatedInput(innerEv.ToolName, res.UpdatedInput); len(wrapped) > 0 {
+					res.UpdatedInput = wrapped
+				}
+			}
+			return res
+		}
+		g.record(innerEv.ToolName, "block", "["+dec.Sig+"] "+dec.Reason, "")
+		return g.block(innerEv.ToolName, systemBlockMessage(dec.Reason+"；规则 "+dec.Sig+"（无审批通道，保守拦截）"), "")
+	}
 	// 直连防护（先于规则/范围判定）：显式绕过出口代理的命令会把本机真实 IP 暴露给
 	// 目标，并让流量绕开留痕。这里不硬拒，转人工审批——确有直连必要（内网目标/本地
 	// 调试）时由人放行；没有审批通道（无 interceptor 的宿主）时按拦截处理。
@@ -332,10 +358,28 @@ func (g *Guard) block(tool, reason, cmd string) hook.Result {
 	return hook.Result{Decision: "block", Message: reason}
 }
 
+var auditSecretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(authorization\s*[:=]\s*bearer\s+)[^\s"';,&]+`),
+	regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?key|secret[_-]?key|token|password|passwd|secret)\s*[=:]\s*["']?)[^\s"';,&]+`),
+	regexp.MustCompile(`(?i)(--(?:password|passwd|token|api-key)[= ]+)[^\s"';,&]+`),
+}
+
+// redactAuditCommand removes credential-looking values from audit command
+// snapshots so audit logs cannot become a second exfiltration/leak surface.
+func redactAuditCommand(cmd string) string {
+	if cmd == "" {
+		return cmd
+	}
+	for _, re := range auditSecretPatterns {
+		cmd = re.ReplaceAllString(cmd, "${1}[REDACTED]")
+	}
+	return cmd
+}
+
 func (g *Guard) record(tool, action, reason, cmd string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.audit = append(g.audit, AuditEntry{TS: time.Now().Unix(), Tool: tool, Action: action, Reason: reason, Command: cmd})
+	g.audit = append(g.audit, AuditEntry{TS: time.Now().Unix(), Tool: tool, Action: action, Reason: reason, Command: redactAuditCommand(cmd)})
 	if len(g.audit) > 2000 {
 		g.audit = g.audit[len(g.audit)-2000:]
 	}
