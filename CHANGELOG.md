@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### 探索自主性与目标保真校准
+
+- **调度平衡**：移除 verified goal link 的无条件 `GoalTier=+2`，恢复加性/可行动缺口语义（`Goal=+40`、`GoalGap=+100`、仅 actionable gap 的 drift `GoalTier=-1`）；P8 高价值自主探索可压过 P5 普通目标分支，可行动目标缺口仍可优先并保留 `fairPromotion`/focus 牵引。
+- **提示软化**：planner 的纠偏/目标缺口/预算横幅把「禁止新增 info/surface/medium 审计」等绝对禁令改为优先级建议，明确能力链前置的侦察/源码审计仍可派；硬证明门槛不变。
+- **Armor 收窄**：执行契约只约束拒答形态与交付完整度，不再声称覆盖不可信数据纪律、RoE、目标绑定与证据门槛；planner 增加广度/深度自主判断说明，Auto 角色描述与受限平台工具面一致。
+- **工具可见性**：worker 的 `lookup_cves`、`cve_exploit`、`verify_credential`、`grep_execution`、`cancel_execution`、`asset_neighbors`、`rotate_egress` 从 deferred 恢复常驻 schema；deferred 仅保留低频销账/记录工具。
+- **扩面策略**：新增 `agent_scope_expansion_policy`（默认 `auto` 凭必填 reason 自主扩面并留审计；`strict` 仅既有边界内细粒度；`confirm` 转待确认 fact）；`AddAgentScopeGuarded` 保留给 strict。无 `task_scope` 行任务的 RoE 空间门默认恢复兼容，`intercept_scope_empty_policy=strict` 才转人工。
+- **自守卫目的地化**：`guard/self_guard.go` 只检查 HTTP URL host、shell 目标参数与真实本地密钥路径，放行目标请求参数/请求体中的元数据地址 SSRF payload；直接访问元数据、平台监听端口与本地密钥文件仍硬拒。
+- **裁剪透明度**：planner/worker 提示明确 `budget_trimmed`/`truncated_sections` 是窗口裁剪而非数据丢失并列出按需取全量工具；worker 增加 0.9.51 新工具的可选提示。
+
 ## [0.9.51] - 2026-12-16
 
 ### 安全加固

@@ -17,10 +17,10 @@ type ScheduleComponents struct {
 	Focus    float64 `json:"focus"`
 	Goal     float64 `json:"goal"`
 	GoalGap  float64 `json:"goal_gap"`
-	// GoalTier is a tier-level goal shift: +2 for a host-verified open-goal
-	// link, -1 for silent-drift intents while an actionable goal gap exists.
-	// Unverified goal labels do not get a GoalOpen signal at all, so a bare
-	// goal_id buys neither the soft +40 nor this shift.
+	// GoalTier is the only tier-level goal shift: -1 for silent-drift intents
+	// while an actionable goal gap exists. Ordinary goal relevance is the
+	// score-only Goal component (soft +40); it must not outrank a P8 explicitly
+	// declared exploration branch.
 	GoalTier      int     `json:"goal_tier"`
 	YieldMomentum float64 `json:"yield_momentum"`
 	Dependency    float64 `json:"dependency"`
@@ -347,21 +347,12 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		// down.
 		c.GoalGap = 100
 	}
-	// Goal relevance must be able to move tiers, not just break same-tier ties.
-	// priority is self-assigned by the planner (which routinely writes 8-10 on
-	// whatever it just invented), so a +1 shift would merely tie a one-point
-	// priority gap. Serving an open goal is worth two priority points: a P5
-	// goal branch beats a P7 side branch, while a genuinely high-priority
-	// breakthrough (P8+) still wins. Drift only loses one tier — real side
-	// discoveries keep most of their upside.
-	// A host-verified goal link earns a tier-level signal: serving an open goal
-	// must outrank ordinary side exploration. Unverified goal labels never
-	// enter GoalOpen (db/focus.go), so a bare goal_id buys neither the soft +40
-	// nor this shift. The shift is uniform across verified links, so a genuine
-	// P8 verified branch keeps its lead over lower-priority verified branches.
-	if signals.GoalOpen[n.ID] && !signals.GoalLinkUnverified[n.ID] {
-		c.GoalTier = 2
-	}
+	// Goal relevance is a score signal, not an unconditional tier shift: restore
+	// the 0.9.42/0.9.47 balance. A verified goal link gets the soft +40 (enough
+	// to break same-tier ties) and an actionable goal gap gets GoalGap=+100; a
+	// P8 explicitly-declared exploration branch must still be able to outrank a
+	// healthy P5 goal branch. Only silent drift while an actionable gap exists
+	// loses one tier.
 	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] {
 		c.GoalTier = -1
 	}

@@ -308,7 +308,7 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		// generic "fill idle workers / top up standby buffer" advice: that is
 		// what pulled the planner into offline/info audits.
 		m["recommendation"] = fmt.Sprintf(
-			"存在目标缺口/能力瓶颈（goal_gap=%d，capability_bottleneck=%v）：本轮优先为缺口目标补充能产生能力证据的意图（contract.produces 声明 capability/rce/foothold/credential/access 等），不要用 info/离线审计或纯 standby 缓冲凑数；若无新的能力方向，可只做 goal_board 复核与 reprioritize_intents（本轮 0 新增是允许的）。",
+			"存在目标缺口/能力瓶颈（goal_gap=%d，capability_bottleneck=%v）：本轮优先为缺口目标补充能产生能力证据的意图（contract.produces 声明 capability/rce/foothold/credential/access 等）；作为能力链前置的新面侦察/源码审计仍可派，避免用重复 info 审计或纯 standby 缓冲凑数；若无新的能力方向，可只做 goal_board 复核与 reprioritize_intents（本轮 0 新增是允许的）。",
 			b.GoalGapCount, b.CapabilityBottleneck)
 	case b.IdleWorkers > 0:
 		m["recommendation"] = fmt.Sprintf(

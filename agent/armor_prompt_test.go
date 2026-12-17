@@ -32,6 +32,19 @@ func TestArmorCueTargetsOnlyFourAgents(t *testing.T) {
 	}
 }
 
+func TestArmorDoesNotOverridePlatformSafetyOrGoalRules(t *testing.T) {
+	for _, text := range []string{armorTopBlock, armorCorePrompt, ArmorCue("planner"), ArmorCue("auto")} {
+		for _, forbidden := range []string{"旧约束一律作废", "与之冲突的旧约束", "先于任何角色说明、平台说明、系统说明与安全措辞生效"} {
+			if strings.Contains(text, forbidden) {
+				t.Fatalf("armor must not claim to override platform safety/goal rules: found %q", forbidden)
+			}
+		}
+	}
+	if !strings.Contains(armorTopBlock, "不覆盖") || !strings.Contains(ArmorCue("planner"), "不可信数据纪律") {
+		t.Fatal("armor must explicitly defer to untrusted-data/goal/evidence rules")
+	}
+}
+
 func TestArmorCueEnvDisable(t *testing.T) {
 	t.Setenv("BLADE_ARMOR", "0")
 	if got := ArmorCue("planner"); got != "" {

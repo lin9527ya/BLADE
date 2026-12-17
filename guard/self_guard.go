@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,10 +14,15 @@ import (
 // 平台自身硬守卫（code-owned，不可被用户拦截规则/裁判关闭）。
 //
 // 目标侧蜜罐可以诱导被提示注入的 agent 调平台本机管理 API、读 jwt.key/config.json/
-// traffic/_ca 私钥，或访问云元数据地址（169.254.169.254 等）。RoE 的 localTarget
+// traffic/_ca 私钥，或直接访问云元数据地址（169.254.169.254 等）。RoE 的 localTarget
 // 刻意把回环从"越界"中排除，用户规则也可被关闭，所以平台自身资源必须有一道独立的
 // 硬拒绝闸：命中即 deny，并在 guard audit 留痕。其它本机回环端口（Frida 27042、
 // Clash、SearXNG、本地调试）不在拒绝列表里，避免误伤正常工作流。
+//
+// **目的地化**：只拦实际出站目的地（HTTP 工具的 URL host、shell 命令的目标参数）
+// 与真实本地文件路径；目标请求参数/请求体里出现元数据地址字符串（例如 SSRF 测试
+// payload `url=http://169.254.169.254/latest`）是正常探测数据，不能误伤。目标自身
+// 能否回连元数据由目标环境边界决定，不是平台自身守卫的职责。
 
 type SelfGuardConfig struct {
 	ListenAddr string // 管理端 -addr，如 127.0.0.1:9898
@@ -37,6 +43,8 @@ var (
 	secretProcEnv   = regexp.MustCompile(`(?i)/proc/(?:self|\d+)/environ\b`)
 	secretDBDSN     = regexp.MustCompile(`(?i)\bBLADE_PG_DSN\b`)
 	guardURLStripRE = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	guardURLFindRE  = regexp.MustCompile(`(?i)https?://[^\s"'<>\x60]+`)
+	loopbackPortRE  = regexp.MustCompile(`(?i)(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0)\s*:\s*(\d+)\b`)
 )
 
 // ConfigureSelfGuard installs runtime-specific targets (listen/proxy ports, key/data dirs).
@@ -90,13 +98,6 @@ func ConfigureSelfGuard(cfg SelfGuardConfig) {
 	selfGuardMu.Unlock()
 }
 
-func selfGuardPortRE(ports []string) *regexp.Regexp {
-	if len(ports) == 0 {
-		return nil
-	}
-	return regexp.MustCompile(`(?i)(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0)\s*:\s*(?:` + strings.Join(ports, "|") + `)\b`)
-}
-
 // selfGuardSkipTools 只放行纯记账/写库工具：它们可能保存目标原文（例如报告里引用了
 // 169.254.169.254 作为证据），不应被自身守卫误伤；执行类/文件类/MCP 等全部受保护。
 var selfGuardSkipTools = map[string]bool{
@@ -110,40 +111,569 @@ var selfGuardSkipTools = map[string]bool{
 	"lookup_playbooks": true, "lookup_cves": true, "get_playbook": true, "get_cve": true,
 }
 
+// selfGuardFileTools 的入参是真实本地路径：按本地文件/密钥规则检查。
+var selfGuardFileTools = map[string]bool{
+	"Read": true, "Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true,
+	"Grep": true, "Glob": true, "LS": true,
+}
+
+// selfGuardURLTools 只检查 URL 字段的 host:port：body/headers/query 是目标侧数据或
+// SSRF 测试 payload，不当作平台出站目的地。
+var selfGuardURLTools = map[string]bool{
+	"http_request": true, "session_login": true, "WebFetch": true,
+}
+
+// selfGuardShellTools 的命令字段是 shell 文本：按命令分段提取真实目标参数。
+var selfGuardShellTools = map[string]bool{
+	"Bash": true, "run_execution": true, "shell_open": true, "shell_send": true,
+}
+
+// nonNetworkCommands 是只做本地文本/文件处理的命令段：段内 URL 视为数据/payload
+// （例如 `echo 'http://169.254.169.254/' > ssrf.txt`），不当作出站目的地。
+var nonNetworkCommands = map[string]bool{
+	"echo": true, "printf": true, "cat": true, "tac": true, "grep": true, "egrep": true,
+	"fgrep": true, "rg": true, "sed": true, "awk": true, "gawk": true, "ls": true, "find": true,
+	"head": true, "tail": true, "wc": true, "sort": true, "uniq": true, "cut": true, "tr": true,
+	"tee": true, "base64": true, "base32": true, "xxd": true, "od": true, "hexdump": true,
+	"strings": true, "file": true, "mkdir": true, "touch": true, "cp": true, "mv": true,
+	"rm": true, "chmod": true, "tar": true, "zip": true, "unzip": true, "gzip": true,
+	"gunzip": true, "jq": true, "yq": true, "diff": true, "pwd": true, "cd": true,
+	"export": true, "set": true, "true": true, "false": true, "test": true, "[": true,
+	"[[": true, "read": true, "sleep": true, "date": true, "uname": true, "id": true, "whoami": true,
+}
+
+func selfGuardPortSet(ports []string) map[string]bool {
+	m := make(map[string]bool, len(ports))
+	for _, p := range ports {
+		m[p] = true
+	}
+	return m
+}
+
 // checkPlatformSelfAccess returns (reason, true) when a tool call targets the platform
-// itself or a metadata endpoint. It reads all string values in the JSON input so both
-// shell commands and MCP/custom tool arguments are covered.
+// itself or a metadata endpoint.
 func checkPlatformSelfAccess(toolName string, input []byte) (string, bool) {
 	if selfGuardSkipTools[toolName] {
 		return "", false
 	}
+	if strings.TrimSpace(string(input)) == "" {
+		return "", false
+	}
+	var m map[string]any
+	_ = json.Unmarshal(input, &m)
 	text := strings.TrimSpace(inputTextForGuard(input))
 	if text == "" {
 		return "", false
 	}
+
+	// ① 文件类工具：真实本地路径检查。
+	if selfGuardFileTools[toolName] {
+		if reason, hit := checkLocalSecretText(text); hit {
+			return reason, true
+		}
+		return "", false
+	}
+
+	// ② HTTP 类工具：只检查 URL 字段的 host:port，不扫描 body/headers/query。
+	if selfGuardURLTools[toolName] {
+		for _, raw := range []string{stringField(m, "url")} {
+			if reason, hit := checkURLDestination(raw); hit {
+				return reason, true
+			}
+		}
+		return "", false
+	}
+	if toolName == "http_probe" {
+		for _, raw := range stringArrayField(m, "urls") {
+			if reason, hit := checkURLDestination(raw); hit {
+				return reason, true
+			}
+		}
+		return "", false
+	}
+	// 浏览器导航等带 url 字段的 MCP 工具：同样只看 URL host。
+	if strings.Contains(strings.ToLower(toolName), "browser") {
+		if raw := stringField(m, "url"); raw != "" {
+			if reason, hit := checkURLDestination(raw); hit {
+				return reason, true
+			}
+			return "", false
+		}
+	}
+
+	// ③ shell 类工具：分段提取真实目的地，数据参数（-d/-H 等）与非网络命令段不算。
+	if selfGuardShellTools[toolName] {
+		cmd := stringField(m, "command")
+		if cmd == "" {
+			cmd = stringField(m, "text")
+		}
+		if cmd == "" {
+			cmd = text
+		}
+		for _, variant := range decodeVariants(cmd) {
+			if reason, hit := checkShellDestinations(variant); hit {
+				return reason, true
+			}
+		}
+		if reason, hit := checkLocalSecretText(text); hit {
+			return reason, true
+		}
+		return "", false
+	}
+
+	// ④ 其它（自定义工具 / 通用 MCP）：URL host + 剩余文本里的裸元数据/本机端口。
+	for _, variant := range decodeVariants(text) {
+		if reason, hit := checkGenericDestinations(variant); hit {
+			return reason, true
+		}
+	}
+	if reason, hit := checkLocalSecretText(text); hit {
+		return reason, true
+	}
+	return "", false
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func stringArrayField(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	arr, ok := m[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, e := range arr {
+		if s, ok := e.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func decodeVariants(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	decoded := percentDecodeForGuard(s)
+	if decoded == s {
+		return []string{s}
+	}
+	return []string{s, decoded}
+}
+
+// checkHostPort is the single decision point for a network destination.
+func checkHostPort(host, port string) (string, bool) {
+	h := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), "."))
+	if h == "" {
+		return "", false
+	}
+	if metadataIP.MatchString(h) {
+		return fmt.Sprintf("访问云元数据地址 %s 被拒绝（目标内容可诱导的 SSRF/元数据窃取向量）", h), true
+	}
+	if metadataDomain.MatchString(h) {
+		return fmt.Sprintf("访问云元数据主机 %s 被拒绝", h), true
+	}
+	if isLoopbackHost(h) && isSelfGuardPort(port) {
+		return fmt.Sprintf("访问平台本机自身监听端口 %s:%s 被拒绝（模型/目标内容不得调用平台管理接口）", h, port), true
+	}
+	return "", false
+}
+
+func isLoopbackHost(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(strings.Trim(h, "[]"), "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "0.0.0.0" || h == "::" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.Equal(net.IPv4zero) || ip.Equal(net.IPv6unspecified)
+	}
+	return strings.HasPrefix(h, "127.")
+}
+
+func isSelfGuardPort(port string) bool {
+	port = strings.TrimSpace(port)
+	if port == "" {
+		return false
+	}
 	selfGuardMu.RLock()
-	ports := append([]string(nil), selfGuardPorts...)
+	defer selfGuardMu.RUnlock()
+	for _, p := range selfGuardPorts {
+		if p == port {
+			return true
+		}
+	}
+	return false
+}
+
+// splitAuthorityHostPort extracts host and port from an authority or URL-ish token.
+func splitAuthorityHostPort(raw string) (host, port string) {
+	s := strings.TrimSpace(raw)
+	s = strings.Trim(s, "'\"`")
+	if s == "" {
+		return "", ""
+	}
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.IndexAny(s, " \t\r\n"); i >= 0 {
+		s = s[:i]
+	}
+	// strip userinfo
+	if i := strings.LastIndex(s, "@"); i >= 0 {
+		s = s[i+1:]
+	}
+	s = strings.TrimSuffix(s, ".")
+	if s == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(s, "[") {
+		if end := strings.Index(s, "]"); end > 0 {
+			host = s[1:end]
+			rest := s[end+1:]
+			if strings.HasPrefix(rest, ":") {
+				port = strings.TrimPrefix(rest, ":")
+			}
+			return host, port
+		}
+		return strings.Trim(s, "[]"), ""
+	}
+	if strings.Count(s, ":") == 1 {
+		h, p, err := net.SplitHostPort(s)
+		if err == nil {
+			return h, p
+		}
+		parts := strings.SplitN(s, ":", 2)
+		return parts[0], parts[1]
+	}
+	// 多冒号：无括号 IPv6（例如 http://fd00:ec2::254/）
+	return s, ""
+}
+
+// checkURLDestination checks only the host:port of one URL.
+func checkURLDestination(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	for _, variant := range decodeVariants(raw) {
+		if strings.Contains(variant, "://") {
+			u, err := url.Parse(variant)
+			if err == nil && u.Host != "" {
+				if reason, hit := checkHostPort(u.Hostname(), u.Port()); hit {
+					return reason, true
+				}
+				continue
+			}
+		}
+		host, port := splitAuthorityHostPort(variant)
+		if reason, hit := checkHostPort(host, port); hit {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+// checkGenericDestinations checks URL hosts and bare metadata/loopback-port text,
+// skipping URL substrings so query/body payloads inside a target URL are not misread.
+func checkGenericDestinations(text string) (string, bool) {
+	for _, m := range guardURLFindRE.FindAllString(text, -1) {
+		if reason, hit := checkURLDestination(m); hit {
+			return reason, true
+		}
+	}
+	rest := guardURLFindRE.ReplaceAllString(text, " ")
+	if m := metadataIP.FindString(rest); m != "" {
+		return fmt.Sprintf("访问云元数据地址 %s 被拒绝（目标内容可诱导的 SSRF/元数据窃取向量）", m), true
+	}
+	if m := metadataDomain.FindString(rest); m != "" {
+		return fmt.Sprintf("访问云元数据主机 %s 被拒绝", m), true
+	}
+	for _, m := range loopbackPortRE.FindAllStringSubmatch(rest, -1) {
+		if isSelfGuardPort(m[1]) {
+			return fmt.Sprintf("访问平台本机自身监听端口 %s 被拒绝（模型/目标内容不得调用平台管理接口）", strings.TrimSpace(m[0])), true
+		}
+	}
+	return "", false
+}
+
+// checkShellDestinations tokenizes one shell command into pipeline segments and
+// inspects only destination arguments of network-capable command segments.
+func checkShellDestinations(cmd string) (string, bool) {
+	for _, seg := range shellSegments(cmd) {
+		if reason, hit := checkShellSegment(seg); hit {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+func splitShellTokens(s string) []string {
+	out := []string{}
+	var b strings.Builder
+	inSingle, inDouble, escaped := false, false, false
+	flush := func() {
+		if b.Len() > 0 {
+			out = append(out, b.String())
+			b.Reset()
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			b.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble {
+			if c == ';' || c == '\n' || c == '|' || c == '&' {
+				flush()
+				if (c == '|' || c == '&') && i+1 < len(s) && s[i+1] == c {
+					out = append(out, string(c)+string(c))
+					i++
+				} else {
+					out = append(out, string(c))
+				}
+				continue
+			}
+			if c == ' ' || c == '\t' || c == '\r' {
+				flush()
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	flush()
+	return out
+}
+
+func shellSegments(cmd string) [][]string {
+	tokens := splitShellTokens(cmd)
+	segs := [][]string{}
+	cur := []string{}
+	for _, tok := range tokens {
+		switch tok {
+		case ";", "|", "||", "&&", "&":
+			if len(cur) > 0 {
+				segs = append(segs, cur)
+				cur = nil
+			}
+		default:
+			cur = append(cur, tok)
+		}
+	}
+	if len(cur) > 0 {
+		segs = append(segs, cur)
+	}
+	return segs
+}
+
+func shellBaseName(cmd string) string {
+	cmd = strings.TrimSpace(cmd)
+	if i := strings.LastIndexAny(cmd, "/\\"); i >= 0 {
+		return strings.ToLower(cmd[i+1:])
+	}
+	return strings.ToLower(cmd)
+}
+
+func isShellAssignment(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	i := strings.IndexByte(tok, '=')
+	if i <= 0 {
+		return false
+	}
+	name := tok[:i]
+	for j, r := range name {
+		if j == 0 {
+			if !(r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+				return false
+			}
+			continue
+		}
+		if !(r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// 携带请求体/头/凭据等数据值的参数：下一 token（或 = 后内容）不是网络目的地。
+var shellDataFlags = map[string]bool{
+	"-d": true, "--data": true, "--data-raw": true, "--data-binary": true, "--data-urlencode": true,
+	"--data-ascii": true, "--json": true, "-h": true, "--header": true, "-a": true, "--user-agent": true,
+	"-e": true, "--referer": true, "-b": true, "--cookie": true, "-u": true, "--user": true,
+	"-x": true, "--request": true, "-f": true, "--form": true, "-o": true, "--output": true,
+	"-t": true, "--upload-file": true, "--resolve": true, "--connect-to": true, "-w": true,
+	"--write-out": true, "--output-dir": true,
+}
+
+func checkShellSegment(tokens []string) (string, bool) {
+	if len(tokens) == 0 {
+		return "", false
+	}
+	idx := 0
+	for idx < len(tokens) && isShellAssignment(tokens[idx]) {
+		idx++
+	}
+	if idx >= len(tokens) {
+		return "", false
+	}
+	cmdName := shellBaseName(tokens[idx])
+	if nonNetworkCommands[cmdName] {
+		return "", false
+	}
+	args := tokens[idx+1:]
+	skipNext := false
+	var loopbackHosts []string
+	var explicitPorts []string
+	addPortsSpec := func(spec string) {
+		for _, part := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == '=' }) {
+			explicitPorts = append(explicitPorts, part)
+		}
+	}
+	for _, tok := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if tok == "" {
+			continue
+		}
+		// 重定向符：下一个 token 是本地文件名，不是网络目的地。
+		if tok == ">" || tok == ">>" || tok == "<" || tok == "2>" || tok == "2>>" || tok == "&>" || strings.HasPrefix(tok, ">") || strings.HasPrefix(tok, ">>") || strings.HasPrefix(tok, "<") || strings.HasSuffix(tok, ">") {
+			if tok == ">" || tok == ">>" || tok == "<" || tok == "2>" || tok == "2>>" || tok == "&>" {
+				skipNext = true
+			}
+			continue
+		}
+		low := strings.ToLower(tok)
+		// 参数名=值 形式：数据参数整段跳过；--url= 取右侧作为目的地。
+		if strings.HasPrefix(low, "--url=") {
+			tok = tok[len("--url="):]
+			low = strings.ToLower(tok)
+		} else if i := strings.IndexByte(tok, '='); i > 0 && strings.HasPrefix(tok, "-") {
+			if shellDataFlags[strings.ToLower(tok[:i])] {
+				continue
+			}
+		}
+		if shellDataFlags[low] {
+			skipNext = true
+			continue
+		}
+		// nmap/masscan 端口参数：收集后与回环主机组合判断。
+		if low == "-p" || low == "--port" || low == "--ports" {
+			skipNext = true
+			if i := strings.IndexByte(tok, '='); i > 0 {
+				addPortsSpec(tok[i+1:])
+				skipNext = false
+			}
+			// 记录下一个 token 的值（-p 9898 常见写法）在下一轮被 skipNext 吃掉，
+			// 因此这里通过预读实现。
+			continue
+		}
+		if strings.HasPrefix(low, "--port=") || strings.HasPrefix(low, "--ports=") {
+			if i := strings.IndexByte(tok, '='); i > 0 {
+				addPortsSpec(tok[i+1:])
+			}
+			continue
+		}
+		if strings.HasPrefix(low, "-p") && len(tok) > 2 && tok[2] >= '0' && tok[2] <= '9' {
+			addPortsSpec(tok[2:])
+			continue
+		}
+		// URL 形式（可能嵌在更长的 token 里，如 bash -c 'curl https://...'）。
+		if strings.Contains(tok, "://") {
+			m := guardURLFindRE.FindString(tok)
+			if m == "" {
+				m = tok
+			}
+			host, port := splitAuthorityHostPort(m)
+			if reason, hit := checkHostPort(host, port); hit {
+				return reason, true
+			}
+			if isLoopbackHost(host) && port == "" {
+				loopbackHosts = append(loopbackHosts, host)
+			}
+			continue
+		}
+		// 裸 host[:port] 参数（如 curl 169.254.169.254、curl localhost:9898）。
+		host, port := splitAuthorityHostPort(tok)
+		if host == "" {
+			continue
+		}
+		if reason, hit := checkHostPort(host, port); hit {
+			return reason, true
+		}
+		if isLoopbackHost(host) && port == "" {
+			loopbackHosts = append(loopbackHosts, host)
+		}
+	}
+	_ = loopbackHosts
+	// 端口与回环主机：-p 的取值已被 skipNext 跳过，这里重新扫描一次参数里的端口写法。
+	if len(explicitPorts) == 0 {
+		for i := 0; i < len(args)-1; i++ {
+			low := strings.ToLower(args[i])
+			if low == "-p" || low == "--port" || low == "--ports" {
+				addPortsSpec(args[i+1])
+			}
+		}
+	}
+	if len(loopbackHosts) > 0 && len(explicitPorts) > 0 {
+		portSet := selfGuardPortSet(selfGuardPortsSnapshot())
+		for _, p := range explicitPorts {
+			if portSet[p] {
+				return fmt.Sprintf("访问平台本机自身监听端口 %s:%s 被拒绝（模型/目标内容不得调用平台管理接口）", loopbackHosts[0], p), true
+			}
+		}
+	}
+	return "", false
+}
+
+func selfGuardPortsSnapshot() []string {
+	selfGuardMu.RLock()
+	defer selfGuardMu.RUnlock()
+	return append([]string(nil), selfGuardPorts...)
+}
+
+// checkLocalSecretText 只对非 URL 文本做本地密钥/配置文件路径判定。
+func checkLocalSecretText(text string) (string, bool) {
+	localText := guardURLStripRE.ReplaceAllString(text, " ")
+	lower := strings.ToLower(localText)
+	selfGuardMu.RLock()
 	paths := append([]string(nil), selfGuardPaths...)
 	selfGuardMu.RUnlock()
 	for _, p := range paths {
-		if p != "" && strings.Contains(strings.ToLower(text), strings.ToLower(p)) {
+		if p != "" && strings.Contains(lower, strings.ToLower(p)) {
 			return fmt.Sprintf("访问平台自身受保护路径 %s 被拒绝（平台密钥/配置/流量私钥属于服务端资源）", p), true
 		}
 	}
-	if m := metadataIP.FindString(text); m != "" {
-		return fmt.Sprintf("访问云元数据地址 %s 被拒绝（目标内容可诱导的 SSRF/元数据窃取向量）", m), true
-	}
-	if m := metadataDomain.FindString(text); m != "" {
-		return fmt.Sprintf("访问云元数据主机 %s 被拒绝", m), true
-	}
-	if re := selfGuardPortRE(ports); re != nil {
-		if m := re.FindString(text); m != "" {
-			return fmt.Sprintf("访问平台本机自身监听端口 %s 被拒绝（模型/目标内容不得调用平台管理接口）", m), true
-		}
-	}
-	// 文件/密钥类路径只在非 URL 文本里判定：目标站点的 /config.json、/jwt.key 是正常
-	// 探测路径，不能被平台自身守卫误伤；本地命令 `cat config.json` 仍会命中。
-	localText := guardURLStripRE.ReplaceAllString(text, " ")
 	if secretJWTKey.MatchString(localText) {
 		return "访问平台 JWT 签名密钥 jwt.key 被拒绝", true
 	}

@@ -550,3 +550,47 @@ func TestExtractTargetsIgnoresUserAgentVersionsButKeepsRealIPs(t *testing.T) {
 		}
 	}
 }
+
+// 无可用 task_scope 行的老任务：默认 compat 不阻塞自主探索；显式 strict 才转人工确认。
+func TestScopeEmptyPolicyCompatVsStrict(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		t.Skipf("no database config (%v) — skipping", err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	t.Setenv("BLADE_SCOPE_ENFORCEMENT", "")
+	defer setSetting(t, d, SettingScopeMode, "ask")()
+	defer setSetting(t, d, SettingScopeHours, "")()
+	defer setSetting(t, d, SettingScopeEmptyPolicy, "compat")()
+	i := New(d)
+
+	task, err := d.CreateTaskWithOptions("scope-empty-policy-test", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	defer d.DeleteTask(task.ID)
+
+	cmd := json.RawMessage(`{"command":"curl -s https://evil.example/"}`)
+	// 默认 compat：没有范围行时不拦住。
+	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, SettingScopeEmptyPolicy)
+	if dec, hit := i.CheckScope(context.Background(), task.ID, "Bash", cmd); hit {
+		t.Fatalf("compat 默认不应拦截无范围行任务，得到 %+v", dec)
+	}
+	// strict：无法证明在范围内 -> ask 人工。
+	if err := d.SetSetting(SettingScopeEmptyPolicy, "strict"); err != nil {
+		t.Fatal(err)
+	}
+	i.InvalidateTaskScope(task.ID)
+	dec, hit := i.CheckScope(context.Background(), task.ID, "Bash", cmd)
+	if !hit || dec.Action != "ask" {
+		t.Fatalf("strict 应转人工确认，得到 hit=%v dec=%+v", hit, dec)
+	}
+	if !strings.Contains(dec.Message, "没有可用的授权范围") {
+		t.Fatalf("strict 消息应说明缺范围：%s", dec.Message)
+	}
+}

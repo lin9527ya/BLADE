@@ -44,9 +44,10 @@ func TestBreadthReservationPicksDivergentRoute(t *testing.T) {
 
 func nowForTest() time.Time { return time.Now() }
 
-// TestGoalRelevanceIsScoreOnlyAndActionableDriftLosesTier: a verified goal link
-// earns the +2 tier shift and soft +40, so a P5 verified goal branch outranks a
-// bare P6 side branch; only an actionable gap may cost silent drift a tier.
+// TestGoalRelevanceIsScoreOnlyAndActionableDriftLosesTier: ordinary goal links
+// keep the 0.9.42 soft score bonus; only an actionable gap may cost silent drift
+// a tier. Goal relevance is score-only and must not outrank a higher-priority
+// side branch by itself.
 func TestGoalRelevanceIsScoreOnlyAndActionableDriftLosesTier(t *testing.T) {
 	now := nowForTest()
 	linked := &Node{ID: 1, Priority: 5, State: "open"}
@@ -63,9 +64,11 @@ func TestGoalRelevanceIsScoreOnlyAndActionableDriftLosesTier(t *testing.T) {
 	}
 	scLinked, tierLinked := scoreIntentWithSignals(linked, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
 	scUnlinked, tierUnlinked := scoreIntentWithSignals(unlinked, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if scLinked.Components.GoalTier != 2 || scUnlinked.Components.GoalTier != 0 || tierLinked <= tierUnlinked {
-		t.Fatalf("verified goal link must outrank a bare P6 side branch: linked=%d/%d unlinked=%d/%d",
-			tierLinked, scLinked.Components.GoalTier, tierUnlinked, scUnlinked.Components.GoalTier)
+	if scLinked.Components.GoalTier != 0 || scUnlinked.Components.GoalTier != 0 {
+		t.Fatalf("ordinary goal relevance must be score-only: linked=%d unlinked=%d", scLinked.Components.GoalTier, scUnlinked.Components.GoalTier)
+	}
+	if tierLinked > tierUnlinked {
+		t.Fatalf("soft goal bonus must not beat a higher self-assigned priority: linked=%d unlinked=%d", tierLinked, tierUnlinked)
 	}
 	if scLinked.Components.Goal != 40 || scUnlinked.Components.Goal != 0 {
 		t.Fatalf("goal score components: linked=%v unlinked=%v", scLinked.Components.Goal, scUnlinked.Components.Goal)

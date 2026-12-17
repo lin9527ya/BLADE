@@ -97,6 +97,22 @@ func applyProjectionBudgetWith(out map[string]any, budget int) map[string]any {
 	return stats
 }
 
+// projectionBudgetBlock 是上下文窗口裁剪的**代码持有**说明：budget_trimmed /
+// truncated_sections 只是显示窗口裁剪，不是数据丢失或已排除；模型必须知道可以按需
+// 取全量，避免把"没显示"误判成"不存在"，也避免为了避免裁剪而不敢继续探索。
+const projectionBudgetBlock = `
+
+【窗口裁剪不是数据丢失】
+- 黑板投影里的 budget_trimmed / truncated_sections / read_status.has_more / text_truncated 只是上下文窗口或预算裁剪，视图里的条目代表总量的一部分，不是删除、不是已排除。
+- 需要全量或原文时按需取：list_facts / list_findings / node_detail / blackboard_query / expand_digest / graph_overview(detail=true)；托管执行的大输出用 list_execution_events 找 output_sha256 再 read_artifact 分片读取。`
+
+// workerNewToolsHint 提示 0.9.51 新增的按需工具，不强制调用。
+const workerNewToolsHint = `
+
+【按需工具（可选，不强制调用）】
+- 长意图中途可 save_checkpoint 保存恢复点；结束时可用 submit_task_result 提交结构化结果（completed/partial/blocked）。
+- add_hypothesis / set_hypothesis_state 记录待验证假设及其状态；list_execution_events / read_artifact 查托管执行历史与按哈希读取输出片段。常规写回（record_fact / report_finding / report_foothold / report_credential）照旧。`
+
 // markTruncatedSections makes window truncation explicit without re-sending
 // long prose notes: callers see which sections were capped or budget-trimmed.
 func markTruncatedSections(out map[string]any) {

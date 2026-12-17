@@ -165,6 +165,8 @@ func TestWorkerDeferredTools(t *testing.T) {
 		"report_foothold", "report_artifact", "list_assets", "get_worker_trace",
 		"search_all_worker_traces", "node_detail", "list_findings", "conclude_intent",
 		"run_execution", "wait_execution", "get_execution",
+		"lookup_cves", "cve_exploit", "verify_credential", "grep_execution",
+		"cancel_execution", "asset_neighbors", "rotate_egress",
 	} {
 		if deferred[core] {
 			t.Fatalf("高频/核心工具 %q 不应 deferred：每轮会多一次 SearchExtraTools 往返", core)
@@ -177,6 +179,28 @@ func TestWorkerDeferredTools(t *testing.T) {
 	sys, _ := deferredSystem("SYS", DeferredInfo{Deferred: got, GlobalNames: got})
 	if len(sys) < 2 || !strings.Contains(sys[1], "report_footprint") {
 		t.Fatalf("deferred 块缺少 worker 工具：%v", sys)
+	}
+}
+
+// planner 的 deferred 清单保持小规模：探索/纠偏/止损/证据核对工具不得 deferred。
+func TestPlannerDeferredToolsStaySmall(t *testing.T) {
+	if len(plannerDeferredTools) > 7 {
+		t.Fatalf("planner deferred 过多（%d）：deferred 工具在高频探索中等于被藏起来", len(plannerDeferredTools))
+	}
+	base := NewToolSet(nil, "").PlannerTools()
+	have := map[string]bool{}
+	for _, tl := range base {
+		have[tl.Name()] = true
+	}
+	for _, core := range []string{
+		"kill_work", "steer_work", "get_worker_output", "get_worker_trace",
+		"list_untested_assets", "list_companies", "add_intent", "add_hint",
+	} {
+		for _, d := range plannerDeferredTools {
+			if d == core {
+				t.Fatalf("planner 核心工具 %q 不应 deferred", core)
+			}
+		}
 	}
 }
 

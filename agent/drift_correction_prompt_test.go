@@ -25,7 +25,7 @@ func TestDriftCorrectionTriggerRendersActionableDirective(t *testing.T) {
 	}})
 	for _, want := range []string{
 		"偏离纠偏", "reprioritize_intents", "access/credential/foothold",
-		"填 standby", "abandon_goal",
+		"能力链前置", "park/retire", "abandon_goal",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("drift trigger missing %q:\n%s", want, text)

@@ -83,26 +83,22 @@ func deferPlannerTools(base []actool.CoreTool) []string {
 
 // workerDeferredTools 是 worker 按需才用的内置工具：schema 不进每轮工具列表，
 // 只把名字列进 system 的 <available-deferred-tools>，模型需要时用 SearchExtraTools
-// 取 schema。挑的是**低频但 schema 大**的项：查询类（CVE/AD/opsec/足迹）、
-// 清理销账类、执行台账的检索/取消、出口切换。高频写回（record_fact / report_finding /
-// report_credential / report_foothold / insert_assets）、候选闭合（close_candidate）与
-// 打法查询（lookup_playbooks）保持 schema 常驻，避免每轮多一次「先查 schema」的往返。
+// 取 schema。挑的是**低频销账/记录类**的项（足迹清理、打法反馈、AD/opsec 说明、
+// 检测复核）。CVE 查询与利用（lookup_cves/cve_exploit）、凭证验证（verify_credential）、
+// 执行台账检索/取消（grep_execution/cancel_execution）、资产邻居扩展（asset_neighbors）
+// 与出口切换（rotate_egress）是探索/利用/止损主路径，保持 schema 常驻——生产里
+// SearchExtraTools 长期零调用，deferred 等于把这些能力藏起来。
+// 高频写回（record_fact / report_finding / report_credential / report_foothold /
+// insert_assets）、候选闭合（close_candidate）与打法查询（lookup_playbooks）同样常驻。
 var workerDeferredTools = []string{
 	"report_footprint",
 	"mark_footprint_cleaned",
 	"mark_footprint_not_found",
 	"mark_artifact_cleared",
-	"lookup_cves",
-	"cve_exploit",
-	"verify_credential",
 	"record_playbook_feedback",
 	"ad_paths",
 	"opsec_notes",
 	"list_footprints",
-	"asset_neighbors",
-	"rotate_egress",
-	"grep_execution",
-	"cancel_execution",
 	"report_detection_check",
 }
 

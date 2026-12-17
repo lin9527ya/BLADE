@@ -43,11 +43,10 @@ func TestStarvingGoalWithLiveButYieldingNothingBranches(t *testing.T) {
 	}
 }
 
-// TestVerifiedGoalBranchBeatsHigherPriorityDrift: a host-verified goal branch
-// now earns the tier shift (+2) and the starving-goal bonus; an unlinked P8
-// drift branch loses a tier while the gap is actionable. Goal-aligned work must
-// lead, not merely tie-break.
-func TestVerifiedGoalBranchBeatsHigherPriorityDrift(t *testing.T) {
+// TestHigherPriorityExplorationBeatsOrdinaryGoalLink: goal relevance is a soft
+// score bonus, not an unconditional tier override. A P8 exploration branch must
+// not be displaced by a P5 ordinary goal link (0.9.42/0.9.47 balance).
+func TestHigherPriorityExplorationBeatsOrdinaryGoalLink(t *testing.T) {
 	d, s := intentLeaseFixture(t)
 	goal, err := s.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
@@ -71,8 +70,8 @@ func TestVerifiedGoalBranchBeatsHigherPriorityDrift(t *testing.T) {
 	if err != nil || len(front) < 2 {
 		t.Fatalf("frontier: %v %v", front, err)
 	}
-	if front[0].ID != linked {
-		t.Fatalf("verified goal branch must lead over higher-priority drift, got head=%d (linked=%d drift=%d) scores=%+v/%+v",
+	if front[0].ID != drift {
+		t.Fatalf("P8 exploration must lead over P5 ordinary goal link, got head=%d (linked=%d drift=%d) scores=%+v/%+v",
 			front[0].ID, linked, drift, front[0].Schedule.Components, front[1].Schedule.Components)
 	}
 }
@@ -143,15 +142,15 @@ func TestUnlinkedYieldShareMetric(t *testing.T) {
 	}
 }
 
-// TestUnverifiedGoalLinkDoesNotMoveTier: only a host-verified goal link earns
-// GoalOpen (+40 soft) and the +2 tier shift. An unverified goal label gets
-// neither; IntentDispatchSignals never puts it in GoalOpen.
+// TestUnverifiedGoalLinkDoesNotMoveTier: goal_link_verified is a hard-cap
+// eligibility signal now, not a scheduling tier bonus. Both links keep the soft
+// +40 and neither gets a tier shift.
 func TestUnverifiedGoalLinkDoesNotMoveTier(t *testing.T) {
 	now := nowForTest()
 	verified := &Node{ID: 1, Priority: 5, State: "open"}
 	unverified := &Node{ID: 2, Priority: 5, State: "open"}
 	sig := IntentDispatchSignals{
-		GoalOpen:           map[int64]bool{1: true},
+		GoalOpen:           map[int64]bool{1: true, 2: true},
 		GoalDemand:         map[int64]bool{},
 		GoalStale:          map[int64]bool{},
 		DriftedUnlinked:    map[int64]bool{},
@@ -162,14 +161,11 @@ func TestUnverifiedGoalLinkDoesNotMoveTier(t *testing.T) {
 	}
 	scV, tierV := scoreIntentWithSignals(verified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
 	scU, tierU := scoreIntentWithSignals(unverified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if scV.Components.GoalTier != 2 || tierV <= tierU {
-		t.Fatalf("verified goal link must earn a tier shift: verified=%d/%+v unverified=%d/%+v", tierV, scV.Components, tierU, scU.Components)
+	if scV.Components.GoalTier != 0 || scU.Components.GoalTier != 0 || tierV != tierU {
+		t.Fatalf("goal link must not move tier: verified=%d/%d unverified=%d/%d", tierV, scV.Components.GoalTier, tierU, scU.Components.GoalTier)
 	}
-	if scU.Components.GoalTier != 0 || scU.Components.Goal != 0 {
-		t.Fatalf("unverified goal label must get no goal signals: %+v", scU.Components)
-	}
-	if scV.Components.Goal != 40 {
-		t.Fatalf("verified goal soft bonus: %+v", scV.Components)
+	if scV.Components.Goal != 40 || scU.Components.Goal != 40 {
+		t.Fatalf("soft goal bonus: verified=%v unverified=%v", scV.Components.Goal, scU.Components.Goal)
 	}
 }
 

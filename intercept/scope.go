@@ -45,6 +45,17 @@ import (
 // 用同一个常量而不是复制字符串字面量——复制迟早会漂移成两个不一样的 key。
 const SettingScopeMode = "intercept_scope_mode"
 
+// SettingScopeEmptyPolicy 控制任务没有任何可用 task_scope 行时的空间门行为：
+//
+//	compat（默认）—— 沿用兼容语义：无从判起时不拦截（停机开关、作业时间窗、资产闸门仍然生效）。
+//	strict        —— 无法证明目标在范围内时转人工确认（ask），与安全加固期行为一致。
+const SettingScopeEmptyPolicy = "intercept_scope_empty_policy"
+
+// ScopeEmptyPolicy 返回无范围行策略：env 不可覆盖，默认 compat。
+func (i *Interceptor) ScopeEmptyPolicy() string {
+	return i.getSettingChoice(SettingScopeEmptyPolicy, "compat", "compat", "strict")
+}
+
 // scopeCacheTTL bounds how long a task's scope rows are reused between checks
 // (Bash calls are frequent; scope rows change rarely).
 const scopeCacheTTL = 30 * time.Second
@@ -750,8 +761,12 @@ func (i *Interceptor) CheckScope(ctx context.Context, taskID int64, toolName str
 			continue
 		}
 		if len(rows) == 0 {
-			// 没有可用授权范围的任务不再静默放行：无法证明目标在范围内时必须人工确认。
-			// 显式 mode=off 的部署仍会在此前返回（保持运维口子）。
+			// 默认 compat：没有可用授权范围行的老任务不因升级被全部卡审批（停机开关、作业
+			// 时间窗与资产闸门仍在前面生效）；需要「无从证明范围即转人工」的部署可把
+			// intercept_scope_empty_policy 设为 strict。
+			if i.ScopeEmptyPolicy() != "strict" {
+				return Decision{}, false
+			}
 			labels := make([]string, 0, len(hits))
 			for _, hh := range hits {
 				labels = append(labels, hh.Value)

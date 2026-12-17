@@ -392,7 +392,46 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	return s.addAgentScope(taskID, kind, value, reason, source, false)
 }
 
-// AddAgentScopeGuarded 用于模型工具 add_task_scope：在既有授权边界内才允许落库
+// 模型扩面策略（settings.agent_scope_expansion_policy）：
+//
+//	auto    —— 默认。模型凭可审计归属证据（reason 必填）可自主扩面（新增 root_domain /
+//	           company / ip / cidr / icp），恢复安全加固前的探索自主性；仍有资产闸门、
+//	           RoE scope 检查与审计留痕。
+//	strict  —— 模型只能补既有授权范围内的细粒度（AddAgentScopeGuarded），扩大边界必须
+//	           管理员在任务范围页手工确认。
+//	confirm —— 模型扩面请求不直接落库，转成待确认的 scope_request fact 供人工处理。
+const (
+	SettingAgentScopeExpansionPolicy = "agent_scope_expansion_policy"
+	AgentScopeExpansionAuto          = "auto"
+	AgentScopeExpansionStrict        = "strict"
+	AgentScopeExpansionConfirm       = "confirm"
+)
+
+// NormalizeAgentScopeExpansionPolicy 归一策略值；空值/非法值按 auto（保持自主探索的默认）。
+func NormalizeAgentScopeExpansionPolicy(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case AgentScopeExpansionStrict:
+		return AgentScopeExpansionStrict
+	case AgentScopeExpansionConfirm:
+		return AgentScopeExpansionConfirm
+	default:
+		return AgentScopeExpansionAuto
+	}
+}
+
+// AgentScopeExpansionPolicy 读取全局模型扩面策略；未设置或读失败按 auto。
+func (s *AssetStore) AgentScopeExpansionPolicy() string {
+	if s == nil || s.db == nil {
+		return AgentScopeExpansionAuto
+	}
+	raw, ok, err := s.db.GetSetting(SettingAgentScopeExpansionPolicy)
+	if err != nil || !ok {
+		return AgentScopeExpansionAuto
+	}
+	return NormalizeAgentScopeExpansionPolicy(raw)
+}
+
+// AddAgentScopeGuarded 用于模型工具 add_task_scope 的 strict 路径：在既有授权边界内才允许落库
 // （子域在既有根域/同注册域内、IP/网段在既有 CIDR 内；新根域/公司/网段需人工）。
 func (s *AssetStore) AddAgentScopeGuarded(taskID int64, kind, value, reason, source string) (TaskScope, error) {
 	return s.addAgentScope(taskID, kind, value, reason, source, true)

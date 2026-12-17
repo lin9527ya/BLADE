@@ -616,9 +616,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 		"把测试范围加入【本任务】——这是本任务的授权边界，也是资产测试覆盖度的分母。\n"+
 			"kind 支持：company(整个公司名下资产) / root_domain(整个根域，含所有子域) / subdomain(单个精确子域) / ip / cidr / icp / keyword。\n"+
 			"说明：worker 逐个碰到的主机会被系统【自动】加进范围(精确子域)；本工具用于【主动扩大】——把整个根域/整个公司纳入，或补充指定某子域/IP。\n"+
-			"value：company 传公司名或 id(公司须已存在)；root_domain/subdomain 传域名；ip/cidr 传 IP 或网段；icp/keyword 传备案号或企业关键词。\n"+
-			"务必给 reason 说明依据(可审计)。"+
-			"【硬边界】模型只能补既有授权范围内的细粒度（既有根域/同注册域下的子域、既有 IP/CIDR 内的 ip/cidr）；新增 root_domain / company / icp / 新网段会被拒绝，扩大授权范围必须由管理员在任务范围页手工确认。多条用 entries 数组。",
+			"value：company 传公司名或 id(公司须已存在)；root_domain/subdomain 传域名；ip/cidr 传 IP 或网段；icp 传备案号。\n"+
+			"reason 必填：写清可审计的归属依据(whois/证书 SAN/ICP/页面互链/同一控制台等)。"+
+			"扩面行为受管理员策略 agent_scope_expansion_policy 控制：auto(默认，凭 reason 可扩面并留审计) / strict(仅允许既有授权范围内的细粒度，新增 root_domain/company/ip/新网段会被拒绝) / confirm(扩面落待确认请求，等管理员确认)。被拒时不要反复重试，可按提示改用 request_scope_expansion 或等待人工。多条用 entries 数组。",
 		obj(map[string]any{
 			"entries": map[string]any{"type": "array", "description": "批量：[{kind, value}]。kind∈company/root_domain/subdomain/ip/cidr/icp/keyword。", "items": map[string]any{"type": "object"}},
 			"kind":    str("[单条] company / root_domain / subdomain / ip / cidr / icp / keyword"),
@@ -646,16 +646,42 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}
 			}
+			reason := strings.TrimSpace(a.Reason)
+			if reason == "" {
+				return actool.Errorf("add_task_scope 必须填写 reason（扩面依据需可审计）"), nil
+			}
+			guarded := t.worker == "planner" || t.worker == "worker" || t.worker == "mainagent" || t.worker == "pentest"
+			policy := t.as.AgentScopeExpansionPolicy()
+			if !guarded {
+				policy = db.AgentScopeExpansionAuto
+			}
 			var added []map[string]any
+			var pending []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
-				guarded := t.worker == "planner" || t.worker == "worker" || t.worker == "mainagent" || t.worker == "pentest"
+				kind := strings.TrimSpace(e.Kind)
+				value := strings.TrimSpace(e.Value)
+				if policy == db.AgentScopeExpansionConfirm {
+					// confirm 策略：不直接落库，转成待确认 fact 交人工/planner 处理。
+					summary := fmt.Sprintf("[扩面待确认] kind=%s value=%s", kind, value)
+					detail := "扩面依据：" + reason + "\n策略：agent_scope_expansion_policy=confirm，需管理员在任务范围页确认后生效。"
+					id, ferr := t.recordOneFact(factItem{
+						Summary: summary, Detail: detail, Confidence: "inferred",
+						Polarity: "inconclusive", Enables: []string{"info"}, NotifyKind: "scope_request",
+					}, 0)
+					if ferr != nil {
+						errs[strconv.Itoa(i)] = ferr.Error()
+						continue
+					}
+					pending = append(pending, map[string]any{"kind": kind, "value": value, "fact_id": id})
+					continue
+				}
 				var ts db.TaskScope
 				var err error
-				if guarded {
-					ts, err = t.as.AddAgentScopeGuarded(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				if policy == db.AgentScopeExpansionStrict {
+					ts, err = t.as.AddAgentScopeGuarded(t.taskID, kind, value, reason, "agent")
 				} else {
-					ts, err = t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+					ts, err = t.as.AddAgentScope(t.taskID, kind, value, reason, "agent")
 				}
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
@@ -663,7 +689,12 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				}
 				added = append(added, map[string]any{"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value, "company_id": ts.CompanyID})
 			}
-			out := map[string]any{"added": added}
+			out := map[string]any{"added": added, "policy": policy}
+			if len(pending) > 0 {
+				out["pending_confirmation"] = pending
+				out["status"] = "pending_admin_confirmation"
+				out["note"] = "当前策略为 confirm：扩面未直接生效，已记为待确认请求；请勿重复提交，等待管理员在任务范围页处理。"
+			}
 			if len(errs) > 0 {
 				out["errors"] = errs
 			}
