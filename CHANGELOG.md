@@ -2,7 +2,7 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [0.9.52] - 2026-12-17
 
 ### 情报源多账号
 
@@ -17,6 +17,11 @@
 - **自动触发与收尾补扫**：playbook agent 新增 `record_technique` / `abandon_goal` 的 on_tool_call 触发器；终态（done/failed/timeout/policy_blocked）且无 `goal met` 的任务由 scheduler 一次性收尾补扫部分技巧（持久化已处理集合、重启不重放、尊重 playbook agent 删除/停用）；失败的工具调用不触发。
 - **检索与展示**：`lookup_playbooks` 支持 `barriers`/`q`/`kind`，新增 `technique_matches` 技巧卡检索（无强指纹也能按障碍/关键词命中）；完整打法与技巧卡在提示词、态势与打法库页面分开标注，`[技巧]` 同分排序让位 `exploit`；playbook 提示词与迁移支持新触发与两类卡片，旧库仅升级未改过的默认提示词。
 - **管理 API/前端**：打法列表支持 `kind`/`barrier` 过滤，编辑接口/表单支持 `card_kind`/`barriers`（旧客户端不传时保留原值）。
+
+### 任务与技能
+
+- **任务级并发实时调整**：任务元数据 PATCH（HTTP 与 `update_task_metadata` 工具）新增 `worker_count`（0=跟随全局，上限 50）；更新后立即失效并发缓存并唤醒派发循环——调高立即补齐空闲槽位，调低停止新派发、运行中意图自然跑完；任务详情总览新增「任务并发上限」卡片。
+- **技能清单告警**：空技能目录或缺少 `SKILL.md` 的目录在技能列表返回明确 `meta_warning`，提示 Agent 无法加载。
 
 ### 修复
 
