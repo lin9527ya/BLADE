@@ -19,6 +19,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/safefs"
 	"golang.org/x/net/proxy"
 )
 
@@ -323,13 +324,18 @@ func TaskSubprocessEnv(taskRoot string, taskID int64) []string {
 		"TARGET_ACCEPT_LANGUAGE=" + prof.AcceptLanguage,
 	}
 	if root := strings.TrimSpace(taskRoot); root != "" {
+		tmpDir := filepath.Join(root, "tmp")
+		if err := safefs.MkdirAll(tmpDir, 0o775); err == nil {
+			_ = os.Chmod(tmpDir, 0o775)
+			env = append(env, "TMPDIR="+tmpDir, "TEMP="+tmpDir, "TMP="+tmpDir)
+		}
 		curlDir := filepath.Join(root, ".curl_env")
-		if err := os.MkdirAll(curlDir, 0o755); err == nil {
+		if err := safefs.MkdirAll(curlDir, 0o755); err == nil {
 			_ = os.Chmod(curlDir, 0o755)
 			rcPath := filepath.Join(curlDir, ".curlrc")
 			content := fmt.Sprintf("user-agent = %q\n", sanitizeCurlRCValue(prof.UserAgent))
-			if cur, err := os.ReadFile(rcPath); err != nil || string(cur) != content {
-				if os.WriteFile(rcPath, []byte(content), 0o644) == nil {
+			if cur, err := safefs.ReadFile(rcPath); err != nil || string(cur) != content {
+				if safefs.WriteFile(rcPath, []byte(content), 0o644) == nil {
 					_ = os.Chmod(rcPath, 0o644)
 				}
 			}

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"log"
@@ -10,6 +12,7 @@ import (
 	"strings"
 
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // agentIso 是 agent 降权的进程级配置（一次安装、全局生效）。未启用时一切保持原行为：
@@ -42,6 +45,20 @@ var privilegedDataSubdirs = []string{
 	filepath.Join("traffic", "_blobs"),
 	"archives",
 	"transcripts",
+}
+
+// taskProtectedSubdirs are direct children of data/tasks/<id>/ written by the
+// root control plane (execution logs, staged CVE scripts, cached intel, SDK
+// tool-output spills, screenshots). The worker may read them (group r/x) but
+// must never be able to create, link or replace entries inside them.
+var taskProtectedSubdirs = map[string]bool{
+	"executions":  true,
+	"cve":         true,
+	"intel":       true,
+	"screenshots": true,
+	"cmd-output":  true,
+	"task-output": true,
+	"transcripts": true,
 }
 
 func agentDeniedSubpaths(realDataDir string) []string {
@@ -146,14 +163,26 @@ func InstallAgentIsolation(dataDir, keyDir, skillDir string) error {
 	return nil
 }
 
-// prepareAgentStateDirs 把 dataDir 下工作目录交给 agent 用户（如 tasks），但显式排除
-// 服务端特权目录（traffic/_ca 私钥、traffic/_index、traffic/_blobs、archives、transcripts
-// 以及可能遗留的 jwt.key），并将它们收紧到服务端进程用户与 0700/0600 权限。
+// prepareAgentStateDirs 收紧 dataDir 权限，只把明确的 agent 工作目录开放给
+// worker 用户：
+//   - dataDir / data/tasks / 每个任务目录保持 root 属主，目录带 setgid+sticky；
+//     worker 在组内可创建工作区，但无法重命名、删除或替换 root 拥有的目录项，
+//     防止 worker 把 data/tasks/<id> 换成软链后让 root 跟随写入。
+//   - 服务端特权目录（CA 私钥、流量索引、归档、转写、SearXNG 配置）保持 root
+//     且 0700/0600。
+//   - 任务内由服务端托管写入的子目录（executions/cve/intel/screenshots/
+//     cmd-output/task-output/transcripts）保持 root 0570/0640（组可读不可写），
+//     杜绝 worker 在其中预放软链或替换目录。
+//   - 其它目录保持 root 属主 + worker 组可写 sticky（setgid 让新建文件继承组），
+//     普通文件仍归 worker 以便读写自己的产物。
 func prepareAgentStateDirs(dataDir string) error {
-	uid, gid := agentIso.uid, agentIso.gid
+	uid, gid := int(agentIso.uid), int(agentIso.gid)
 	srvUID, srvGID := os.Geteuid(), os.Getegid()
 	denied := map[string]bool{
 		filepath.Join(dataDir, "searxng"): true,
+	}
+	if p := filepath.Join(dataDir, "searxng"); func() bool { _, err := os.Lstat(p); return err == nil }() {
+		_ = hardenServerOnlyTree(p, srvUID, srvGID)
 	}
 	for _, rel := range privilegedDataSubdirs {
 		p := filepath.Join(dataDir, rel)
@@ -165,6 +194,13 @@ func prepareAgentStateDirs(dataDir string) error {
 	trafficRoot := filepath.Join(dataDir, "traffic")
 	publicCADir := filepath.Join(trafficRoot, "_public_ca")
 	jwtLegacy := filepath.Join(dataDir, jwtKeyFilename)
+	tasksRoot := filepath.Join(dataDir, "tasks")
+	// dataDir 本身必须 root 持有：否则 worker 可重命名其下的受保护目录。
+	if fi, err := os.Lstat(dataDir); err == nil && !fi.IsDir() {
+		return fmt.Errorf("data 目录 %s 不是目录", dataDir)
+	}
+	_ = os.Lchown(dataDir, srvUID, srvGID)
+	_ = os.Chmod(dataDir, 0o755)
 
 	return filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -200,15 +236,67 @@ func prepareAgentStateDirs(dataDir string) error {
 			}
 			return nil
 		}
-		if err := os.Lchown(p, int(uid), int(gid)); err != nil {
-			return err
+		if d.Type()&fs.ModeSymlink != 0 {
+			// 不跟随软链；降权执行身份不应拥有指向外部的链接。
+			_ = os.Lchown(p, srvUID, srvGID)
+			return nil
+		}
+		// 任务根（data/tasks）以及任务目录：root 所有 + 组 worker + sticky/setgid。
+		isTaskRoot := p == tasksRoot
+		isTaskDir := filepath.Dir(p) == tasksRoot
+		// 任务内由 root 托管写入的子目录：仅给 worker 组读/进入，不给写。
+		if filepath.Dir(filepath.Dir(p)) == tasksRoot {
+			// p = data/tasks/<id>/<child>
+			if taskProtectedSubdirs[filepath.Base(p)] && d.IsDir() {
+				_ = os.Lchown(p, srvUID, gid)
+				_ = os.Chmod(p, 0o750|os.ModeSetgid)
+				_ = hardenTaskProtectedTree(p, srvUID, gid)
+				return filepath.SkipDir
+			}
+		}
+		if isTaskRoot || isTaskDir {
+			_ = os.Lchown(p, srvUID, gid)
+			if d.IsDir() {
+				if err := os.Chmod(p, 0o775|os.ModeSetgid|os.ModeSticky); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		if d.IsDir() {
-			// setgid + 组可写：之后服务端在这个目录下新建的子目录继承 worker 组，
-			// 配合 0775 的创建模式，降权后的 agent 才写得进去。
-			if err := os.Chmod(p, 0o775|os.ModeSetgid); err != nil {
+			_ = os.Lchown(p, srvUID, gid)
+			if p == dataDir {
+				_ = os.Chmod(p, 0o755)
+				return nil
+			}
+			// 目录由 root 持有、组 worker 可写并带 sticky：worker 不能替换 root 目录项。
+			if err := os.Chmod(p, 0o775|os.ModeSetgid|os.ModeSticky); err != nil {
 				return err
 			}
+			return nil
+		}
+		// 普通文件：保留原归属交给 worker（自己的产物可读写）。
+		_ = os.Lchown(p, uid, gid)
+		return nil
+	})
+}
+
+// hardenTaskProtectedTree keeps root-managed task subdirs owned by root and
+// group-readable by the worker (0750 dirs / 0640 files), without write access.
+func hardenTaskProtectedTree(root string, srvUID, workerGID int) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		_ = os.Lchown(p, srvUID, workerGID)
+		if d.Type()&fs.ModeSymlink != 0 {
+			_ = os.Remove(p)
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o750|os.ModeSetgid)
+		} else {
+			_ = os.Chmod(p, 0o640)
 		}
 		return nil
 	})
@@ -221,6 +309,7 @@ func hardenServerOnlyTree(root string, uid, gid int) error {
 		}
 		_ = os.Lchown(p, uid, gid)
 		if d.Type()&fs.ModeSymlink != 0 {
+			_ = os.Remove(p)
 			return nil
 		}
 		if d.IsDir() {
@@ -243,6 +332,13 @@ func hardenAgentCmd(cmd *exec.Cmd) {
 	// 不应继承 LLM key、BLADE_PG_DSN 等平台秘密。HOME/USER 的改写只在降权时做，
 	// 否则会破坏依赖本用户缓存的工具（Playwright 浏览器等）。
 	cmd.Env = scrubAgentEnv(cmd.Env)
+	// Unique per-command marker so killGroup can find setsid/double-forked
+	// descendants even after they leave the process group and are reparented
+	// to the subreaper. Kept out of BLADE_ prefix so it survives scrub rules.
+	var tag [12]byte
+	if _, err := rand.Read(tag[:]); err == nil {
+		cmd.Env = append(cmd.Env, "PROC_OWNER_TAG="+hex.EncodeToString(tag[:]))
+	}
 }
 
 // InstallAgentEnvGuard 无条件安装子进程执行钩子：即使未配置 BLADE_AGENT_USER，
@@ -310,6 +406,38 @@ func agentEnvDenied(key string) bool {
 	return false
 }
 
+// HardenSecrets tightens the key/config directory permissions at startup so a
+// prompt-injected worker cannot read jwt.key or config.json even if a previous
+// deployment left them group/world-readable.
+func HardenSecrets(keyDir string) error {
+	keyDir = strings.TrimSpace(keyDir)
+	if keyDir == "" {
+		return nil
+	}
+	var firstErr error
+	set := func(name string, dir bool, mode os.FileMode) {
+		p := filepath.Join(keyDir, name)
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			return
+		}
+		if dir && !fi.IsDir() {
+			return
+		}
+		if !dir && fi.IsDir() {
+			return
+		}
+		if err := os.Chmod(p, mode); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	set("jwt.key", false, 0o600)
+	set("config.json", false, 0o600)
+	set(".env", false, 0o600)
+	set(".blade-tls", true, 0o700)
+	return firstErr
+}
+
 // agentPathGuard 是隔离模式下文件工具的允许面：只放行配置的根（含其子路径）。
 // 它收到的是 Norma 解析过软链的真实路径，所以软链绕不过去。
 func agentPathGuard(abs string) error {
@@ -337,6 +465,7 @@ func agentPathGuard(abs string) error {
 // startup log says so explicitly.
 func InstallFileRootGuard(dataDir, skillDir string) error {
 	fileGuard = fileGuardState{}
+	safefs.SetDataRoot(dataDir)
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv(settingFileRootsOpenEnv))); v == "1" || v == "true" || v == "yes" {
 		actool.SetPathGuard(nil)
 		log.Printf("[file-guard] 已按 %s 关闭文件工具边界：agent 可读写任意路径（仅用于排障）", settingFileRootsOpenEnv)

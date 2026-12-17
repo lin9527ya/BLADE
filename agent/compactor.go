@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"iter"
 	"log"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/llmpool"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // P14 领域化上下文管理。两件事：
@@ -1196,7 +1196,7 @@ func dumpCompactedHistory(dumpDir string, msgs []llm.Message) string {
 		return "(未落盘)"
 	}
 	dir := filepath.Join(dumpDir, "compaction")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := safefs.MkdirAll(dir, 0o755); err != nil {
 		log.Printf("[compaction] 落盘目录创建失败: %v", err)
 		return "(未落盘)"
 	}
@@ -1205,7 +1205,7 @@ func dumpCompactedHistory(dumpDir string, msgs []llm.Message) string {
 		path = filepath.Join(dir, fmt.Sprintf("%d.txt", time.Now().Unix()))
 	}
 	body := renderHistoryText(msgs)
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	if err := safefs.WriteFile(path, []byte(body), 0o600); err != nil {
 		log.Printf("[compaction] 原文落盘失败: %v", err)
 		return "(未落盘)"
 	}

@@ -132,6 +132,10 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		g.record(innerEv.ToolName, "block", reason, cmd)
 		return g.block(innerEv.ToolName, systemBlockMessage(reason), cmd)
 	}
+	if reason, hit := selfGuardTaskFileScope(g.taskID, innerEv.ToolName, innerEv.Input); hit {
+		g.record(innerEv.ToolName, "block", reason, cmd)
+		return g.block(innerEv.ToolName, systemBlockMessage(reason), cmd)
+	}
 	// 直连防护（先于规则/范围判定）：显式绕过出口代理的命令会把本机真实 IP 暴露给
 	// 目标，并让流量绕开留痕。这里不硬拒，转人工审批——确有直连必要（内网目标/本地
 	// 调试）时由人放行；没有审批通道（无 interceptor 的宿主）时按拦截处理。

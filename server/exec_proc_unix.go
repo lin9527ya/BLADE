@@ -24,6 +24,23 @@ func signalGroup(cmd *exec.Cmd, sig syscall.Signal) {
 	_ = syscall.Kill(-cmd.Process.Pid, sig)
 }
 
-// killGroup 先 SIGTERM 后（宽限后由调用方）SIGKILL 整个进程组。
-func killGroup(cmd *exec.Cmd)     { signalGroup(cmd, syscall.SIGTERM) }
-func hardKillGroup(cmd *exec.Cmd) { signalGroup(cmd, syscall.SIGKILL) }
+// killGroup 先 SIGTERM 后（宽限后由调用方）SIGKILL 整个进程组，并清理
+// setsid/双 fork 脱离进程组的子孙（按 PPID/进程组/会话与每命令唯一环境标记）。
+func killGroup(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	signalGroup(cmd, syscall.SIGTERM)
+	if cmd.Process != nil {
+		killTaggedDescendants(cmd.Process.Pid, procTagFromCmd(cmd), syscall.SIGTERM)
+	}
+}
+func hardKillGroup(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	signalGroup(cmd, syscall.SIGKILL)
+	if cmd.Process != nil {
+		killTaggedDescendants(cmd.Process.Pid, procTagFromCmd(cmd), syscall.SIGKILL)
+	}
+}

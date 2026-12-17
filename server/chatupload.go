@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // maxChatUpload caps a single chat-attachment upload request (memory + spill).
@@ -76,7 +77,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		defer s.engine.decInflight(id)
 	}
 	dir := filepath.Join(s.m.dir, sub, id, "uploads")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := safefs.MkdirAll(dir, 0o755); err != nil {
 		writeErr(w, 500, "建目录失败: "+err.Error())
 		return
 	}

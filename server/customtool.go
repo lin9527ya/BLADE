@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +21,8 @@ import (
 	"github.com/lin9527ya/Norma/permission"
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/guard"
+	"github.com/lin9527ya/blade/safefs"
 	"github.com/lin9527ya/blade/traffic"
 )
 
@@ -418,15 +422,14 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 // returns combined stdout+stderr (with a timeout/exit note). Standalone + testable.
 func execPython(ctx context.Context, interp, key, code string, params map[string]any, workDir string, sessionEnv []string, timeout time.Duration) (string, error) {
 	toolsDir := filepath.Join(workDir, ".tools")
-	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
+	if err := safefs.MkdirAll(toolsDir, 0o755); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(toolsDir, key+"-*.py")
+	f, tmp, err := safefs.CreateTemp(toolsDir, key+"-*.py")
 	if err != nil {
 		return "", err
 	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
+	defer safefs.Remove(tmp)
 	if _, err := f.WriteString(code); err != nil {
 		f.Close()
 		return "", err
@@ -488,6 +491,21 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
+	parsedURL, perr := url.Parse(strings.TrimSpace(rawURL))
+	if perr != nil || parsedURL.Hostname() == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+		return actool.Errorf("http url 必须是绝对 http(s) 地址"), nil
+	}
+	port := parsedURL.Port()
+	if port == "" {
+		if strings.EqualFold(parsedURL.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	if reason, blocked := guard.CheckOutboundDestination(parsedURL.Hostname(), port, net.ParseIP(parsedURL.Hostname())); blocked {
+		return actool.Errorf(reason), nil
+	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -498,6 +516,62 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
 	if tr := s.httpProxyTransport(spec); tr != nil {
 		client.Transport = tr
+	} else {
+		client.Transport = &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, p, splitErr := net.SplitHostPort(addr)
+				if splitErr != nil {
+					return nil, splitErr
+				}
+				var ips []net.IP
+				if ip := net.ParseIP(host); ip != nil {
+					ips = []net.IP{ip}
+				} else {
+					addrs, rerr := net.DefaultResolver.LookupIPAddr(ctx, host)
+					if rerr != nil {
+						return nil, rerr
+					}
+					for _, a := range addrs {
+						ips = append(ips, a.IP)
+					}
+				}
+				for _, ip := range ips {
+					if reason, blocked := guard.CheckOutboundDestination(host, p, ip); blocked {
+						return nil, fmt.Errorf("%s", reason)
+					}
+				}
+				if len(ips) == 0 {
+					return nil, fmt.Errorf("无法解析主机 %q", host)
+				}
+				var d net.Dialer
+				var lastErr error
+				for _, ip := range ips {
+					conn, derr := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), p))
+					if derr == nil {
+						return conn, nil
+					}
+					lastErr = derr
+				}
+				return nil, lastErr
+			},
+		}
+	}
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("重定向次数过多")
+		}
+		np := next.URL.Port()
+		if np == "" {
+			if strings.EqualFold(next.URL.Scheme, "https") {
+				np = "443"
+			} else {
+				np = "80"
+			}
+		}
+		if reason, blocked := guard.CheckOutboundDestination(next.URL.Hostname(), np, net.ParseIP(next.URL.Hostname())); blocked {
+			return fmt.Errorf("%s", reason)
+		}
+		return nil
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -534,7 +608,7 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 	}
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
 	if caFile != "" {
-		if pem, err := os.ReadFile(caFile); err == nil {
+		if pem, err := safefs.ReadFile(caFile); err == nil {
 			pool := x509.NewCertPool()
 			if pool.AppendCertsFromPEM(pem) {
 				tr.TLSClientConfig = &tls.Config{RootCAs: pool}

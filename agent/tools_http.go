@@ -44,6 +44,7 @@ import (
 
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // SetEgressProxy 注入出站代理（与 Bash 子进程的 HTTP_PROXY 同源）。
@@ -128,7 +129,7 @@ func (j *jarStore) loadLocked() {
 		return
 	}
 	j.loaded = true
-	b, err := os.ReadFile(j.path)
+	b, err := safefs.ReadFile(j.path)
 	if err != nil {
 		return
 	}
@@ -192,14 +193,14 @@ func (j *jarStore) saveLocked() error {
 		fmt.Fprintf(&b, "%s%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 			prefix, e.Domain, sub, e.Path, sec, e.Expires, e.Name, e.Value)
 	}
-	if err := os.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
+	if err := safefs.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
 		return err
 	}
 	tmp := j.path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+	if err := safefs.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, j.path)
+	return safefs.Rename(tmp, j.path)
 }
 
 func domainMatch(host, domain string, sub bool) bool {
@@ -627,10 +628,29 @@ func newHTTPTransportFor(proxyAddr, caCert string, insecure bool, dialTLS DialTL
 			u.Scheme = "socks5"
 		}
 		tr.Proxy = http.ProxyURL(u)
+		proxyHostPort := u.Host
+		if !strings.Contains(proxyHostPort, ":") {
+			if strings.EqualFold(u.Scheme, "https") {
+				proxyHostPort += ":443"
+			} else {
+				proxyHostPort += ":80"
+			}
+		}
+		// Dialing the configured egress proxy is allowed; its upstream target
+		// enforcement stays the proxy's responsibility. Direct target dials go
+		// through the guarded safeDialContext unchanged.
+		inner := tr.DialContext
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == proxyHostPort {
+				var d net.Dialer
+				return d.DialContext(ctx, network, addr)
+			}
+			return inner(ctx, network, addr)
+		}
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure}
 	if caCert != "" {
-		if pem, err := os.ReadFile(caCert); err == nil {
+		if pem, err := safefs.ReadFile(caCert); err == nil {
 			pool, _ := x509.SystemCertPool()
 			if pool == nil {
 				pool = x509.NewCertPool()
@@ -817,8 +837,8 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 	}
 	// 响应体：边读边落盘，避免大文件占内存；读完再决定是否内联片段。
 	dir := filepath.Join(t.runDir, "http")
-	_ = os.MkdirAll(dir, 0o755)
-	f, ferr := os.CreateTemp(dir, "resp-*.bin")
+	_ = safefs.MkdirAll(dir, 0o755)
+	f, tmpPath, ferr := safefs.CreateTemp(dir, "resp-*.bin")
 	var filePath string
 	var h = sha256.New()
 	var n int64
@@ -826,7 +846,7 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 	bodyRdr, closeDecomp := wrapDecompressedBody(resp)
 	defer closeDecomp()
 	if ferr == nil {
-		filePath = f.Name()
+		filePath = tmpPath
 		n, _ = io.Copy(io.MultiWriter(f, h), io.LimitReader(bodyRdr, httpMaxResponseBytes))
 		_ = f.Close()
 	} else {
@@ -872,7 +892,7 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 	if filePath != "" && (n > 64<<10 || out.BodyTrunc) {
 		out.BodyFile = filePath
 	} else if filePath != "" {
-		_ = os.Remove(filePath)
+		_ = safefs.Remove(filePath)
 	}
 	return out
 }

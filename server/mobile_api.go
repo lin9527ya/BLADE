@@ -17,6 +17,7 @@ import (
 
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/mobile"
+	"github.com/lin9527ya/blade/safefs"
 	"github.com/lin9527ya/blade/traffic"
 )
 
@@ -416,11 +417,11 @@ func (a *mobileBridgeAdapter) UIExplore(ctx context.Context, taskID int64, reqJS
 		fileName := sanitizeScreenshotName(extra.SaveName)
 		taskDir := filepath.Join(a.s.m.dir, "tasks", strconv.FormatInt(taskID, 10))
 		shotDir := filepath.Join(taskDir, "screenshots")
-		if err := os.MkdirAll(shotDir, 0o755); err != nil {
+		if err := safefs.MkdirAll(shotDir, 0o755); err != nil {
 			return "", err
 		}
 		target := filepath.Join(shotDir, fileName)
-		if err := os.WriteFile(target, pngBytes, 0o600); err != nil {
+		if err := safefs.WriteFile(target, pngBytes, 0o600); err != nil {
 			return "", err
 		}
 		out := map[string]any{
@@ -1511,7 +1512,7 @@ func (s *Server) runTaskDecompileAudit(ctx context.Context, taskID int64, reques
 		return nil, err
 	}
 	taskRoot := filepath.Join(s.m.dir, "tasks", strconv.FormatInt(taskID, 10))
-	if err := os.MkdirAll(taskRoot, 0o755); err != nil {
+	if err := safefs.MkdirAll(taskRoot, 0o755); err != nil {
 		return nil, err
 	}
 	saved, e := readMobileReceipt(targetAbs)
@@ -1683,7 +1684,7 @@ func (s *Server) getTaskMobileScreenshot(w http.ResponseWriter, r *http.Request)
 	}
 	shotDir := filepath.Join(s.m.dir, "tasks", strconv.FormatInt(taskID, 10), "screenshots")
 	target := filepath.Join(shotDir, filepath.Base(rawName))
-	raw, err := os.ReadFile(target)
+	raw, err := safefs.ReadFile(target)
 	if err != nil {
 		writeErr(w, 404, "截图不存在")
 		return

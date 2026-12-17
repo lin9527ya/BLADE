@@ -15,6 +15,7 @@ import (
 
 	"github.com/lin9527ya/blade/agent"
 	pgdb "github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 	"github.com/lin9527ya/blade/traffic"
 )
 
@@ -155,10 +156,10 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		}
 	}()
 	streamPath := filepath.Join(fileStage.payload, filepath.FromSlash(pgdb.TaskArchiveLLMRecordsPath))
-	if err := os.MkdirAll(filepath.Dir(streamPath), archiveDirMode); err != nil {
+	if err := safefs.MkdirAll(filepath.Dir(streamPath), archiveDirMode); err != nil {
 		return err
 	}
-	streamFile, err := os.OpenFile(streamPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, archiveFileMode)
+	streamFile, err := safefs.OpenFile(streamPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, archiveFileMode)
 	if err != nil {
 		return err
 	}
@@ -199,7 +200,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	removePackage := true
 	defer func() {
 		if removePackage {
-			_ = os.Remove(archivePath)
+			_ = safefs.Remove(archivePath)
 		}
 	}()
 	var trafficStage *traffic.HostDeleteStage
@@ -250,7 +251,7 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if restored, err := s.m.pg.IsTaskArchiveRestored(job.ID); err != nil {
 		return err
 	} else if restored {
-		if err := os.Remove(job.ArchivePath); err != nil && !os.IsNotExist(err) {
+		if err := safefs.Remove(job.ArchivePath); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		if err := s.m.pg.CompleteTaskArchiveRestore(job.ID); err != nil {
@@ -261,7 +262,7 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "verify_package", 10)
 	restoreParent := filepath.Join(taskArchiveRoot(s.m.dir), ".restore")
-	if err := os.MkdirAll(restoreParent, archiveDirMode); err != nil {
+	if err := safefs.MkdirAll(restoreParent, archiveDirMode); err != nil {
 		return err
 	}
 	extracted, err := os.MkdirTemp(restoreParent, fmt.Sprintf("%d-", job.ID))
@@ -272,7 +273,7 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if err := extractTaskArchivePackage(job.ArchivePath, job.SHA256, extracted); err != nil {
 		return err
 	}
-	manifestRaw, err := os.ReadFile(filepath.Join(extracted, "manifest.json"))
+	manifestRaw, err := safefs.ReadFile(filepath.Join(extracted, "manifest.json"))
 	if err != nil {
 		return err
 	}
@@ -359,7 +360,7 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 		return err
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "consume_package", 95)
-	if err := os.Remove(job.ArchivePath); err != nil && !os.IsNotExist(err) {
+	if err := safefs.Remove(job.ArchivePath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err := s.m.pg.CompleteTaskArchiveRestore(job.ID); err != nil {
@@ -412,12 +413,12 @@ func (s *Server) deleteTaskArchive(job *pgdb.TaskArchive) error {
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "delete_metadata", 70)
 	if err := s.m.pg.DeleteTaskArchiveStub(job.ID); err != nil {
 		if moved {
-			_ = os.Rename(staged, job.ArchivePath)
+			_ = safefs.Rename(staged, job.ArchivePath)
 		}
 		return err
 	}
 	if moved {
-		if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {
+		if err := safefs.Remove(staged); err != nil && !os.IsNotExist(err) {
 			log.Printf("[task-archive] archived task %d metadata deleted; stale package cleanup failed: %v", job.TaskID, err)
 		}
 	}

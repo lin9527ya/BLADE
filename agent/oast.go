@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // OAST（带外应用安全测试）：盲打类漏洞（SSRF、命令注入、盲 XSS、反序列化）在目标侧
@@ -187,11 +187,11 @@ func (t *ToolSet) mintOASTToken(label string) string {
 		oastFileSaveMu.Lock()
 		merged := readOASTTokensFile(path)
 		merged[tok] = label
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+		if err := safefs.MkdirAll(filepath.Dir(path), 0o700); err == nil {
 			if raw, err := json.Marshal(merged); err == nil {
 				tmp := path + ".tmp"
-				if os.WriteFile(tmp, raw, 0o600) == nil {
-					_ = os.Rename(tmp, path)
+				if safefs.WriteFile(tmp, raw, 0o600) == nil {
+					_ = safefs.Rename(tmp, path)
 				}
 			}
 		}
@@ -221,7 +221,7 @@ func (t *ToolSet) lookupOASTTokens() map[string]string {
 
 func readOASTTokensFile(path string) map[string]string {
 	out := map[string]string{}
-	raw, err := os.ReadFile(path)
+	raw, err := safefs.ReadFile(path)
 	if err != nil {
 		return out
 	}

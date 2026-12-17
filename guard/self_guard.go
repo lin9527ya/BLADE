@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,19 +34,20 @@ type SelfGuardConfig struct {
 }
 
 var (
-	selfGuardMu     sync.RWMutex
-	selfGuardPorts  = []string{"9898", "9899"}
-	selfGuardPaths  []string
-	metadataDomain  = regexp.MustCompile(`(?i)\b(?:metadata\.google\.internal|instance-data(?:\.ec2\.internal)?)\b`)
-	metadataIP      = regexp.MustCompile(`(?i)(?:\b169\.254\.169\.254\b|\bfd00:ec2::254\b|\b169\.254\.170\.2\b)`)
-	secretJWTKey    = regexp.MustCompile(`(?i)\bjwt\.key\b`)
-	secretConfig    = regexp.MustCompile(`(?i)(?:^|[/\\\s'\"=])config\.json\b`)
-	secretCA        = regexp.MustCompile(`(?i)(?:traffic[/\\]+_ca|\.blade-tls|(?:^|[/\\\s])_ca(?:[/\\]|$))`)
-	secretProcEnv   = regexp.MustCompile(`(?i)/proc/(?:self|\d+)/environ\b`)
-	secretDBDSN     = regexp.MustCompile(`(?i)\bBLADE_PG_DSN\b`)
-	guardURLStripRE = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
-	guardURLFindRE  = regexp.MustCompile(`(?i)https?://[^\s"'<>\x60]+`)
-	loopbackPortRE  = regexp.MustCompile(`(?i)(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0)\s*:\s*(\d+)\b`)
+	selfGuardMu      sync.RWMutex
+	selfGuardPorts   = []string{"9898", "9899"}
+	selfGuardPaths   []string
+	selfGuardDataDir string
+	metadataDomain   = regexp.MustCompile(`(?i)\b(?:metadata\.google\.internal|instance-data(?:\.ec2\.internal)?)\b`)
+	metadataIP       = regexp.MustCompile(`(?i)(?:\b169\.254\.169\.254\b|\bfd00:ec2::254\b|\b169\.254\.170\.2\b)`)
+	secretJWTKey     = regexp.MustCompile(`(?i)\bjwt\.key\b`)
+	secretConfig     = regexp.MustCompile(`(?i)(?:^|[/\\\s'\"=])config\.json\b`)
+	secretCA         = regexp.MustCompile(`(?i)(?:traffic[/\\]+_ca|\.blade-tls|(?:^|[/\\\s])_ca(?:[/\\]|$))`)
+	secretProcEnv    = regexp.MustCompile(`(?i)/proc/(?:self|\d+)/environ\b`)
+	secretDBDSN      = regexp.MustCompile(`(?i)\bBLADE_PG_DSN\b`)
+	guardURLStripRE  = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	guardURLFindRE   = regexp.MustCompile(`(?i)https?://[^\s"'<>\x60]+`)
+	loopbackPortRE   = regexp.MustCompile(`(?i)(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0)\s*:\s*(\d+)\b`)
 )
 
 // ConfigureSelfGuard installs runtime-specific targets (listen/proxy ports, key/data dirs).
@@ -95,6 +98,7 @@ func ConfigureSelfGuard(cfg SelfGuardConfig) {
 	selfGuardMu.Lock()
 	selfGuardPorts = ports
 	selfGuardPaths = paths
+	selfGuardDataDir = strings.TrimSpace(cfg.DataDir)
 	selfGuardMu.Unlock()
 }
 
@@ -755,4 +759,95 @@ func hexVal(b byte) (byte, bool) {
 		return b - 'A' + 10, true
 	}
 	return 0, false
+}
+
+// selfGuardTaskFileScope blocks file tools from reading/writing another task's
+// workspace under <data>/tasks/<other>. Workers run as one OS user and the
+// process-wide path guard only knows the data root, so without this check task A
+// (or a prompt-injected target) can read task B's transcripts/artifacts or plant
+// files for it. Shared skills / read roots remain allowed.
+func selfGuardTaskFileScope(taskID int64, toolName string, input []byte) (string, bool) {
+	if taskID <= 0 || !selfGuardFileTools[toolName] {
+		return "", false
+	}
+	selfGuardMu.RLock()
+	dataDir := selfGuardDataDir
+	selfGuardMu.RUnlock()
+	if dataDir == "" {
+		return "", false
+	}
+	var m map[string]any
+	if json.Unmarshal(input, &m) != nil {
+		return "", false
+	}
+	raw := ""
+	for _, key := range []string{"file_path", "path", "file"} {
+		if v := stringField(m, key); v != "" {
+			raw = v
+			break
+		}
+	}
+	if raw == "" {
+		return "", false
+	}
+	cleanData := filepath.Clean(dataDir)
+	tasksRoot := filepath.Join(cleanData, "tasks")
+	ownRoot := filepath.Join(tasksRoot, strconv.FormatInt(taskID, 10))
+	abs := raw
+	if !filepath.IsAbs(abs) {
+		// Relative tool paths are resolved under the current task workspace.
+		abs = filepath.Join(ownRoot, abs)
+	}
+	abs = filepath.Clean(abs)
+	realData, err := filepath.EvalSymlinks(cleanData)
+	if err != nil {
+		realData = cleanData
+	}
+	realTasks := filepath.Join(realData, "tasks")
+	realOwn := filepath.Join(realTasks, strconv.FormatInt(taskID, 10))
+	checkOne := func(p string) (string, bool) {
+		if p == ownRoot || strings.HasPrefix(p, ownRoot+string(os.PathSeparator)) ||
+			p == realOwn || strings.HasPrefix(p, realOwn+string(os.PathSeparator)) {
+			return "", false
+		}
+		if p == tasksRoot || strings.HasPrefix(p, tasksRoot+string(os.PathSeparator)) ||
+			p == realTasks || strings.HasPrefix(p, realTasks+string(os.PathSeparator)) {
+			return fmt.Sprintf("拒绝跨任务访问 %s：当前任务只能访问自己的任务工作区", raw), true
+		}
+		return "", false
+	}
+	if reason, hit := checkOne(abs); hit {
+		return reason, true
+	}
+	// Resolve symlinks on the longest existing ancestor so a symlink inside this
+	// task cannot point at another task's directory.
+	if real, rerr := resolveDeepestExisting(abs); rerr == nil {
+		if reason, hit := checkOne(real); hit {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+func resolveDeepestExisting(abs string) (string, error) {
+	tail := ""
+	cur := abs
+	for {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			if tail == "" {
+				return real, nil
+			}
+			return filepath.Join(real, tail), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
 }

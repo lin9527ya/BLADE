@@ -32,6 +32,7 @@ import (
 	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/mcphttp"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -1569,7 +1570,7 @@ type skillFileNode struct {
 }
 
 func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
-	_ = os.MkdirAll(s.skillDir, 0o755)
+	_ = safefs.MkdirAll(s.skillDir, 0o755)
 	allReg, _ := skill.LoadDir(s.skillDir)
 	metaByDir := map[string]skill.Skill{}
 	if allReg != nil {
@@ -1616,7 +1617,7 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 		if node.Files == nil {
 			node.Files = []string{}
 		}
-		if raw, rerr := os.ReadFile(filepath.Join(s.skillDir, dirName, "SKILL.md")); rerr == nil {
+		if raw, rerr := safefs.ReadFile(filepath.Join(s.skillDir, dirName, "SKILL.md")); rerr == nil {
 			node.MetaError, node.MetaWarning = skillManifestIssues(raw)
 		} else if len(node.Files) == 0 {
 			node.MetaWarning = "空技能目录：缺少 SKILL.md，Agent 无法加载该技能"
@@ -1701,7 +1702,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "skill already exists")
 		return
 	}
-	if err := os.MkdirAll(skillPath, 0o755); err != nil {
+	if err := safefs.MkdirAll(skillPath, 0o755); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -1732,7 +1733,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 		sb.WriteString("<!-- Describe step-by-step instructions in Markdown. -->\n\n")
 		sb.WriteString("1. \n2. \n3. \n")
 	}
-	if err := os.WriteFile(filepath.Join(skillPath, "SKILL.md"), []byte(sb.String()), 0o644); err != nil {
+	if err := safefs.WriteFile(filepath.Join(skillPath, "SKILL.md"), []byte(sb.String()), 0o644); err != nil {
 		_ = os.RemoveAll(skillPath)
 		writeErr(w, 500, err.Error())
 		return
@@ -1762,7 +1763,7 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	skillMD := filepath.Join(s.skillDir, name, "SKILL.md")
-	raw, err := os.ReadFile(skillMD)
+	raw, err := safefs.ReadFile(skillMD)
 	if err != nil {
 		writeErr(w, 404, "skill not found")
 		return
@@ -1772,7 +1773,7 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := os.WriteFile(skillMD, updated, 0o644); err != nil {
+	if err := safefs.WriteFile(skillMD, updated, 0o644); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -1933,7 +1934,7 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		tmpDir string
 		files  int
 	}
-	_ = os.MkdirAll(s.skillDir, 0o755)
+	_ = safefs.MkdirAll(s.skillDir, 0o755)
 	var prepared []preparedSkill
 	defer func() {
 		for _, p := range prepared {
@@ -2025,7 +2026,7 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			dst := filepath.Join(tmp, clean)
-			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			if err := safefs.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 				writeErr(w, 500, err.Error())
 				return
 			}
@@ -2038,7 +2039,7 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 			if f.Mode().Perm()&0o111 != 0 {
 				perm = 0o755
 			}
-			out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+			out, err := safefs.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
 			if err != nil {
 				rc.Close()
 				writeErr(w, 500, err.Error())
@@ -2327,7 +2328,7 @@ func (s *Server) fsReadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errMsg)
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(s.skillDir, name, file))
+	data, err := safefs.ReadFile(filepath.Join(s.skillDir, name, file))
 	if os.IsNotExist(err) {
 		writeErr(w, 404, "file not found")
 		return
@@ -2364,11 +2365,11 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	fullPath := filepath.Join(skillPath, file)
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+	if err := safefs.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if err := os.WriteFile(fullPath, []byte(body.Content), 0o644); err != nil {
+	if err := safefs.WriteFile(fullPath, []byte(body.Content), 0o644); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -2398,7 +2399,7 @@ func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "skill not found")
 		return
 	}
-	if err := os.MkdirAll(filepath.Join(skillPath, dir), 0o755); err != nil {
+	if err := safefs.MkdirAll(filepath.Join(skillPath, dir), 0o755); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

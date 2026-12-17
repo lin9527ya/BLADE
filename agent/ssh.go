@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"github.com/lin9527ya/blade/safefs"
 	"os"
 	"path/filepath"
 )
@@ -18,7 +19,7 @@ func (t *ToolSet) sshHostKeyOpts() string {
 		return base
 	}
 	dir := filepath.Join(t.runDir, ".ssh")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := safefs.MkdirAll(dir, 0o700); err != nil {
 		return base
 	}
 	_ = os.Chmod(dir, 0o700)

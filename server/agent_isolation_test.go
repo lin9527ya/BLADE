@@ -194,7 +194,14 @@ func TestPrepareAgentStateDirsHandsTreeToAgent(t *testing.T) {
 	if err := prepareAgentStateDirs(root); err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{root, filepath.Join(root, "tasks"), run} {
+	// data 根由 root 持有且不可组写，防止 worker 替换其下的受保护目录；
+	// tasks/任务目录/工作目录保持 setgid + 组可写（任务目录还带 sticky）。
+	if fi, err := os.Stat(root); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm()&0o002 != 0 || fi.Mode().Perm() != 0o755 {
+		t.Errorf("data 根应固定为 0755（无组写），got %o", fi.Mode().Perm())
+	}
+	for _, d := range []string{filepath.Join(root, "tasks"), run} {
 		fi, err := os.Stat(d)
 		if err != nil {
 			t.Fatal(err)

@@ -21,6 +21,7 @@ import (
 
 	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // P13 执行服务：把长任务（扫描、目录爆破、批量枚举、字典跑批）从 agent run 里摘出来
@@ -149,7 +150,7 @@ func (s *ExecutionService) submitTool(ctx context.Context, taskID string, intent
 		return agent.ExecStatus{}, fmt.Errorf("读取执行并发上限失败: %w", err)
 	}
 	logDir := filepath.Join(s.dir, "tasks", taskID, "executions")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
+	if err := safefs.MkdirAll(logDir, 0o755); err != nil {
 		return agent.ExecStatus{}, err
 	}
 	ri := agent.RunInfoFrom(ctx)
@@ -184,7 +185,7 @@ func (s *ExecutionService) submitTool(ctx context.Context, taskID string, intent
 		_ = s.pg.FinishExecution(id, db.ExecFailed, -1, 0, "", "无法记录输出路径："+err.Error())
 		return agent.ExecStatus{}, err
 	}
-	logFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logFile, err := safefs.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		_ = s.pg.FinishExecution(id, db.ExecFailed, -1, 0, "", "无法创建输出文件："+err.Error())
 		return agent.ExecStatus{}, err
@@ -320,7 +321,7 @@ func (s *ExecutionService) StageScript(_ context.Context, taskID string, _ int64
 		return '_'
 	}, name)
 	dir := filepath.Join(s.dir, "tasks", taskID, "cve")
-	if err := os.MkdirAll(dir, 0o710); err != nil {
+	if err := safefs.MkdirAll(dir, 0o710); err != nil {
 		return "", err
 	}
 	// 脚本目录由服务端持有（agent 只读）：避免降权后的 agent 在目录里放 symlink，
@@ -337,27 +338,26 @@ func (s *ExecutionService) StageScript(_ context.Context, taskID string, _ int64
 	if base == "" {
 		base = "script"
 	}
-	f, err := os.CreateTemp(dir, base+"-*"+ext)
+	f, path, err := safefs.CreateTemp(dir, base+"-*"+ext)
 	if err != nil {
 		return "", err
 	}
-	path := f.Name()
 	if _, err := f.Write(content); err != nil {
 		_ = f.Close()
-		_ = os.Remove(path)
+		_ = safefs.Remove(path)
 		return "", err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
+		_ = safefs.Remove(path)
 		return "", err
 	}
 	if err := os.Chmod(path, 0o640); err != nil {
-		_ = os.Remove(path)
+		_ = safefs.Remove(path)
 		return "", err
 	}
 	if agentIso.enabled {
 		if err := os.Lchown(path, os.Geteuid(), int(agentIso.gid)); err != nil {
-			_ = os.Remove(path)
+			_ = safefs.Remove(path)
 			return "", fmt.Errorf("把脚本文件交给 agent 组：%w", err)
 		}
 	}

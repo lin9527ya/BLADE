@@ -422,6 +422,12 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 
 ---
 
+### 9.3 容器与数据库最小权限
+
+- `docker-compose.yml` 中控制面使用非超级用户 `POSTGRES_APP_USER`（默认 `blade_app`）连接数据库；一次性 `postgres-roles` 服务负责创建该角色、预创建 `pg_trgm` 并把 schema/对象属主转给它，超级用户口令只出现在 `postgres` 与 `postgres-roles` 两个服务中。`.env` 必须设置独立的 `POSTGRES_APP_PASSWORD`（`install.sh` 会生成；旧部署升级时也会提示补齐）。
+- compose 已固定 Postgres 镜像摘要与 SearXNG 版本；为控制面/数据库/搜索服务设置 pids 与内存限额。BLADE 启动时会自动收紧 `jwt.key`/`config.json`/`.env`/`.blade-tls` 权限，并把 `data/` 目录、任务目录与服务端托管子目录（`executions`/`cve`/`intel`/`screenshots`/`cmd-output`/`task-output`/`transcripts`）改为 root 持有、worker 不可替换；任务内写入走 `safefs`（拒绝任何软链穿越）与跨任务路径守卫。
+- 出站 SSRF 守卫在初始 URL、实际拨号 IP 与重定向处拒绝云元数据、链路本地地址、平台自身端口以及 `postgres`/`searxng`/`blade` 等内部服务主机；`setsid`/双 fork 脱离进程组的 agent 子孙会在取消/超时/退出时一并清理。
+
 ## 十、一致备份与恢复
 
 `deploy/backup.sh` / `deploy/restore.sh` 覆盖 PostgreSQL、`data/`（流量 SQLite 与

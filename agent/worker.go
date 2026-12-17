@@ -22,6 +22,7 @@ import (
 	"github.com/lin9527ya/Norma/transcript"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/intercept"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it
@@ -401,12 +402,31 @@ func ProxyEnv(proxyAddr, caCert string) []string { return proxyEnv(proxyAddr, ca
 // task then runs in the directory the agent's Bash tool uses, so relative artifacts
 // land where the agent expects them.
 func EnsureRunDir(base, taskID string, intentID int64) string {
-	dir := filepath.Join(base, "tasks", taskID)
+	taskDir := filepath.Join(base, "tasks", taskID)
+	_ = safefs.MkdirAll(taskDir, 0o775)
+	sealTaskDir(taskDir)
+	dir := taskDir
 	if intentID > 0 {
-		dir = filepath.Join(dir, "i"+strconv.FormatInt(intentID, 10))
+		dir = filepath.Join(taskDir, "i"+strconv.FormatInt(intentID, 10))
+		_ = safefs.MkdirAll(dir, 0o775)
 	}
-	_ = os.MkdirAll(dir, 0o775)
 	return dir
+}
+
+// sealTaskDir makes the per-task directory root-owned with setgid+sticky bits
+// when running as root. Workers in the group can create their own workspace
+// entries but cannot rename/replace root-owned dirs (e.g. executions/), which
+// closes the directory-swap-to-symlink privilege escalation path.
+func sealTaskDir(taskDir string) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	fi, err := os.Lstat(taskDir)
+	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	_ = os.Lchown(taskDir, os.Geteuid(), -1)
+	_ = os.Chmod(taskDir, 0o775|os.ModeSetgid|os.ModeSticky)
 }
 
 // proxyEnv builds the Bash-subprocess env that routes child-command HTTP through
@@ -527,13 +547,16 @@ func workerArtifactSpec(runDir string) string {
 // symmetrically with the chat agent's "sessions/<sessionID>". Best-effort mkdir — on
 // failure, writes fail the same way an unwritable CWD would.
 func ensureRunDir(base string, taskID, intentID int64) string {
-	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10))
-	if intentID > 0 {
-		dir = filepath.Join(dir, "i"+strconv.FormatInt(intentID, 10))
-	}
+	taskDir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10))
 	// 0775 而非 0755：agent 降权模式（server/agent_isolation.go）下命令以 worker 用户
 	// 运行，目录由服务端（root）创建，组可写才让 worker 写进自己的产物目录。
-	_ = os.MkdirAll(dir, 0o775)
+	_ = safefs.MkdirAll(taskDir, 0o775)
+	sealTaskDir(taskDir)
+	dir := taskDir
+	if intentID > 0 {
+		dir = filepath.Join(taskDir, "i"+strconv.FormatInt(intentID, 10))
+		_ = safefs.MkdirAll(dir, 0o775)
+	}
 	return dir
 }
 

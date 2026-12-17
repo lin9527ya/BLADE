@@ -16,6 +16,7 @@ import (
 
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/report"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // P19 批量交付：一次交付一个任务的全部发现。
@@ -287,7 +288,7 @@ func (s *Server) getTaskSrcReportZip(w http.ResponseWriter, r *http.Request) {
 // buildSrcZipToFile 打包：提交说明 + 每条（未撤回）发现的 md/docx + manifest/SHA256SUMS。
 // 写临时文件而不是 bytes.Buffer，避免大任务把整包常驻内存。
 func (s *Server) buildSrcZipToFile(ctx context.Context, t *Task, plan *srcBatchPlan, path string) (*zipManifest, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := safefs.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}

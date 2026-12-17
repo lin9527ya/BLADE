@@ -16,6 +16,7 @@ import (
 
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/mobile"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // maxAppUpload caps mobile package streaming uploads (.apk/.aab/.xapk/.ipa) at 1 GiB.
@@ -455,7 +456,7 @@ func reserveMobileSample(dir, name string) (string, *os.File, error) {
 			candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
 		path := filepath.Join(dir, candidate)
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		f, err := safefs.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if !os.IsExist(err) {
 			return path, f, err
 		}

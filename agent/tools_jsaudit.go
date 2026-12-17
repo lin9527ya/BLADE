@@ -31,12 +31,12 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 const jsAuditScript = `#!/usr/bin/env python3
@@ -673,10 +673,10 @@ func (t *ToolSet) ensureJsAuditScript() string {
 		return ""
 	}
 	p := filepath.Join(t.runDir, "blade-jsaudit.py")
-	if cur, err := os.ReadFile(p); err == nil && bytes.Equal(cur, []byte(jsAuditScript)) {
+	if cur, err := safefs.ReadFile(p); err == nil && bytes.Equal(cur, []byte(jsAuditScript)) {
 		return p
 	}
-	if err := os.WriteFile(p, []byte(jsAuditScript), 0o755); err != nil {
+	if err := safefs.WriteFile(p, []byte(jsAuditScript), 0o755); err != nil {
 		return ""
 	}
 	return p
@@ -701,7 +701,7 @@ func (t *ToolSet) writeJsAuditBlockFile(rules []db.AssetInterceptRule) string {
 		return ""
 	}
 	p := filepath.Join(t.runDir, ".jsaudit-block.json")
-	if err := os.WriteFile(p, raw, 0o644); err != nil {
+	if err := safefs.WriteFile(p, raw, 0o644); err != nil {
 		return ""
 	}
 	return p

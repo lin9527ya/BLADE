@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/intel"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // P21 情报/测绘工具面：让 agent 自己去外部测绘引擎（先接 FOFA）查目标面资产，
@@ -238,7 +238,7 @@ func (s *Server) spoolIntelResult(taskID, provider string, res intel.Result) str
 	if taskID != "" {
 		dir = filepath.Join(s.m.dir, "tasks", taskID, "intel")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := safefs.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
 	raw, err := json.MarshalIndent(res, "", "  ")
@@ -246,7 +246,7 @@ func (s *Server) spoolIntelResult(taskID, provider string, res intel.Result) str
 		return ""
 	}
 	path := filepath.Join(dir, fmt.Sprintf("%s-%d.json", provider, time.Now().Unix()))
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := safefs.WriteFile(path, raw, 0o600); err != nil {
 		return ""
 	}
 	return path

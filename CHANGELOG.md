@@ -2,6 +2,16 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### 安全加固（反制防护）
+
+- **文件系统边界（借鉴 ARTEX v0.3.41 软链加固）**：新增 `safefs` 安全文件工具集（Linux `openat2 RESOLVE_BENEATH|NO_SYMLINKS`，逐级拒绝软链/目录穿越），服务端与 agent 对 `data/tasks` 的执行日志、暂存脚本、HTTP 响应、cookie jar、压缩落盘、归档/交付包、工作区编辑、截图与上传等写入统一走该层；任务目录由 root 持有并带 setgid+sticky，`executions/cve/intel/screenshots/cmd-output/task-output/transcripts` 等 root 托管子目录不再对 worker 可写，阻止 worker 预放软链或替换目录把 root 写入导向 `/app/blade`、`jwt.key`、`config.json`。
+- **跨任务文件隔离**：guard 在文件工具调用前校验任务归属，拒绝访问其它任务 `data/tasks/<id>`（含相对路径穿越与软链解析）。
+- **出站目标硬校验**：新增共享 `guard.CheckOutboundDestination`，在初始 URL、实际拨号解析 IP（防 DNS rebinding）与 HTTP 重定向处统一拒绝云元数据/链路本地地址、平台监听/管理端口及 `postgres`/`searxng`/`blade` 等内部服务主机；接入 `http_request`/`session_login`/自定义 HTTP 工具，探测代理自身地址显式豁免。
+- **子进程清理与临时目录**：新增 Linux subreaper + 按 PPID/进程组/会话/每命令唯一环境标记的后代清理，取消/超时/退出时一并删除 `setsid`/双 fork 脱离进程组的子孙；每个任务使用独立 `TMPDIR/TEMP/TMP`。
+- **Docker 与数据库最小权限**：`docker-compose.yml` 新增一次性 `postgres-roles` 初始化服务，创建非超级用户 `blade_app`、预创建 `pg_trgm` 并把对象属主转给它，控制面只拿应用 DSN；固定 Postgres/SearXNG 镜像摘要或版本，增加 pids/mem 限额与 nofile ulimit；启动时自动收紧 `jwt.key`/`config.json`/`.env`/`.blade-tls` 权限。
+
 ## [0.9.52] - 2026-12-17
 
 ### 情报源多账号

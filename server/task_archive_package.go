@@ -17,6 +17,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	pgdb "github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 const (
@@ -66,7 +67,7 @@ func writeArchiveJournal(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, archiveFileMode)
+	file, err := safefs.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, archiveFileMode)
 	if err != nil {
 		return err
 	}
@@ -93,7 +94,7 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	root := filepath.Join(taskArchiveRoot(dataDir), ".staging", strconv.FormatInt(archiveID, 10))
 	stage := &taskArchiveFileStage{root: root, payload: filepath.Join(root, "payload")}
 	journalPath := filepath.Join(root, "journal.json")
-	if raw, err := os.ReadFile(journalPath); err == nil {
+	if raw, err := safefs.ReadFile(journalPath); err == nil {
 		if err := json.Unmarshal(raw, &stage.journal); err != nil {
 			return nil, fmt.Errorf("read task archive staging journal: %w", err)
 		}
@@ -101,7 +102,7 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 		// the payload is complete: a previous round may have failed mid-loop with a
 		// rollback that itself errored, which leaves the root in place. Replay the moves
 		// rather than packaging a payload that is missing transcripts or workspace files.
-		if err := os.MkdirAll(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
+		if err := safefs.MkdirAll(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
 			return nil, err
 		}
 		if err := stage.applyMoves(); err != nil {
@@ -112,7 +113,7 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
+	if err := safefs.MkdirAll(filepath.Join(stage.payload, "files"), archiveDirMode); err != nil {
 		return nil, err
 	}
 	stage.journal = archiveStageJournal{ArchiveID: archiveID, TaskID: taskID}
@@ -185,10 +186,10 @@ func (s *taskArchiveFileStage) applyMoves() error {
 			}
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(destination), archiveDirMode); err != nil {
+		if err := safefs.MkdirAll(filepath.Dir(destination), archiveDirMode); err != nil {
 			return err
 		}
-		if err := os.Rename(move.Source, destination); err != nil {
+		if err := safefs.Rename(move.Source, destination); err != nil {
 			return fmt.Errorf("stage task archive path %s: %w", move.Source, err)
 		}
 	}
@@ -216,11 +217,11 @@ func (s *taskArchiveFileStage) rollback() error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(move.Source), 0o755); err != nil {
+		if err := safefs.MkdirAll(filepath.Dir(move.Source), 0o755); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.Rename(staged, move.Source); err != nil {
+		if err := safefs.Rename(staged, move.Source); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -287,11 +288,11 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 		return nil, err
 	}
 	for _, move := range sources {
-		if err := os.MkdirAll(filepath.Dir(move.Destination), 0o755); err != nil {
+		if err := safefs.MkdirAll(filepath.Dir(move.Destination), 0o755); err != nil {
 			_ = stage.rollback()
 			return nil, err
 		}
-		if err := os.Rename(move.Source, move.Destination); err != nil {
+		if err := safefs.Rename(move.Source, move.Destination); err != nil {
 			_ = stage.rollback()
 			return nil, err
 		}
@@ -319,11 +320,11 @@ func (s *taskArchiveRestoreFiles) rollback() error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(move.Source), archiveDirMode); err != nil {
+		if err := safefs.MkdirAll(filepath.Dir(move.Source), archiveDirMode); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.Rename(move.Destination, move.Source); err != nil {
+		if err := safefs.Rename(move.Destination, move.Source); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -358,7 +359,7 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		root := filepath.Join(parent, entry.Name())
-		raw, err := os.ReadFile(filepath.Join(root, "restore-journal.json"))
+		raw, err := safefs.ReadFile(filepath.Join(root, "restore-journal.json"))
 		if os.IsNotExist(err) {
 			// Extraction was interrupted before any destination rename.
 			if err := os.RemoveAll(root); err != nil {
@@ -425,7 +426,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		root := filepath.Join(parent, entry.Name())
-		raw, err := os.ReadFile(filepath.Join(root, "journal.json"))
+		raw, err := safefs.ReadFile(filepath.Join(root, "journal.json"))
 		if os.IsNotExist(err) {
 			// Either staging died between creating the directory tree and writing the
 			// journal — no rename had run, so payload holds nothing — or commit/rollback
@@ -463,7 +464,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			errs = append(errs, err)
 		}
 		if archive != nil && archive.ArchivePath != "" {
-			_ = os.Remove(archive.ArchivePath)
+			_ = safefs.Remove(archive.ArchivePath)
 		}
 	}
 	return errors.Join(errs...)
@@ -500,7 +501,7 @@ func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		if archive == nil {
-			if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {
+			if err := safefs.Remove(staged); err != nil && !os.IsNotExist(err) {
 				errs = append(errs, err)
 			}
 			continue
@@ -516,7 +517,7 @@ func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.Rename(staged, original); err != nil {
+		if err := safefs.Rename(staged, original); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -535,7 +536,7 @@ func stageTaskArchivePackageDelete(archivePath string, archiveID int64) (string,
 	} else if !os.IsNotExist(err) {
 		return staged, false, err
 	}
-	if err := os.Rename(archivePath, staged); err == nil {
+	if err := safefs.Rename(archivePath, staged); err == nil {
 		return staged, true, nil
 	} else if !os.IsNotExist(err) {
 		return staged, false, err
@@ -547,10 +548,10 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	if snapshot == nil {
 		return 0, 0, "", errors.New("nil task archive snapshot")
 	}
-	if err = os.MkdirAll(filepath.Dir(path), archiveDirMode); err != nil {
+	if err = safefs.MkdirAll(filepath.Dir(path), archiveDirMode); err != nil {
 		return 0, 0, "", err
 	}
-	manifestFile, err := os.OpenFile(
+	manifestFile, err := safefs.OpenFile(
 		filepath.Join(payloadDir, "manifest.json"),
 		os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
 		archiveFileMode,
@@ -567,8 +568,8 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		return 0, 0, "", err
 	}
 	temporary := path + ".partial"
-	_ = os.Remove(temporary)
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, archiveFileMode)
+	_ = safefs.Remove(temporary)
+	file, err := safefs.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, archiveFileMode)
 	if err != nil {
 		return 0, 0, "", err
 	}
@@ -576,7 +577,7 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	defer func() {
 		_ = file.Close()
 		if !committed {
-			_ = os.Remove(temporary)
+			_ = safefs.Remove(temporary)
 		}
 	}()
 	hasher := sha256.New()
@@ -652,7 +653,7 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	}
 	compressedSize = stat.Size()
 	checksum = hex.EncodeToString(hasher.Sum(nil))
-	if err := os.Rename(temporary, path); err != nil {
+	if err := safefs.Rename(temporary, path); err != nil {
 		return 0, 0, "", err
 	}
 	if err := os.Chmod(path, archiveFileMode); err != nil {
@@ -686,7 +687,7 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 	}
 	defer decoder.Close()
 	tarReader := tar.NewReader(decoder)
-	if err := os.MkdirAll(destination, archiveDirMode); err != nil {
+	if err := safefs.MkdirAll(destination, archiveDirMode); err != nil {
 		return err
 	}
 	var entries int
@@ -714,16 +715,16 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, archiveDirMode); err != nil {
+			if err := safefs.MkdirAll(target, archiveDirMode); err != nil {
 				return err
 			}
 		//lint:ignore SA1019 TypeRegA 的 deprecated 只针对常量名（推荐改称 TypeReg）；它表示旧式 tar
 		// 用 NUL typeflag 记录的普通文件，删掉这一支会让这类合法归档落到 default 被静默跳过。
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(target), archiveDirMode); err != nil {
+			if err := safefs.MkdirAll(filepath.Dir(target), archiveDirMode); err != nil {
 				return err
 			}
-			output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode)&0o777)
+			output, err := safefs.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fs.FileMode(header.Mode)&0o777)
 			if err != nil {
 				return err
 			}

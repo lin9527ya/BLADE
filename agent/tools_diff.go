@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -14,6 +13,7 @@ import (
 	"unicode"
 
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // 响应差分工具：把两个 HTTP 响应的**结构性差异**算出来。
@@ -493,7 +493,7 @@ func (t *ToolSet) diffResponses() actool.CoreTool {
 				return actool.Errorf("本次 run 没有绑定工作目录，无法写出差分脚本——" +
 					"请改用文件模式（先用 Bash 取好两个响应并存成文件，再给 file_a/file_b）"), nil
 			}
-			if err := os.MkdirAll(workDir, 0o755); err != nil {
+			if err := safefs.MkdirAll(workDir, 0o755); err != nil {
 				return actool.Errorf("创建工作目录失败: " + err.Error()), nil
 			}
 			scriptPath, err := WriteDiffScript(workDir)
@@ -527,7 +527,7 @@ func readResponseFile(workDir, p string) (string, int, error) {
 		}
 		full = filepath.Join(workDir, p)
 	}
-	b, err := os.ReadFile(full)
+	b, err := safefs.ReadFile(full)
 	if err != nil {
 		return "", 0, err
 	}
@@ -618,7 +618,7 @@ func quoteShell(s string) string {
 // 两份实现必须等价——agent/tools_diff_test.go 里有真跑 python 的对照测试。
 func WriteDiffScript(dir string) (string, error) {
 	path := filepath.Join(dir, diffScriptName)
-	if err := os.WriteFile(path, []byte(diffScriptSource), 0o644); err != nil {
+	if err := safefs.WriteFile(path, []byte(diffScriptSource), 0o644); err != nil {
 		return "", err
 	}
 	return path, nil

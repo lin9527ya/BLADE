@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // API 契约枚举工具：从目标暴露的 OpenAPI/Swagger/Postman 契约文件里读出
@@ -81,7 +81,7 @@ func (t *ToolSet) apiContractTool() actool.CoreTool {
 				return actool.Errorf("本次 run 没有绑定工作目录，无法写出契约解析脚本——" +
 					"请用 katana 爬路径或 api-recon skill 代替"), nil
 			}
-			if err := os.MkdirAll(workDir, 0o755); err != nil {
+			if err := safefs.MkdirAll(workDir, 0o755); err != nil {
 				return actool.Errorf("创建工作目录失败: " + err.Error()), nil
 			}
 			scriptPath, err := WriteContractScript(workDir)
@@ -172,7 +172,7 @@ const contractScriptName = "api_contract.py"
 // WriteContractScript 把契约解析脚本写到工作目录，返回脚本路径。
 func WriteContractScript(dir string) (string, error) {
 	path := filepath.Join(dir, contractScriptName)
-	if err := os.WriteFile(path, []byte(contractScriptSource), 0o644); err != nil {
+	if err := safefs.WriteFile(path, []byte(contractScriptSource), 0o644); err != nil {
 		return "", err
 	}
 	return path, nil

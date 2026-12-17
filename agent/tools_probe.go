@@ -24,11 +24,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 const httpProbeScript = `#!/usr/bin/env bash
@@ -79,10 +79,10 @@ func (t *ToolSet) ensureProbeScript() string {
 		return ""
 	}
 	p := filepath.Join(t.runDir, "blade-probe.sh")
-	if cur, err := os.ReadFile(p); err == nil && bytes.Equal(cur, []byte(httpProbeScript)) {
+	if cur, err := safefs.ReadFile(p); err == nil && bytes.Equal(cur, []byte(httpProbeScript)) {
 		return p
 	}
-	if err := os.WriteFile(p, []byte(httpProbeScript), 0o755); err != nil {
+	if err := safefs.WriteFile(p, []byte(httpProbeScript), 0o755); err != nil {
 		return ""
 	}
 	return p

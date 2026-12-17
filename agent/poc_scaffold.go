@@ -19,13 +19,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 const pocCommon = `#!/usr/bin/env python3
@@ -307,7 +307,7 @@ func (t *ToolSet) pocScaffold() actool.CoreTool {
 			).Replace(pocCommon)
 			content := header + "\n" + tpl
 			path := filepath.Join(dir, "scripts", name)
-			if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			if err := safefs.WriteFile(path, []byte(content), 0o755); err != nil {
 				return actool.Errorf("写入脚本失败: " + err.Error()), nil
 			}
 			return jsonResult(map[string]any{

@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"os"
+	"github.com/lin9527ya/blade/safefs"
 	"path/filepath"
 	"strings"
 )
@@ -18,7 +18,7 @@ func (t *ToolSet) sharedDir() string {
 		return ""
 	}
 	dir := filepath.Join(root, "shared")
-	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
+	if err := safefs.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
 		return ""
 	}
 	return dir

@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/lin9527ya/blade/guard"
 )
 
 // HTTP 侧防蜜罐反制护栏：初始 URL 与实际拨号 IP 都不得落到云元数据/链路本地/
@@ -58,6 +60,9 @@ func (t *ToolSet) validateInitialHTTPTarget(ctx context.Context, u *url.URL) err
 	if httpForbiddenHost(host) {
 		return fmt.Errorf("目标主机 %q 是云元数据域名，已拒绝", host)
 	}
+	if reason, blocked := guard.CheckOutboundDestination(host, effectivePort(u), net.ParseIP(host)); blocked {
+		return fmt.Errorf("%s", reason)
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		if httpForbiddenIP(ip) {
 			return fmt.Errorf("目标地址 %s 属于受限地址（元数据/链路本地/多播/未指定）", ip)
@@ -73,6 +78,9 @@ func (t *ToolSet) validateInitialHTTPTarget(ctx context.Context, u *url.URL) err
 	for _, a := range addrs {
 		if httpForbiddenIP(a.IP) {
 			return fmt.Errorf("目标主机 %q 解析到受限地址 %s（元数据/链路本地/多播/未指定），已拒绝", host, a.IP)
+		}
+		if reason, blocked := guard.CheckOutboundDestination(host, effectivePort(u), a.IP); blocked {
+			return fmt.Errorf("%s", reason)
 		}
 	}
 	return nil
@@ -90,6 +98,9 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 		if httpForbiddenIP(ip) {
 			return nil, fmt.Errorf("拒绝连接受限地址 %s", ip)
 		}
+		if reason, blocked := guard.CheckOutboundDestination(host, port, ip); blocked {
+			return nil, fmt.Errorf("%s", reason)
+		}
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
@@ -104,6 +115,9 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	for _, a := range addrs {
 		if httpForbiddenIP(a.IP) {
 			return nil, fmt.Errorf("主机 %q 解析到受限地址 %s，已拒绝连接", host, a.IP)
+		}
+		if reason, blocked := guard.CheckOutboundDestination(host, port, a.IP); blocked {
+			return nil, fmt.Errorf("%s", reason)
 		}
 	}
 	for _, a := range addrs {

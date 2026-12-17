@@ -30,6 +30,7 @@ import (
 	"github.com/lin9527ya/blade/intercept"
 	"github.com/lin9527ya/blade/mcphttp"
 	"github.com/lin9527ya/blade/report"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 const (
@@ -641,7 +642,7 @@ func (s *Server) readTaskSrcScreenshot(taskID int64, rawName string) ([]byte, er
 	if name == "" || strings.Contains(name, "/") || strings.Contains(name, `\`) || strings.Contains(name, "..") || !strings.HasSuffix(strings.ToLower(name), ".png") {
 		return nil, errors.New("非法截图文件名")
 	}
-	return os.ReadFile(filepath.Join(s.taskSrcShotDir(taskID), filepath.Base(name)))
+	return safefs.ReadFile(filepath.Join(s.taskSrcShotDir(taskID), filepath.Base(name)))
 }
 
 func (s *Server) getTaskSrcReportScreenshot(w http.ResponseWriter, r *http.Request) {
@@ -761,7 +762,7 @@ func (s *Server) srcReportTools() []actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 				shotDir := s.taskSrcShotDir(r.TaskID)
-				if err := os.MkdirAll(shotDir, 0o755); err != nil {
+				if err := safefs.MkdirAll(shotDir, 0o755); err != nil {
 					return actool.Errorf("创建截图目录失败: " + err.Error()), nil
 				}
 				fileName := sanitizeSrcScreenshotFilename(firstNonEmpty(a.Filename, fmt.Sprintf("f%d_%d", r.FindingID, time.Now().UnixMilli())))
@@ -805,11 +806,11 @@ func (s *Server) srcReportTools() []actool.CoreTool {
 
 				dst := filepath.Join(shotDir, fileName)
 				tmp := dst + ".tmp"
-				if err := os.WriteFile(tmp, pngBytes, 0o644); err != nil {
+				if err := safefs.WriteFile(tmp, pngBytes, 0o644); err != nil {
 					return actool.Errorf("保存截图文件失败: " + err.Error()), nil
 				}
-				if err := os.Rename(tmp, dst); err != nil {
-					_ = os.Remove(tmp)
+				if err := safefs.Rename(tmp, dst); err != nil {
+					_ = safefs.Remove(tmp)
 					return actool.Errorf("保存截图文件失败: " + err.Error()), nil
 				}
 
@@ -1112,7 +1113,7 @@ func renderHTTPPacketScreenshotPNG(ctx context.Context, in packetScreenshotInput
 
 	htmlPath := filepath.Join(tmpDir, "packet.html")
 	pngPath := filepath.Join(tmpDir, "packet.png")
-	if err := os.WriteFile(htmlPath, []byte(docHTML), 0o600); err != nil {
+	if err := safefs.WriteFile(htmlPath, []byte(docHTML), 0o600); err != nil {
 		return nil, err
 	}
 
@@ -1142,7 +1143,7 @@ func renderHTTPPacketScreenshotPNG(ctx context.Context, in packetScreenshotInput
 	if runErr != nil {
 		return nil, fmt.Errorf("%s 截图执行失败: %v (%s)", filepath.Base(browser), runErr, clipRunes(string(out), 300))
 	}
-	raw, err := os.ReadFile(pngPath)
+	raw, err := safefs.ReadFile(pngPath)
 	if err != nil {
 		return nil, fmt.Errorf("未生成截图文件: %w", err)
 	}

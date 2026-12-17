@@ -162,6 +162,7 @@ func run() int {
 	// attempt and roll back if the new build keeps dying. Must run before we open
 	// the stores or bind a port — this may end with "exit and let the start script
 	// relaunch me", and there is no point paying for either first.
+	server.EnableSubreaper()
 	action, upState := selfupdate.Bootstrap()
 	server.SetBootUpdateState(upState)
 	if action == selfupdate.Restart {
@@ -209,6 +210,9 @@ func run() int {
 	// even when BLADE_AGENT_USER is unset.
 	if err := server.InstallFileRootGuard(*dataDir, skillDir); err != nil {
 		log.Fatalf("[file-guard] 安装文件工具边界失败：%v", err)
+	}
+	if err := server.HardenSecrets(config.BaseDir()); err != nil {
+		log.Printf("[secrets] 收紧密钥/配置权限失败：%v", err)
 	}
 	server.InstallAgentEnvGuard()
 	if err := server.InstallAgentIsolation(*dataDir, config.BaseDir(), skillDir); err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lin9527ya/blade/safefs"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -179,7 +180,7 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "size": fi.Size(), "too_large": true, "binary": true, "version": version})
 		return
 	}
-	data, err := os.ReadFile(abs)
+	data, err := safefs.ReadFile(abs)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -257,7 +258,7 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := safefs.MkdirAll(abs, 0o755); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -457,7 +458,7 @@ func workspaceVersion(path string) (string, error) {
 	if fi.Size() > maxWorkspaceRead {
 		return fmt.Sprintf("stat:%d:%d", fi.Size(), fi.ModTime().UnixNano()), nil
 	}
-	f, err := os.Open(path)
+	f, err := safefs.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return "", err
 	}
@@ -480,7 +481,7 @@ func workspaceContentVersion(data []byte) string {
 var errWorkspaceChanged = errors.New("文件在写入过程中再次修改；未覆盖该文件")
 
 func workspaceAtomicWrite(path string, src io.Reader, expected string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := safefs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	mode := os.FileMode(0o644)
@@ -489,11 +490,11 @@ func workspaceAtomicWrite(path string, src io.Reader, expected string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".blade-edit-*")
+	f, tmpPath, err := safefs.CreateTemp(filepath.Dir(path), ".blade-edit-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer safefs.Remove(tmpPath)
 	defer f.Close()
 	if _, err := io.Copy(f, src); err != nil {
 		return err
@@ -514,7 +515,7 @@ func workspaceAtomicWrite(path string, src io.Reader, expected string) error {
 	if version != expected {
 		return errWorkspaceChanged
 	}
-	return os.Rename(f.Name(), path)
+	return safefs.Rename(tmpPath, path)
 }
 
 // sanitizeFilename strips characters unsafe for a Content-Disposition filename token.

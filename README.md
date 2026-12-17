@@ -97,7 +97,7 @@ cd BLADE
 ```bash
 git clone https://github.com/lin9527ya/BLADE.git
 cd BLADE
-cp .env.example .env          # 填 POSTGRES_PASSWORD、可选 ANTHROPIC_API_KEY
+cp .env.example .env          # 填 POSTGRES_PASSWORD、POSTGRES_APP_PASSWORD、可选 ANTHROPIC_API_KEY
 ./build.sh --docker           # 产出 dist/<arch>/blade（前端已内嵌）
 docker compose up -d --build  # 本地构建镜像 + postgres
 # → http://localhost:9898

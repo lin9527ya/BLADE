@@ -12,6 +12,7 @@ import (
 
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // LootExecEnabled 是 loot_exec 的全局总开关（**默认关**）：它把库里的凭据直接变成对目标的
@@ -236,7 +237,7 @@ func writeLootFile(name, content string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := safefs.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
