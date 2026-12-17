@@ -489,6 +489,7 @@ func InstallFileRootGuard(dataDir, skillDir string) error {
 	safefs.SetDataRoot(dataDir)
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv(settingFileRootsOpenEnv))); v == "1" || v == "true" || v == "yes" {
 		actool.SetPathGuard(nil)
+		actool.SetPathRootResolver(nil)
 		log.Printf("[file-guard] 已按 %s 关闭文件工具边界：agent 可读写任意路径（仅用于排障）", settingFileRootsOpenEnv)
 		return nil
 	}
@@ -502,9 +503,72 @@ func InstallFileRootGuard(dataDir, skillDir string) error {
 	}
 	fileGuard = fileGuardState{installed: true, roots: roots, denied: denied}
 	actool.SetPathGuard(agentPathGuard)
-	log.Printf("[file-guard] 文件工具限制在：%s（已排除 CA 私钥/索引/归档/转写；这是工具层边界，不是沙箱）",
+	// Norma v0.5.18+: file tools operate through os.Root anchored at the allowed
+	// root, closing the check→write symlink TOCTOU window.
+	actool.SetPathRootResolver(fileToolRootResolver)
+	log.Printf("[file-guard] 文件工具限制在：%s（os.Root 根约束；已排除 CA 私钥/索引/归档/转写）",
 		strings.Join(roots, "、"))
 	return nil
+}
+
+// fileToolRootResolver maps an absolute path to the longest allowed root and
+// relative path for Norma's os.Root-backed file tools. Symlinks can never
+// escape the returned root (os.Root rejects them), and denied server-managed
+// subpaths are refused before opening.
+func fileToolRootResolver(abs string) (root, rel string, err error) {
+	if !fileGuard.installed || len(fileGuard.roots) == 0 {
+		return "", "", fmt.Errorf("拒绝访问 %s：文件工具边界未安装", abs)
+	}
+	check, aerr := filepath.Abs(abs)
+	if aerr != nil {
+		check = filepath.Clean(abs)
+	}
+	candidates := []string{filepath.Clean(check)}
+	if real, rerr := resolveGuardRealPath(check); rerr == nil && real != check {
+		candidates = append(candidates, real)
+	}
+	for _, cand := range candidates {
+		for _, r := range fileGuard.roots {
+			if cand != r && !strings.HasPrefix(cand, r+string(os.PathSeparator)) {
+				continue
+			}
+			relPath, rerr := filepath.Rel(r, cand)
+			if rerr != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) {
+				continue
+			}
+			full := filepath.Join(r, relPath)
+			if isUnderDeniedPath(full, fileGuard.denied) || isUnderDeniedPath(cand, fileGuard.denied) {
+				return "", "", fmt.Errorf("拒绝访问受限系统目录 %s（私钥/流量索引/归档/转写受保护）", abs)
+			}
+			return r, relPath, nil
+		}
+	}
+	return "", "", fmt.Errorf("拒绝访问 %s：不在文件工具允许根内", abs)
+}
+
+// resolveGuardRealPath resolves the deepest existing ancestor with symlinks
+// resolved (target may not exist yet for writes).
+func resolveGuardRealPath(abs string) (string, error) {
+	tail := ""
+	cur := abs
+	for {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			if tail == "" {
+				return real, nil
+			}
+			return filepath.Join(real, tail), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
 }
 
 // agentAllowedRoots 解析允许根为真实路径。dataDir / skillDir 必须存在；额外根来自
