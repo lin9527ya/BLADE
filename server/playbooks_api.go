@@ -36,7 +36,8 @@ func (s *Server) listPlaybooks(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	list, total, err := s.m.Assets().ListPlaybooks(db.PlaybookFilter{
-		Q: q.Get("q"), Status: q.Get("status"), Limit: limit, Offset: offset,
+		Q: q.Get("q"), Status: q.Get("status"), Kind: q.Get("kind"), Barrier: q.Get("barrier"),
+		Limit: limit, Offset: offset,
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -167,6 +168,8 @@ func (s *Server) updatePlaybook(w http.ResponseWriter, r *http.Request) {
 		Steps        string                 `json:"steps"`
 		Evidence     string                 `json:"evidence"`
 		Confidence   string                 `json:"confidence"`
+		CardKind     string                 `json:"card_kind"`
+		Barriers     []string               `json:"barriers"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -176,6 +179,13 @@ func (s *Server) updatePlaybook(w http.ResponseWriter, r *http.Request) {
 	existing, _ := as.GetPlaybook(id)
 	var terms []string
 	if existing != nil {
+		// 旧客户端/旧导入 JSON 不传新字段时保留原类型与障碍，避免 technique 卡被清成 exploit。
+		if strings.TrimSpace(req.CardKind) == "" {
+			req.CardKind = existing.CardKind
+		}
+		if req.Barriers == nil {
+			req.Barriers = existing.Barriers
+		}
 		if taskID, _ := strconv.ParseInt(strings.TrimSpace(existing.SourceTaskID), 10, 64); taskID > 0 {
 			terms = as.SensitiveTermsForTask(taskID)
 		}
@@ -184,6 +194,7 @@ func (s *Server) updatePlaybook(w http.ResponseWriter, r *http.Request) {
 		Fingerprint: req.Fingerprint, TechniqueKey: req.TechniqueKey,
 		Title: req.Title, Summary: req.Summary, Steps: req.Steps,
 		Evidence: req.Evidence, Confidence: req.Confidence,
+		CardKind: req.CardKind, Barriers: req.Barriers,
 	}, terms)
 	if errors.Is(err, db.ErrPlaybookConflict) {
 		writeErr(w, 409, "同指纹+手法的打法卡已存在：请调整指纹或 technique_key")
@@ -228,7 +239,7 @@ func (s *Server) distillTaskPlaybook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad task id")
 		return
 	}
-	msg := playbookManualMessage + "\n\n（手动触发：即使目标尚未全部达成，也按已完成的部分判断；没有可复用的完整方法就说明“无新打法”。）"
+	msg := playbookManualMessage + "\n\n（手动触发：即使目标尚未全部达成，也按已完成的部分判断；没有完整链路但实测绕过了 CDN/WAF/人机验证/限速等，也可按 technique 技巧卡沉淀；无证据或无新方法就说明“无新打法”。）"
 	if !s.startTriggeredRunAs(principalFrom(r.Context()), "playbook", "手动沉淀 · task#"+t.ID, msg, taskID, true, t.Description, t.Goal) {
 		writeErr(w, 503, "Agent 暂不可用，未加入触发队列")
 		return

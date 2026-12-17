@@ -2177,6 +2177,10 @@ CREATE TABLE IF NOT EXISTS attack_playbooks (
     steps           TEXT NOT NULL DEFAULT '',
     evidence        TEXT NOT NULL DEFAULT '',
     confidence      TEXT NOT NULL DEFAULT 'high',
+    -- exploit=完整利用链；technique=过程技巧（绕过 CDN/WAF/人机验证/限速等，未打穿也允许）
+    card_kind       TEXT NOT NULL DEFAULT 'exploit',
+    -- technique 卡的障碍标签（JSON 字符串数组，如 ["waf","captcha"]）
+    barriers        JSONB NOT NULL DEFAULT '[]'::jsonb,
     source_task_id  TEXT NOT NULL DEFAULT '',
     source_node_id  BIGINT NOT NULL DEFAULT 0,
     -- 来源客户（审计用；不参与匹配，也提示"这条知识来自哪次作业"）
@@ -2213,6 +2217,8 @@ CREATE TABLE IF NOT EXISTS attack_playbook_revisions (
     steps            TEXT NOT NULL DEFAULT '',
     evidence         TEXT NOT NULL DEFAULT '',
     confidence       TEXT NOT NULL DEFAULT '',
+    card_kind        TEXT NOT NULL DEFAULT 'exploit',
+    barriers         JSONB NOT NULL DEFAULT '[]'::jsonb,
     source_task_id   TEXT NOT NULL DEFAULT '',
     source_node_id   BIGINT NOT NULL DEFAULT 0,
     source_company   TEXT NOT NULL DEFAULT '',
@@ -2222,6 +2228,11 @@ CREATE TABLE IF NOT EXISTS attack_playbook_revisions (
 );
 CREATE INDEX IF NOT EXISTS idx_attack_playbook_revisions_card
     ON attack_playbook_revisions(playbook_id, revision DESC, id DESC);
+-- 部分成果沉淀（技巧卡）迁移：旧库补列，旧卡按完整打进(exploit)、空 barriers。
+ALTER TABLE attack_playbooks ADD COLUMN IF NOT EXISTS card_kind TEXT NOT NULL DEFAULT 'exploit';
+ALTER TABLE attack_playbooks ADD COLUMN IF NOT EXISTS barriers JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE attack_playbook_revisions ADD COLUMN IF NOT EXISTS card_kind TEXT NOT NULL DEFAULT 'exploit';
+ALTER TABLE attack_playbook_revisions ADD COLUMN IF NOT EXISTS barriers JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- CVE 库（全局）：人工维护的 CVE 详情、受影响产品/版本、指纹与利用脚本。
 --

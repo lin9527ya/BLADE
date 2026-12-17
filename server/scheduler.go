@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ type Scheduler struct {
 	// lastEmptyReportPatrol throttles the opt-in empty-report scan.
 	lastEmptyReportPatrol time.Time
 	enqueueTimeout        func(*db.AgentTrigger, db.TaskTimeoutEvent, string) bool
+	// startTriggered 供收尾补扫测试注入；nil 时走 Server.StartTriggeredRun。
+	startTriggered func(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) bool
 }
 
 const (
@@ -35,6 +38,8 @@ const (
 	schedKeyLastTaskCreate = "last_taskcreate_id" // watermark: max task id fired for task create
 	// 攻击链续跳提醒独立水位：不依赖是否配置了自定义触发器。
 	schedKeyLastAttackChainFinding = "last_attack_chain_finding_id"
+	// 收尾补扫已处理集合：JSON array of "taskID:completedAtUnix"。
+	schedKeyPlaybookEndFired = "playbook_end_fired"
 )
 
 func newScheduler(s *Server) *Scheduler {
@@ -76,8 +81,9 @@ func (sc *Scheduler) tickOnce(ctx context.Context) {
 	sc.s.reconcileConcurrency()      // 并发上限:有空位就把排队任务补位启动
 	sc.tickAttackChainContinuation() // 新 high/critical finding 的非强制下一跳提醒
 	sc.step()
-	sc.tickEmptyReportPatrol() // 可选：已确认但无详细报告的 finding 派 reporter 补写
-	sc.runDueSchedules(ctx)    // P22 计划任务:到点按规格建任务(CAS 抢跑,不重复)
+	sc.firePlaybookTerminalDistill() // 终态且无 met goal 的任务：收尾补扫部分技巧
+	sc.tickEmptyReportPatrol()       // 可选：已确认但无详细报告的 finding 派 reporter 补写
+	sc.runDueSchedules(ctx)          // P22 计划任务:到点按规格建任务(CAS 抢跑,不重复)
 }
 
 // init seeds the watermarks on first run so pre-existing findings/goals don't all
@@ -145,6 +151,16 @@ func (sc *Scheduler) init() {
 			}
 		}
 		sc.setWatermark(schedKeyLastTaskCreate, maxID)
+	}
+	if sc.mustState(schedKeyPlaybookEndFired) == "" {
+		// 升级不追补历史终态任务（手动沉淀入口仍可用）：只把当前已存在的记为已见。
+		set := map[string]bool{}
+		if evs, err := sc.pg.TerminalTasksForPlaybookSweep(); err == nil {
+			for _, e := range evs {
+				set[playbookEndKey(e.TaskID, e.CompletedAt)] = true
+			}
+		}
+		sc.savePlaybookEndFiredSet(set)
 	}
 }
 
@@ -444,7 +460,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		}
 		// A failed finding write has no committed finding to report. Keep other
 		// tool-error triggers available for user-defined automation.
-		if e.ToolIsErr && e.Tool == "report_finding" {
+		if e.ToolIsErr && (e.Tool == "report_finding" || e.Tool == "record_technique" || e.Tool == "abandon_goal") {
 			continue
 		}
 		errTag := ""
@@ -485,6 +501,80 @@ func trunc(s string, max int) string {
 func (sc *Scheduler) mustState(key string) string {
 	v, _ := sc.pg.GetSchedState(key)
 	return v
+}
+
+func playbookEndKey(taskID int64, completedAt time.Time) string {
+	return fmt.Sprintf("%d:%d", taskID, completedAt.Unix())
+}
+
+func (sc *Scheduler) playbookEndFiredSet() map[string]bool {
+	out := map[string]bool{}
+	raw := sc.mustState(schedKeyPlaybookEndFired)
+	if raw == "" {
+		return out
+	}
+	var keys []string
+	if json.Unmarshal([]byte(raw), &keys) == nil {
+		for _, k := range keys {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func (sc *Scheduler) savePlaybookEndFiredSet(set map[string]bool) {
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	b, _ := json.Marshal(keys)
+	if err := sc.pg.SetSchedState(schedKeyPlaybookEndFired, string(b)); err != nil {
+		log.Printf("[scheduler] save playbook end fired set failed: %v", err)
+	}
+}
+
+// firePlaybookTerminalDistill 是内部收尾补扫：任务进入终态（done/failed/timeout/
+// policy_blocked）且没有任何 goal met（未达成目标/部分完成）时，自动唤起 playbook
+// agent 复盘并沉淀可复用技巧（已验证的完整链路仍写 exploit）。每个终态只触发一次，
+// 重启不重放；playbook agent 被删除/停用时标记已见但不启动（手动按钮仍可补沉淀）。
+func (sc *Scheduler) firePlaybookTerminalDistill() {
+	if sc == nil || sc.pg == nil || sc.s == nil || sc.s.safetyAdmissionBlocked() {
+		return
+	}
+	events, err := sc.pg.TerminalTasksForPlaybookSweep()
+	if err != nil || len(events) == 0 {
+		return
+	}
+	a, aerr := sc.pg.GetAgentByKey("playbook")
+	agentReady := aerr == nil && a != nil && a.Enabled
+	set := sc.playbookEndFiredSet()
+	changed := false
+	for _, e := range events {
+		key := playbookEndKey(e.TaskID, e.CompletedAt)
+		if set[key] {
+			continue
+		}
+		if !agentReady {
+			set[key] = true // 尊重删除/停用：不堆积历史，重新启用后不补跑
+			changed = true
+			continue
+		}
+		msg := playbookEndMessage + fmt.Sprintf("\n\n【本次由任务收尾补扫触发】\n任务状态: %s\n任务描述: %s\n任务目标: %s",
+			e.Status, e.Description, e.Goal)
+		title := fmt.Sprintf("收尾补扫 · task#%d(%s)", e.TaskID, e.Status)
+		start := sc.startTriggered
+		if start == nil {
+			start = sc.s.StartTriggeredRun
+		}
+		if start("playbook", title, msg, e.TaskID, true, e.Description, e.Goal) {
+			set[key] = true
+			changed = true
+		}
+	}
+	if changed {
+		sc.savePlaybookEndFiredSet(set)
+	}
 }
 
 func (sc *Scheduler) firedGoalSet() map[int64]bool {

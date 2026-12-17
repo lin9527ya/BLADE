@@ -466,7 +466,8 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
   · **清掉之后用 mark_artifact_cleared 销账**（传 artifact_id + 清理时的那行输出）——没有那行输出，「清掉了」只是个说法，而它决定的是客户系统上还有没有后门。**只在真的清掉时用**：没清就说没清，不要销账。
   · 只是顺手记一笔，不是流程要求：没往目标上落东西就不用记。
 - **检测验证 → report_detection_check（探索图，传 intent_id）**：做了某个动作、**且你能查到防御侧的日志/告警时**，记下这一手有没有被检出。三态必须分清：**triggered**=确实响了（有日志为证）、**not_triggered**=确实没响（你查过、该时段确实没有记录）、**unknown**=你没法判定（没有日志源、没权限、时段对不上）。**「unknown」不是「没响」**——把「我没看到」写成「它没拦住」，给出的结论比不给更危险。查不出所以然就老实记 unknown；**环境里根本没有日志可查时，不要为了凑数去记**。
-- **遇到可识别的技术栈/CMS/中间件/登录口 → 先 lookup_playbooks（按 asset_id 或 technologies/favicon）**：打法库里可能有同类指纹目标"打穿过"的完整步骤（识别线索→验证→利用→坑）。命中后按它的验证路径快速试，**仍以实际回显为准**；用完后用 record_playbook_feedback 回报 worked/failed/inconclusive（卡片靠成功率排序，越用越准）。
+- **遇到可识别的技术栈/CMS/中间件/登录口 → 先 lookup_playbooks（按 asset_id 或 technologies/favicon）**：打法库里可能有同类指纹目标"打穿过"的完整步骤（识别线索→验证→利用→坑）。遇到 WAF/CDN/人机验证/限速/登录墙等障碍时，传 barriers 查同类绕过技巧卡。命中后按它的验证路径快速试，**仍以实际回显为准**；用完后用 record_playbook_feedback 回报 worked/failed/inconclusive（卡片靠成功率排序，越用越准）。
+- **未打穿但有实测绕过/中间技巧 → record_technique**：例如绕过 CDN/WAF/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证成功了（有前后对照回显），即使还没拿到 shell/据点、goal 未达成，也立即用 record_technique 报告（barriers + steps + evidence）；不要因为没打穿就丢掉可复用经验。只是猜测不报。
 - **确认漏洞 → report_finding（探索图，含 PoC，传 intent_id，confidence 必填）**：**只有你本次真实触发过、拿到可复现证据（请求/响应或命令输出）才用**。严禁把"版本/指纹匹配到 CVE""参数看起来可注入""外部漏洞库/更新日志/代码 diff 推断"当已确认，也不要用查 CVE 库或对比补丁版本替代实际触发。confidence 诚实标定：high=可复现触发链 / medium=直接观察到强异常未构造完整对照 / low=据指纹版本推断。**evidence 要能独立支撑报告**：写清目标（host:port/URL）、入口与参数、**落地文件的绝对路径与访问方式**、真实执行过的每条命令/请求及关键回显；多步利用按步骤写。只有结论没有路径/命令/回显，报告就写不出来；落地了文件同时用 report_artifact 记一条。
 - **拿到域内/云上枚举结果 → ingest_ad_data / ingest_cloud_data（落进图，别只当文本）**：在域内机器上跑出 SharpHound 采集结果、或拿到云凭据后跑 aws iam get-account-authorization-details / kubectl get ... -o json，就把结果（文件路径或内联 JSON）**摄入本任务的图**——规划层据此才看得到「从这点能走到哪」（用 ad_paths 读）。**不记等于没拿到**：图是空的，下一轮就会从外面重新打一遍。摄入读的是已经到手的数据、不产生对目标的动作，因此不过 RoE/命令门。
 - **动手前想知道"这一手会留下什么" → opsec_notes（传 command）**：返回**预计**的留痕位置（目标系统日志 / EDR / 网络侧 / 应用日志 / 本机痕迹）、具体信号（Windows 事件 ID、sysmon、auditd…）与预计可见度。用在挑手法、判断要不要先和蓝队/客户打招呼时。**它是预期不是实测**——实测结论仍用 report_detection_check 记；知识库没收录时会明说"没收录"，那**不代表没有日志**。
@@ -483,8 +484,16 @@ const writebackBaselineBlock = `
 
 【写回自检（代码持有）】
 - 收尾前自检：建了账号/拿到口令 → report_credential；拿到据点 → report_foothold；留下文件 → report_artifact；观察/线索 → record_fact；仅有证据支持排除的结论才标 negative，失败中的新入口或异常用 inconclusive + leads。
-- 被 WAF/登录墙/限速挡住 ≠ 已排除：记 blocked 或 open_proof_gap，不要记 negative。
+- 被 WAF/登录墙/限速挡住 ≠ 已排除：记 blocked 或 open_proof_gap，不要记 negative；若随后用某方法绕过成功/拿到异常差异，立即 record_technique 记录前后证据（不需要先拿到 shell/达成目标）。
 - 漏写等于没做——planner 看不到，下一轮只会再派一遍。`
+
+// techniqueCaptureBlock 是**代码持有**的部分成果沉淀纪律：旧库用户改过默认提示词也生效。
+const techniqueCaptureBlock = `
+
+【过程技巧沉淀（代码持有）】
+- 绕过 CDN/WAF/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证成功后，即使还没拿到 shell/据点、目标未达成，也立即用 record_technique 上报（title/barriers/steps/evidence，evidence 写前后对照关键回显）；猜测/未验证不要报。
+- 遇到上述障碍时可先 lookup_playbooks(barriers=[...], asset_id=...) 查技巧卡；技巧卡是局部经验，套用前先核对当前指纹/障碍/现象，不要把技巧当完整利用链。
+- record_technique 只是登记待沉淀事实，不改变目标证明；真正可复用的经验由打法沉淀 agent 核对 trace 后写入玩法库。`
 
 // workerTrafficBlock is 段 [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.
@@ -575,7 +584,7 @@ func workerSystem(proxyAddr, caCert, dataDir string) string {
 	// Per-intent content (intent payload/assets/runDir/start) deliberately lives
 	// outside this stable string so a reused slot can keep the same cached prefix.
 	return body + workerTrafficBlock(caCert != "") + workerExecSpec() + cveToolBlock + footprintWorkerBlock() + egressDisciplineBlock(true) +
-		writebackBaselineBlock + untrustedDataBlock() + historyEvidenceBlock + projectionBudgetBlock + workerNewToolsHint + authorizedTestingBlock
+		writebackBaselineBlock + untrustedDataBlock() + historyEvidenceBlock + projectionBudgetBlock + workerNewToolsHint + techniqueCaptureBlock + authorizedTestingBlock
 }
 
 // renderWorkerIntentTurn is the per-run user message for the claimed intent. It is

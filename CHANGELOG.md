@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 打法库部分成果沉淀
+
+- **技巧卡模型**：`attack_playbooks` 新增 `card_kind`（`exploit` 完整利用链 / `technique` 过程技巧）与 `barriers`（`waf/cdn/captcha/rate_limit/auth/tls/other` 等）；旧卡自动按 `exploit` 兼容，revision 快照/恢复保留新字段；同 `(指纹, 手法)` 可升级 `exploit` 不降级。
+- **即时报告**：新增 worker 工具 `record_technique`，未打穿/未达成 goal 时也可登记实测有效的绕过/中间技巧（只写 observed fact、不设 capability enables、不影响目标证明），并即时触发 playbook agent 核对 trace 后沉淀 `technique` 卡。
+- **自动触发与收尾补扫**：playbook agent 新增 `record_technique` / `abandon_goal` 的 on_tool_call 触发器；终态（done/failed/timeout/policy_blocked）且无 `goal met` 的任务由 scheduler 一次性收尾补扫部分技巧（持久化已处理集合、重启不重放、尊重 playbook agent 删除/停用）；失败的工具调用不触发。
+- **检索与展示**：`lookup_playbooks` 支持 `barriers`/`q`/`kind`，新增 `technique_matches` 技巧卡检索（无强指纹也能按障碍/关键词命中）；完整打法与技巧卡在提示词、态势与打法库页面分开标注，`[技巧]` 同分排序让位 `exploit`；playbook 提示词与迁移支持新触发与两类卡片，旧库仅升级未改过的默认提示词。
+- **管理 API/前端**：打法列表支持 `kind`/`barrier` 过滤，编辑接口/表单支持 `card_kind`/`barriers`（旧客户端不传时保留原值）。
+
 ### 探索自主性与目标保真校准
 
 - **调度平衡**：移除 verified goal link 的无条件 `GoalTier=+2`，恢复加性/可行动缺口语义（`Goal=+40`、`GoalGap=+100`、仅 actionable gap 的 drift `GoalTier=-1`）；P8 高价值自主探索可压过 P5 普通目标分支，可行动目标缺口仍可优先并保留 `fairPromotion`/focus 牵引。

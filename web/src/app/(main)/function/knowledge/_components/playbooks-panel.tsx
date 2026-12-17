@@ -44,6 +44,8 @@ type EditForm = {
   page_title: string;
   steps: string;
   evidence: string;
+  card_kind: string;
+  barriers: string;
 };
 
 const EMPTY_EDIT: EditForm = {
@@ -58,6 +60,8 @@ const EMPTY_EDIT: EditForm = {
   page_title: "",
   steps: "",
   evidence: "",
+  card_kind: "exploit",
+  barriers: "",
 };
 
 function editFormFrom(p: Playbook): EditForm {
@@ -73,6 +77,8 @@ function editFormFrom(p: Playbook): EditForm {
     page_title: p.fingerprint.page_title ?? "",
     steps: p.steps,
     evidence: p.evidence,
+    card_kind: p.card_kind || "exploit",
+    barriers: (p.barriers ?? []).join(", "),
   };
 }
 
@@ -124,6 +130,7 @@ export function PlaybooksPanel() {
   const [query, setQuery] = React.useState("");
   const [queryQ, setQueryQ] = React.useState("");
   const [status, setStatus] = React.useState("active");
+  const [kind, setKind] = React.useState("all");
   const [page, setPage] = React.useState(0);
 
   const [rows, setRows] = React.useState<Playbook[]>([]);
@@ -184,7 +191,7 @@ export function PlaybooksPanel() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: 过滤条件变化时重置分页是刻意的。
   React.useEffect(() => {
     setPage(0);
-  }, [queryQ, status]);
+  }, [queryQ, status, kind]);
 
   const load = React.useCallback(() => {
     setLoading(true);
@@ -192,6 +199,7 @@ export function PlaybooksPanel() {
       .playbooks({
         q: queryQ,
         status: status === "all" ? "" : status,
+        kind: kind === "all" ? "" : kind,
         limit: PAGE_SIZE,
         offset: page * PAGE_SIZE,
       })
@@ -201,7 +209,7 @@ export function PlaybooksPanel() {
       })
       .catch((e: Error) => toast.error(`加载打法库失败：${e.message}`))
       .finally(() => setLoading(false));
-  }, [queryQ, status, page]);
+  }, [queryQ, status, kind, page]);
 
   React.useEffect(() => {
     load();
@@ -270,6 +278,8 @@ export function PlaybooksPanel() {
         steps,
         evidence: editForm.evidence.trim(),
         confidence: editForm.confidence,
+        card_kind: editForm.card_kind,
+        barriers: splitTechnologies(editForm.barriers),
       });
       toast.success("打法已更新");
       setEditing(null);
@@ -308,7 +318,7 @@ export function PlaybooksPanel() {
       <PanelHeader
         icon={<BookOpenIcon />}
         title="打法库"
-        description="打穿目标后自动沉淀的「目标指纹 → 攻击手法」，全局共享：下次遇到相同指纹，规划者/worker 会自动看到并按需取完整步骤快速验证。用后的 worked/failed 反馈决定卡片排序。"
+        description="打穿目标或实测绕过 CDN/WAF/人机验证等技巧后自动沉淀；完整打法与过程技巧（[技巧]）分开展示，全局共享。下次遇到相同指纹/障碍时，规划者/worker 会看到并按需取步骤验证；worked/failed 反馈决定排序。"
         actions={
           <>
             <div className="relative w-48 sm:w-64">
@@ -320,8 +330,18 @@ export function PlaybooksPanel() {
                 className="pl-8"
               />
             </div>
-            <Select value={status} onValueChange={setStatus}>
+            <Select value={kind} onValueChange={setKind}>
               <SelectTrigger className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部类型</SelectItem>
+                <SelectItem value="exploit">完整打法</SelectItem>
+                <SelectItem value="technique">绕过技巧</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger className="w-28">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -364,7 +384,7 @@ export function PlaybooksPanel() {
                     className="border-0 py-8"
                     icon={<BookOpenIcon />}
                     title="还没有打法卡片"
-                    description="worker 拿到据点（report_foothold）后会自动沉淀。"
+                    description="打穿目标（report_foothold/达成目标）或实测绕过技巧（record_technique/收尾补扫）后会自动沉淀。"
                   />
                 </TableCell>
               </TableRow>
@@ -383,6 +403,11 @@ export function PlaybooksPanel() {
                         >
                           {p.title}
                         </button>
+                        {p.card_kind === "technique" && (
+                          <Badge variant="secondary" className="shrink-0 px-1.5 text-[10px]">
+                            绕过技巧
+                          </Badge>
+                        )}
                         {p.confidence && (
                           <Badge variant="outline" className="shrink-0 px-1.5 text-[10px]">
                             {p.confidence}
@@ -403,6 +428,15 @@ export function PlaybooksPanel() {
                           title={p.technique_key}
                         >
                           {p.technique_key}
+                        </div>
+                      )}
+                      {(p.barriers ?? []).length > 0 && (
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {(p.barriers ?? []).map((b) => (
+                            <Badge key={b} variant="outline" className="px-1 text-[10px]">
+                              障碍 · {b}
+                            </Badge>
+                          ))}
                         </div>
                       )}
                     </TableCell>
@@ -478,6 +512,14 @@ export function PlaybooksPanel() {
           {selected && (
             <div className="min-h-0 flex-1 space-y-4 overflow-x-auto overflow-y-auto pr-1">
               <div className="flex flex-wrap gap-1">
+                <Badge variant={selected.card_kind === "technique" ? "secondary" : "outline"}>
+                  {selected.card_kind === "technique" ? "绕过技巧" : "完整打法"}
+                </Badge>
+                {(selected.barriers ?? []).map((b) => (
+                  <Badge key={b} variant="outline">
+                    障碍 · {b}
+                  </Badge>
+                ))}
                 {fingerprintParts(selected.fingerprint).map((part) => (
                   <Badge key={part} variant="outline">
                     {part}
@@ -641,6 +683,33 @@ export function PlaybooksPanel() {
                 onChange={(e) => setEditField("summary", e.target.value)}
                 placeholder="一两句话说明适用场景与结果"
               />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <label className="font-medium text-sm" htmlFor="pb-kind">
+                  卡片类型
+                </label>
+                <Select value={editForm.card_kind} onValueChange={(v) => setEditField("card_kind", v)}>
+                  <SelectTrigger id="pb-kind">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="exploit">exploit（完整利用链）</SelectItem>
+                    <SelectItem value="technique">technique（绕过/过程技巧）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <label className="font-medium text-sm" htmlFor="pb-barriers">
+                  障碍标签（technique 必填至少一个）
+                </label>
+                <Input
+                  id="pb-barriers"
+                  value={editForm.barriers}
+                  onChange={(e) => setEditField("barriers", e.target.value)}
+                  placeholder="逗号分隔：waf, cdn, captcha, rate_limit, auth, tls, other"
+                />
+              </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">

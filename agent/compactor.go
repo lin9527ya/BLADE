@@ -922,7 +922,7 @@ func renderPlaybookSection(lines []string) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n同类指纹的历史打法（全局只读先验·先确认指纹一致再 lookup_playbooks）：")
+	b.WriteString("\n同类指纹的历史打法/技巧（全局只读先验·先确认指纹或障碍一致再 lookup_playbooks）：")
 	for _, l := range lines {
 		b.WriteString("\n  · " + clipLine(l, 150))
 	}

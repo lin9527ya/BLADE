@@ -715,22 +715,25 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()  // 修复旧迁移误删：把 search_all_worker_traces/get_worker_trace/node_detail 补绑回 worker(一次性)
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
-	s.reseedGoalsPrompt()             // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
-	s.reseedMainAgentPrompt()         // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
-	s.seedBlackboardReadTools()       // 新只读工具:资产档案/黑板过滤查询(存量库补绑)
-	s.seedProposeIntentsTool()        // worker 意图提案工具(存量库补绑)
-	s.seedVerifyEvidenceTool()        // 独立证据核对工具(存量库补绑)
-	s.seedRoutePrecedentTools()       // 路线子板/跨任务先例(存量库补绑)
-	s.seedPortfolioTools()            // 队列重排/焦点切换工具(存量库补绑)
-	s.seedReporterAgent()             // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
-	s.reseedReporterPrompt()          // 报告模板:补详细利用过程/绝对路径/命令回显(一次性)
-	s.seedPlaybookAgent()             // 预置「打法沉淀」agent + report_foothold 触发器(一次性)
-	s.sanitizeStoredPlaybooks()       // 存量打法卡的一次性脱敏清理
-	s.seedPlaybookGoalTrigger()       // 存量库补「目标达成」触发器(一次性)
-	s.reseedPlaybookPrompt()          // 打法沉淀提示词兼容目标达成触发(一次性)
-	s.reseedPentestPrompt()           // pentest 提示词:加 lookup_playbooks 打法复用(一次性)
-	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
-	s.seedFindingTrafficTools()       // 增加可选证据参数及只读证据工具，保留用户配置
+	s.reseedGoalsPrompt()                // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
+	s.reseedMainAgentPrompt()            // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
+	s.seedBlackboardReadTools()          // 新只读工具:资产档案/黑板过滤查询(存量库补绑)
+	s.seedProposeIntentsTool()           // worker 意图提案工具(存量库补绑)
+	s.seedVerifyEvidenceTool()           // 独立证据核对工具(存量库补绑)
+	s.seedRoutePrecedentTools()          // 路线子板/跨任务先例(存量库补绑)
+	s.seedPortfolioTools()               // 队列重排/焦点切换工具(存量库补绑)
+	s.seedReporterAgent()                // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
+	s.reseedReporterPrompt()             // 报告模板:补详细利用过程/绝对路径/命令回显(一次性)
+	s.seedPlaybookAgent()                // 预置「打法沉淀」agent + report_foothold 触发器(一次性)
+	s.sanitizeStoredPlaybooks()          // 存量打法卡的一次性脱敏清理
+	s.seedPlaybookGoalTrigger()          // 存量库补「目标达成」触发器(一次性)
+	s.reseedPlaybookPrompt()             // 打法沉淀提示词兼容目标达成触发(一次性)
+	s.seedPlaybookTechniqueTriggers()    // 存量库补 record_technique/abandon_goal 触发器(一次性)
+	s.reseedPlaybookPromptForTechnique() // 打法沉淀提示词支持独立技巧卡与部分成果(一次性)
+	s.seedPlaybookTechniqueTools()       // 推送 playbook 工具新字段并播种 record_technique(一次性)
+	s.reseedPentestPrompt()              // pentest 提示词:加 lookup_playbooks 打法复用(一次性)
+	s.upgradeReporterTriggerMessage()    // 老库补迁移:让 reporter 回传 evidence_version(一次性)
+	s.seedFindingTrafficTools()          // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingWorkflowTools()
 	s.seedFindingCaseTools()
 	s.seedCVEInterceptTool() // 老库已保存 intercept_enabled_tools 时补 cve_exploit(一次性)
@@ -1018,10 +1021,27 @@ const playbookToolCallMessage = "上面刚有一个据点在 report_foothold 里
 	"未确认（medium/low）不要沉淀，说明原因即可；卡片必须脱敏（不写凭据/客户域名/IP）。"
 
 // playbookDistillBody 是「沉淀一次」的共用指令尾部：目标达成与手动复盘都按它判断。
-const playbookDistillBody = "请判断这次是否留下一条可跨目标复用的方法：读任务图 / 已确认发现 / 意图与 worker trace，还原真正走通的链路（入口→验证→利用→结果/权限），只写有证据的部分。" +
-	"只要方法可复现（high 置信度、有请求/命令/回显；不要求拿到 shell），就用 record_playbook 沉淀；覆盖率/侦察类目标没有完整方法时不要硬写，直接说明“无新打法”并结束。" +
-	"先 lookup_playbooks 查同指纹/同手法是否已有卡片：有则用相同 technique_key 更新，不要重复建卡；指纹优先用 asset_ids 从资产库取；" +
-	"source_node_id 传对应的据点/发现节点 id（没有可省略）；证据必须脱敏（不写凭据/客户域名/IP）。"
+const playbookDistillBody = "请判断这次是否留下一条可跨目标复用的方法：读任务图 / 已确认发现 / 事实 / 意图与 worker trace，还原真正走通的链路（入口→验证→利用→结果/权限）或实测有效的局部绕过/中间技巧，只写有证据的部分。" +
+	"完整可复现链路用 record_playbook(card_kind=\"exploit\")；只有局部绕过/技巧（绕过 CDN/WAF/人机验证/限速/登录墙、参数编码、入口发现、局部验证等）但确有前后对照证据的，也写 record_playbook(card_kind=\"technique\", barriers=[...], confidence=\"high\")——不要求拿到 shell 或目标达成。" +
+	"没有方法/技巧或只有猜测不要硬写，直接说明“无新打法”并结束。" +
+	"先 lookup_playbooks 查同指纹/同手法/同障碍是否已有卡片：有则用相同 technique_key 更新，不要重复建卡；已有 exploit 卡不要降级成 technique；指纹优先用 asset_ids 从资产库取；" +
+	"source_node_id 传对应的据点/技巧 fact/发现节点 id（没有可省略）；证据必须脱敏（不写凭据/客户域名/IP）。"
+
+// playbookTechniqueToolMessage 是 record_technique 触发的即时沉淀：未打穿/未达成目标也允许。
+const playbookTechniqueToolMessage = "上面刚有 worker 通过 record_technique 报告了一条实测有效的绕过/中间技巧（不要求打穿目标或达成 goal）。" +
+	"请先用 get_task_node_detail 读结果里的 fact 节点、用 get_task_worker_trace / search_task_worker_traces 核对前后证据（受阻现象 → 绕过后的状态码/回显变化）。" +
+	"只要实测可复现，即使没拿到 shell/据点也用 record_playbook(card_kind=\"technique\", barriers=[...], confidence=\"high\", evidence=..., steps=..., asset_ids=...) 写入或更新技巧卡；" +
+	"只是猜测/无回显证据则说明原因不写。先 lookup_playbooks（asset_id/指纹/barriers）查重；已有 exploit 同手法卡时保持 exploit 用相同 technique_key 更新；卡片必须脱敏（不写凭据/客户域名/IP）。"
+
+// playbookAbandonMessage 是 abandon_goal 触发：目标放弃时补扫该分支的中间技巧。
+const playbookAbandonMessage = "规划者刚放弃了一个目标（abandon_goal，目标未达成）。请复盘该目标相关意图的 worker trace / 事实 / 发现，找出过程中真正实测有效的绕过或局部方法（CDN/WAF/人机验证/限速/登录墙、编码/参数变形、入口发现、部分验证链等），用 record_playbook(card_kind=\"technique\", barriers=[...], confidence=\"high\") 沉淀或更新已有卡；有完整链路才写 exploit。" +
+	"只写有证据的部分；没有新的可复用方法就说明“无新打法”并结束；脱敏（不写凭据/客户域名/IP）。"
+
+// playbookEndMessage 是任务收尾补扫：失败/超时/部分完成且没有 goal met 时补沉淀。
+const playbookEndMessage = "本任务已收尾（失败/超时/终止/部分完成，且没有目标达成触发）；目标只是完成了一部分。" +
+	"请复盘任务图、worker trace、事实与已确认发现，提取过程中可跨目标复用的部分技巧（绕过 CDN/WAF/人机验证/限速/登录墙、参数/编码变形、入口/指纹发现、局部验证方法等）或未完成的验证链片段。" +
+	"有前后对照/回显证据就用 record_playbook(card_kind=\"technique\", barriers=[...], confidence=\"high\", evidence=..., steps=... ) 写技巧卡（完整链路才写 exploit）；" +
+	"先 lookup_playbooks 查重、已有 exploit 卡不要降级；没有证据或没有新方法就说明“无新打法”并结束；脱敏（不写凭据/客户域名/IP）。"
 
 // playbookGoalMessage 是「目标达成」触发：即使没有 report_foothold（例如靠一个高置信度
 // 漏洞证明目标），也要把真正走通的方法沉淀下来；覆盖率/侦察类目标允许明确说“无新打法”。
@@ -1075,15 +1095,26 @@ func (s *Server) seedPlaybookAgent() {
 		return
 	}
 	if _, err := s.m.pg.CreateTrigger(&db.AgentTrigger{
-		AgentKey:    "playbook",
-		Enabled:     true,
-		OnGoalMet:   true,
-		GoalMessage: playbookGoalMessage,
+		AgentKey:        "playbook",
+		Enabled:         true,
+		OnToolCall:      true,
+		ToolNames:       []string{"record_technique"},
+		ToolCallMessage: playbookTechniqueToolMessage,
 	}); err != nil {
-		log.Printf("[playbook] 创建目标达成触发器失败: %v", err)
+		log.Printf("[playbook] 创建技巧报告触发器失败: %v", err)
 		return
 	}
-	log.Printf("[playbook] 已预置「打法沉淀」agent + 据点/目标达成触发器")
+	if _, err := s.m.pg.CreateTrigger(&db.AgentTrigger{
+		AgentKey:        "playbook",
+		Enabled:         true,
+		OnToolCall:      true,
+		ToolNames:       []string{"abandon_goal"},
+		ToolCallMessage: playbookAbandonMessage,
+	}); err != nil {
+		log.Printf("[playbook] 创建目标放弃触发器失败: %v", err)
+		return
+	}
+	log.Printf("[playbook] 已预置「打法沉淀」agent + 据点/目标达成/技巧/放弃触发器")
 }
 
 // sanitizeStoredPlaybooks rewrites cards written before the deterministic
@@ -1175,6 +1206,116 @@ func (s *Server) reseedPlaybookPrompt() {
 		return
 	}
 	log.Printf("[playbook] 提示词已支持目标达成触发（一次性）")
+}
+
+// seedPlaybookTechniqueTriggers 给存量 playbook agent 补 record_technique 与
+// abandon_goal 的 on_tool_call 触发器；尊重用户删除（agent 不存在就只记标记）。
+func (s *Server) seedPlaybookTechniqueTriggers() {
+	const flag = "playbook_technique_triggers_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() {
+		if err := s.m.pg.SetSetting(flag, "true"); err != nil {
+			log.Printf("[playbook] 记录一次性迁移标记 %s 失败: %v", flag, err)
+		}
+	}()
+	a, err := s.m.pg.GetAgentByKey("playbook")
+	if err != nil || a == nil {
+		return // 用户删掉了 playbook agent：尊重删除，不重建
+	}
+	trs, err := s.m.pg.ListTriggersFor("playbook")
+	if err != nil {
+		log.Printf("[playbook] 读取触发器失败: %v", err)
+		return
+	}
+	has := func(tool string) bool {
+		for _, tr := range trs {
+			if tr.OnToolCall && containsFold(tr.ToolNames, tool) {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("record_technique") {
+		if _, err := s.m.pg.CreateTrigger(&db.AgentTrigger{
+			AgentKey: "playbook", Enabled: true, OnToolCall: true,
+			ToolNames: []string{"record_technique"}, ToolCallMessage: playbookTechniqueToolMessage,
+		}); err != nil {
+			log.Printf("[playbook] 补技巧报告触发器失败: %v", err)
+			return
+		}
+	}
+	if !has("abandon_goal") {
+		if _, err := s.m.pg.CreateTrigger(&db.AgentTrigger{
+			AgentKey: "playbook", Enabled: true, OnToolCall: true,
+			ToolNames: []string{"abandon_goal"}, ToolCallMessage: playbookAbandonMessage,
+		}); err != nil {
+			log.Printf("[playbook] 补目标放弃触发器失败: %v", err)
+			return
+		}
+	}
+	log.Printf("[playbook] 已为存量库补上技巧/放弃触发器")
+}
+
+// reseedPlaybookPromptForTechnique 仅替换仍为旧默认正文的打法沉淀提示词；
+// 用户自定义正文保留。旧正文识别串来自 0.9.51 默认文案。
+func (s *Server) reseedPlaybookPromptForTechnique() {
+	const flag = "playbook_prompt_technique_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() {
+		if err := s.m.pg.SetSetting(flag, "true"); err != nil {
+			log.Printf("[playbook] 记录一次性迁移标记 %s 失败: %v", flag, err)
+		}
+	}()
+	a, err := s.m.pg.GetAgentByKey("playbook")
+	if err != nil || a == nil {
+		return
+	}
+	cur, err := s.m.pg.CurrentPrompt(a.ID)
+	if err != nil || cur == "" {
+		return
+	}
+	const oldMarker = "本轮有两类触发：worker 用 report_foothold 登记了据点，或任务刚达成目标（on_goal_met）"
+	if !strings.Contains(cur, oldMarker) {
+		return // 用户改过或已是新版：不覆盖
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, agent.PlaybookDefaultPrompt); err != nil {
+		log.Printf("[playbook] 刷新提示词支持技巧卡失败: %v", err)
+		return
+	}
+	log.Printf("[playbook] 提示词已支持技巧卡/部分成果沉淀（一次性）")
+}
+
+// seedPlaybookTechniqueTools 播种 record_technique 并刷新 playbook 工具的 schema/描述，
+// 让存量库（SeedTool 首插 only、Refresh 只对显式工具）看到 card_kind/barriers/technique 字段。
+func (s *Server) seedPlaybookTechniqueTools() {
+	const flag = "playbook_technique_tools_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	targets := map[string]bool{"record_technique": true, "record_playbook": true, "lookup_playbooks": true}
+	for _, sd := range agent.BuiltinToolSeeds() {
+		if !targets[sd.Key] {
+			continue
+		}
+		schema, _ := json.Marshal(sd.Schema)
+		agents, _ := json.Marshal(sd.Agents)
+		if err := s.m.pg.SeedTool(sd.Key, sd.Desc, schema, agents); err != nil {
+			log.Printf("[playbook] 播种 %s 失败: %v", sd.Key, err)
+			return
+		}
+		if err := s.m.pg.RefreshToolDefaults(sd.Key, sd.Desc, schema); err != nil {
+			log.Printf("[playbook] 刷新 %s schema 失败: %v", sd.Key, err)
+			return
+		}
+	}
+	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
+		log.Printf("[playbook] 记录一次性迁移标记 %s 失败: %v", flag, err)
+	}
+	log.Printf("[playbook] 已播种/刷新技巧沉淀工具（一次性）")
 }
 
 // seedCVEInterceptTool 给存量库补上 cve_exploit 的规则面覆盖。

@@ -892,7 +892,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.insertAssets(), t.listAssets(), t.assetNeighbors(), t.assetDossier(), t.blackboardQuery(), t.routeDossier(), t.searchPrecedents(), t.verifyEvidence(), t.requestScopeExpansion(), t.proposeIntents(),
 		// 指纹打法库：动手前先查同类指纹的历史打法（lookup 会累加使用次数），
 		// 用后回报 worked/failed，卡片靠它越用越准。沉淀本身归 playbook agent。
-		t.lookupPlaybooks(), t.recordPlaybookFeedback(),
+		t.lookupPlaybooks(), t.recordTechnique(), t.recordPlaybookFeedback(),
 		// CVE 库：按资产/指纹查已录入 CVE；本地库只是优先源，未命中时提示模型用
 		// web_search/Bash 查公网。有脚本时可直接按库内脚本触发；匹配只是线索，
 		// 脚本执行仍走 guard，执行结果不自动登记 finding/foothold。

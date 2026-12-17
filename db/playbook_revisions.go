@@ -25,6 +25,8 @@ type PlaybookRevision struct {
 	Steps          string              `json:"steps"`
 	Evidence       string              `json:"evidence"`
 	Confidence     string              `json:"confidence"`
+	CardKind       string              `json:"card_kind,omitempty"`
+	Barriers       []string            `json:"barriers,omitempty"`
 	SourceTaskID   string              `json:"source_task_id,omitempty"`
 	SourceNodeID   int64               `json:"source_node_id,omitempty"`
 	SourceCompany  string              `json:"source_company,omitempty"`
@@ -34,17 +36,20 @@ type PlaybookRevision struct {
 }
 
 const playbookRevisionCols = `id, playbook_id, revision, fingerprint, fingerprint_key, technique_key,
-title, summary, COALESCE(steps,''), COALESCE(evidence,''), confidence, COALESCE(source_task_id,''),
+title, summary, COALESCE(steps,''), COALESCE(evidence,''), confidence,
+COALESCE(card_kind,'exploit'), COALESCE(barriers,'[]'::jsonb), COALESCE(source_task_id,''),
 source_node_id, COALESCE(source_company,''), status, archived_at, COALESCE(archived_by,'')`
 
 func scanPlaybookRevision(sc interface{ Scan(...any) error }) (*PlaybookRevision, error) {
 	var r PlaybookRevision
-	var raw []byte
+	var raw, rawBarriers []byte
 	if err := sc.Scan(&r.ID, &r.PlaybookID, &r.Revision, &raw, &r.FingerprintKey, &r.TechniqueKey,
-		&r.Title, &r.Summary, &r.Steps, &r.Evidence, &r.Confidence, &r.SourceTaskID,
+		&r.Title, &r.Summary, &r.Steps, &r.Evidence, &r.Confidence, &r.CardKind, &rawBarriers, &r.SourceTaskID,
 		&r.SourceNodeID, &r.SourceCompany, &r.Status, &r.ArchivedAt, &r.ArchivedBy); err != nil {
 		return nil, err
 	}
+	r.CardKind = NormalizePlaybookCardKind(r.CardKind)
+	r.Barriers = unmarshalPlaybookBarriers(rawBarriers)
 	_ = json.Unmarshal(raw, &r.Fingerprint)
 	return &r, nil
 }
@@ -78,9 +83,9 @@ func archivePlaybookByKeyTx(tx *sql.Tx, fingerprintKey, techniqueKey, by string)
 func archivePlaybookStmt(tx *sql.Tx, where string, arg any, by string) (int64, error) {
 	res, err := tx.Exec(`INSERT INTO attack_playbook_revisions
   (playbook_id, revision, fingerprint, fingerprint_key, technique_key, title, summary, steps, evidence,
-   confidence, source_task_id, source_node_id, source_company, status, archived_by)
+   confidence, card_kind, barriers, source_task_id, source_node_id, source_company, status, archived_by)
 SELECT id, revision, fingerprint, fingerprint_key, technique_key, title, summary, steps, evidence,
-       confidence, source_task_id, source_node_id, source_company, status, $2
+       confidence, card_kind, barriers, source_task_id, source_node_id, source_company, status, $2
 FROM attack_playbooks `+where, arg, by)
 	if err != nil {
 		return 0, err
@@ -156,14 +161,18 @@ WHERE id=$1 AND playbook_id=$2`, revisionID, playbookID)
 	rev.Steps = SanitizePlaybookText(rev.Steps, nil)
 	rev.Evidence = SanitizePlaybookText(rev.Evidence, nil)
 	rev.Fingerprint.PageTitle = SanitizePlaybookText(rev.Fingerprint.PageTitle, nil)
+	rev.CardKind = NormalizePlaybookCardKind(rev.CardKind)
+	rev.Barriers = NormalizePlaybookBarriers(rev.Barriers)
 	raw, _ := json.Marshal(rev.Fingerprint)
+	rawBarriers := marshalPlaybookBarriers(rev.Barriers)
 	updated, err := scanPlaybook(tx.QueryRow(`UPDATE attack_playbooks SET
   fingerprint=$2, fingerprint_key=$3, technique_key=$4, title=$5, summary=$6, steps=$7,
-  evidence=$8, confidence=$9, source_task_id=$10, source_node_id=$11, source_company=$12,
+  evidence=$8, confidence=$9, card_kind=$10, barriers=$11::jsonb,
+  source_task_id=$12, source_node_id=$13, source_company=$14,
   revision=revision+1, updated_at=now()
 WHERE id=$1
 RETURNING `+playbookCols, playbookID, string(raw), rev.Fingerprint.Key(), rev.TechniqueKey,
-		rev.Title, rev.Summary, rev.Steps, rev.Evidence, rev.Confidence,
+		rev.Title, rev.Summary, rev.Steps, rev.Evidence, rev.Confidence, rev.CardKind, rawBarriers,
 		rev.SourceTaskID, rev.SourceNodeID, rev.SourceCompany))
 	if err != nil {
 		var pgErr *pgconn.PgError

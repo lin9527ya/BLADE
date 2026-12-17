@@ -1211,6 +1211,10 @@ export interface Playbook {
   steps: string;
   evidence: string;
   confidence: "high" | "medium" | "low" | "";
+  /** exploit=完整利用链；technique=过程/绕过技巧（不要求打穿目标） */
+  card_kind?: "exploit" | "technique" | "";
+  /** technique 卡的障碍标签，如 waf / cdn / captcha / rate_limit */
+  barriers?: string[];
   source_task_id?: string;
   source_node_id?: number;
   source_company?: string;
@@ -1241,6 +1245,8 @@ export interface PlaybookRevision {
   steps: string;
   evidence: string;
   confidence: Playbook["confidence"];
+  card_kind?: Playbook["card_kind"];
+  barriers?: string[];
   source_task_id?: string;
   source_node_id?: number;
   source_company?: string;

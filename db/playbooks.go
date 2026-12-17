@@ -71,30 +71,34 @@ func (fp PlaybookFingerprint) Key() string {
 
 // Playbook 是一张打法卡片。
 type Playbook struct {
-	ID               int64               `json:"id"`
-	Fingerprint      PlaybookFingerprint `json:"fingerprint"`
-	FingerprintKey   string              `json:"fingerprint_key"`
-	TechniqueKey     string              `json:"technique_key"`
-	Title            string              `json:"title"`
-	Summary          string              `json:"summary"`
-	Steps            string              `json:"steps"`    // Markdown：完整打法
-	Evidence         string              `json:"evidence"` // 原始命令/请求/回显
-	Confidence       string              `json:"confidence"`
-	SourceTaskID     string              `json:"source_task_id,omitempty"`
-	SourceNodeID     int64               `json:"source_node_id,omitempty"`
-	SourceCompany    string              `json:"source_company,omitempty"`
-	Status           string              `json:"status"`
-	DeprecatedReason string              `json:"deprecated_reason,omitempty"`
-	Revision         int                 `json:"revision"`
-	Uses             int                 `json:"uses"`
-	Successes        int                 `json:"successes"`
-	Failures         int                 `json:"failures"`
-	LastOutcome      string              `json:"last_outcome,omitempty"`
-	LastNote         string              `json:"last_note,omitempty"`
-	LastUsedAt       *time.Time          `json:"last_used_at,omitempty"`
-	LastVerifiedAt   *time.Time          `json:"last_verified_at,omitempty"`
-	CreatedAt        time.Time           `json:"created_at"`
-	UpdatedAt        time.Time           `json:"updated_at"`
+	ID             int64               `json:"id"`
+	Fingerprint    PlaybookFingerprint `json:"fingerprint"`
+	FingerprintKey string              `json:"fingerprint_key"`
+	TechniqueKey   string              `json:"technique_key"`
+	Title          string              `json:"title"`
+	Summary        string              `json:"summary"`
+	Steps          string              `json:"steps"`    // Markdown：完整打法
+	Evidence       string              `json:"evidence"` // 原始命令/请求/回显
+	Confidence     string              `json:"confidence"`
+	// CardKind: exploit=完整利用链；technique=过程技巧（绕过/验证片段，不要求打穿目标）
+	CardKind string `json:"card_kind,omitempty"`
+	// Barriers 是 technique 卡的障碍标签（waf/cdn/captcha/rate_limit/auth/tls/other 等）
+	Barriers         []string   `json:"barriers,omitempty"`
+	SourceTaskID     string     `json:"source_task_id,omitempty"`
+	SourceNodeID     int64      `json:"source_node_id,omitempty"`
+	SourceCompany    string     `json:"source_company,omitempty"`
+	Status           string     `json:"status"`
+	DeprecatedReason string     `json:"deprecated_reason,omitempty"`
+	Revision         int        `json:"revision"`
+	Uses             int        `json:"uses"`
+	Successes        int        `json:"successes"`
+	Failures         int        `json:"failures"`
+	LastOutcome      string     `json:"last_outcome,omitempty"`
+	LastNote         string     `json:"last_note,omitempty"`
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`
+	LastVerifiedAt   *time.Time `json:"last_verified_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // PlaybookMatch 是一条带匹配分的卡片。
@@ -110,6 +114,142 @@ const (
 
 // PlaybookOutcomes 是 feedback 的封闭词表。
 var PlaybookOutcomes = []string{"worked", "failed", "inconclusive"}
+
+const (
+	PlaybookCardExploit   = "exploit"   // 完整利用链 / 已验证打法
+	PlaybookCardTechnique = "technique" // 过程技巧（绕过 CDN/WAF/人机验证/限速等，不要求打穿）
+)
+
+var playbookCardKinds = map[string]bool{PlaybookCardExploit: true, PlaybookCardTechnique: true}
+
+// ParsePlaybookCardKind 解析并校验卡片类型；空值默认 exploit，非法值报错。
+func ParsePlaybookCardKind(s string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(s))
+	if v == "" {
+		return PlaybookCardExploit, nil
+	}
+	switch v {
+	case PlaybookCardExploit, "exploit_chain", "full":
+		return PlaybookCardExploit, nil
+	case PlaybookCardTechnique, "trick", "bypass":
+		return PlaybookCardTechnique, nil
+	}
+	return "", fmt.Errorf("card_kind 必须是 exploit 或 technique（收到 %q）", s)
+}
+
+// NormalizePlaybookCardKind 归一卡片类型：空/非法按 exploit（DB 兼容默认）。
+func NormalizePlaybookCardKind(s string) string {
+	v := strings.ToLower(strings.TrimSpace(s))
+	switch v {
+	case PlaybookCardTechnique, "trick", "bypass":
+		return PlaybookCardTechnique
+	default:
+		return PlaybookCardExploit
+	}
+}
+
+var playbookBarrierAliases = map[string]string{
+	"waf": "waf", "防火墙": "waf", "web应用防火墙": "waf",
+	"cdn":     "cdn",
+	"captcha": "captcha", "人机验证": "captcha", "验证码": "captcha", "人机校验": "captcha",
+	"challenge": "captcha", "turnstile": "captcha", "hcaptcha": "captcha", "recaptcha": "captcha",
+	"rate_limit": "rate_limit", "rate-limit": "rate_limit", "ratelimit": "rate_limit",
+	"限速": "rate_limit", "限流": "rate_limit", "429": "rate_limit",
+	"auth": "auth", "login": "auth", "登录墙": "auth", "鉴权": "auth", "认证": "auth", "login_wall": "auth",
+	"tls": "tls", "ssl": "tls", "ja3": "tls", "tls_fingerprint": "tls",
+	"dns": "dns", "geo": "geo", "other": "other", "其他": "other", "其它": "other",
+}
+
+// NormalizePlaybookBarrier 归一单个障碍标签：小写、常见同义词归一、非法字符转 '-'。
+func NormalizePlaybookBarrier(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if v, ok := playbookBarrierAliases[s]; ok {
+		return v
+	}
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r >= 0x4e00 && r <= 0x9fff:
+			b.WriteRune(r)
+			lastDash = false
+		case r == '_' || r == '-' || r == '.' || r == ' ':
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('_')
+				lastDash = true
+			}
+		default:
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('_')
+				lastDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "_-.")
+	if out == "" {
+		return "other"
+	}
+	if _, ok := playbookBarrierAliases[out]; ok {
+		return playbookBarrierAliases[out]
+	}
+	if len([]rune(out)) > 40 {
+		out = string([]rune(out)[:40])
+	}
+	return out
+}
+
+// NormalizePlaybookBarriers 去空/去重/排序并限制数量（最多 12 个）；空输入返回空切片。
+func NormalizePlaybookBarriers(list []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		v := NormalizePlaybookBarrier(raw)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if len(out) >= 12 {
+			break
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func preparePlaybookKindBarriers(p *Playbook) (string, []string, error) {
+	kind, err := ParsePlaybookCardKind(p.CardKind)
+	if err != nil {
+		return "", nil, err
+	}
+	barriers := NormalizePlaybookBarriers(p.Barriers)
+	if kind == PlaybookCardTechnique && len(barriers) == 0 {
+		return "", nil, fmt.Errorf("card_kind=technique 至少给一个 barrier（如 waf/cdn/captcha/rate_limit/auth/tls/other）")
+	}
+	return kind, barriers, nil
+}
+
+func marshalPlaybookBarriers(barriers []string) string {
+	if barriers == nil {
+		barriers = []string{}
+	}
+	raw, _ := json.Marshal(barriers)
+	return string(raw)
+}
+
+func unmarshalPlaybookBarriers(raw []byte) []string {
+	out := []string{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	if out == nil {
+		out = []string{}
+	}
+	return out
+}
 
 func normalizePlaybookStatus(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -151,21 +291,24 @@ func NormalizeTechniqueKey(s string) string {
 }
 
 const playbookCols = `id, fingerprint, fingerprint_key, technique_key, title, summary,
-COALESCE(steps,''), COALESCE(evidence,''), confidence, COALESCE(source_task_id,''), source_node_id,
+COALESCE(steps,''), COALESCE(evidence,''), confidence, COALESCE(card_kind,'exploit'), COALESCE(barriers,'[]'::jsonb),
+COALESCE(source_task_id,''), source_node_id,
 COALESCE(source_company,''), status, COALESCE(deprecated_reason,''), revision, uses, successes,
 failures, COALESCE(last_outcome,''), COALESCE(last_note,''), last_used_at, last_verified_at,
 created_at, updated_at`
 
 func scanPlaybook(sc interface{ Scan(...any) error }) (*Playbook, error) {
 	var p Playbook
-	var raw []byte
+	var raw, rawBarriers []byte
 	var lastUsed, lastVerified sql.NullTime
 	if err := sc.Scan(&p.ID, &raw, &p.FingerprintKey, &p.TechniqueKey, &p.Title, &p.Summary,
-		&p.Steps, &p.Evidence, &p.Confidence, &p.SourceTaskID, &p.SourceNodeID, &p.SourceCompany,
+		&p.Steps, &p.Evidence, &p.Confidence, &p.CardKind, &rawBarriers, &p.SourceTaskID, &p.SourceNodeID, &p.SourceCompany,
 		&p.Status, &p.DeprecatedReason, &p.Revision, &p.Uses, &p.Successes, &p.Failures,
 		&p.LastOutcome, &p.LastNote, &lastUsed, &lastVerified, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
+	p.CardKind = NormalizePlaybookCardKind(p.CardKind)
+	p.Barriers = unmarshalPlaybookBarriers(rawBarriers)
 	_ = json.Unmarshal(raw, &p.Fingerprint)
 	if lastUsed.Valid {
 		p.LastUsedAt = &lastUsed.Time
@@ -207,7 +350,12 @@ func (s *AssetStore) UpsertPlaybookWithTerms(p Playbook, terms []string) (*Playb
 	if confidence == "" {
 		confidence = "high"
 	}
+	cardKind, barriers, err := preparePlaybookKindBarriers(&p)
+	if err != nil {
+		return nil, false, err
+	}
 	raw, _ := json.Marshal(fp)
+	rawBarriers := marshalPlaybookBarriers(barriers)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, false, err
@@ -224,8 +372,8 @@ func (s *AssetStore) UpsertPlaybookWithTerms(p Playbook, terms []string) (*Playb
 	row := tx.QueryRow(`
 INSERT INTO attack_playbooks
   (fingerprint, fingerprint_key, technique_key, title, summary, steps, evidence, confidence,
-   source_task_id, source_node_id, source_company)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+   card_kind, barriers, source_task_id, source_node_id, source_company)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13)
 ON CONFLICT (fingerprint_key, technique_key) DO UPDATE SET
   fingerprint      = EXCLUDED.fingerprint,
   title            = EXCLUDED.title,
@@ -233,6 +381,9 @@ ON CONFLICT (fingerprint_key, technique_key) DO UPDATE SET
   steps            = EXCLUDED.steps,
   evidence         = CASE WHEN EXCLUDED.evidence <> '' THEN EXCLUDED.evidence ELSE attack_playbooks.evidence END,
   confidence       = EXCLUDED.confidence,
+  card_kind        = CASE WHEN attack_playbooks.card_kind = 'exploit' OR EXCLUDED.card_kind = 'exploit'
+                          THEN 'exploit' ELSE 'technique' END,
+  barriers         = CASE WHEN EXCLUDED.barriers <> '[]'::jsonb THEN EXCLUDED.barriers ELSE attack_playbooks.barriers END,
   source_task_id   = CASE WHEN EXCLUDED.source_task_id <> '' THEN EXCLUDED.source_task_id ELSE attack_playbooks.source_task_id END,
   source_node_id   = CASE WHEN EXCLUDED.source_node_id <> 0 THEN EXCLUDED.source_node_id ELSE attack_playbooks.source_node_id END,
   source_company   = CASE WHEN EXCLUDED.source_company <> '' THEN EXCLUDED.source_company ELSE attack_playbooks.source_company END,
@@ -241,18 +392,20 @@ ON CONFLICT (fingerprint_key, technique_key) DO UPDATE SET
   updated_at       = now()
 RETURNING `+playbookCols+`, (xmax = 0) AS inserted`,
 		string(raw), key, tech, title, summary, steps, strings.TrimSpace(p.Evidence), confidence,
-		strings.TrimSpace(p.SourceTaskID), p.SourceNodeID, strings.TrimSpace(p.SourceCompany))
+		cardKind, rawBarriers, strings.TrimSpace(p.SourceTaskID), p.SourceNodeID, strings.TrimSpace(p.SourceCompany))
 
 	var p2 Playbook
-	var rawFP []byte
+	var rawFP, rawBarriersOut []byte
 	var lastUsed, lastVerified sql.NullTime
 	var inserted bool
 	if err := row.Scan(&p2.ID, &rawFP, &p2.FingerprintKey, &p2.TechniqueKey, &p2.Title, &p2.Summary,
-		&p2.Steps, &p2.Evidence, &p2.Confidence, &p2.SourceTaskID, &p2.SourceNodeID, &p2.SourceCompany,
+		&p2.Steps, &p2.Evidence, &p2.Confidence, &p2.CardKind, &rawBarriersOut, &p2.SourceTaskID, &p2.SourceNodeID, &p2.SourceCompany,
 		&p2.Status, &p2.DeprecatedReason, &p2.Revision, &p2.Uses, &p2.Successes, &p2.Failures,
 		&p2.LastOutcome, &p2.LastNote, &lastUsed, &lastVerified, &p2.CreatedAt, &p2.UpdatedAt, &inserted); err != nil {
 		return nil, false, err
 	}
+	p2.CardKind = NormalizePlaybookCardKind(p2.CardKind)
+	p2.Barriers = unmarshalPlaybookBarriers(rawBarriersOut)
 	_ = json.Unmarshal(rawFP, &p2.Fingerprint)
 	if lastUsed.Valid {
 		p2.LastUsedAt = &lastUsed.Time
@@ -287,15 +440,20 @@ func (s *AssetStore) CreateImportedPlaybook(p Playbook) (*Playbook, bool, error)
 	if title == "" || steps == "" {
 		return nil, false, fmt.Errorf("title 与 steps 必填")
 	}
+	cardKind, barriers, err := preparePlaybookKindBarriers(&p)
+	if err != nil {
+		return nil, false, err
+	}
 	raw, _ := json.Marshal(fp)
+	rawBarriers := marshalPlaybookBarriers(barriers)
 	row := s.db.QueryRow(`
 INSERT INTO attack_playbooks
   (fingerprint, fingerprint_key, technique_key, title, summary, steps, evidence, confidence,
-   source_task_id, source_node_id, source_company)
-VALUES ($1,$2,$3,$4,$5,$6,$7,'low','',0,'')
+   card_kind, barriers, source_task_id, source_node_id, source_company)
+VALUES ($1,$2,$3,$4,$5,$6,$7,'low',$8,$9::jsonb,'',0,'')
 ON CONFLICT (fingerprint_key, technique_key) DO NOTHING
 RETURNING `+playbookCols,
-		string(raw), key, tech, title, strings.TrimSpace(p.Summary), steps, strings.TrimSpace(p.Evidence))
+		string(raw), key, tech, title, strings.TrimSpace(p.Summary), steps, strings.TrimSpace(p.Evidence), cardKind, rawBarriers)
 	out, err := scanPlaybook(row)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
@@ -340,7 +498,12 @@ func (s *AssetStore) UpdatePlaybookWithTerms(id int64, p Playbook, terms []strin
 	if confidence == "" {
 		confidence = "high"
 	}
+	cardKind, barriers, err := preparePlaybookKindBarriers(&p)
+	if err != nil {
+		return nil, err
+	}
 	raw, _ := json.Marshal(fp)
+	rawBarriers := marshalPlaybookBarriers(barriers)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -359,10 +522,11 @@ func (s *AssetStore) UpdatePlaybookWithTerms(id int64, p Playbook, terms []strin
 	out, err := scanPlaybook(tx.QueryRow(`
 UPDATE attack_playbooks SET
   fingerprint=$2, fingerprint_key=$3, technique_key=$4, title=$5, summary=$6,
-  steps=$7, evidence=$8, confidence=$9, revision=revision+1, updated_at=now()
+  steps=$7, evidence=$8, confidence=$9, card_kind=$10, barriers=$11::jsonb,
+  revision=revision+1, updated_at=now()
 WHERE id=$1
 RETURNING `+playbookCols,
-		id, string(raw), key, tech, title, summary, steps, strings.TrimSpace(p.Evidence), confidence))
+		id, string(raw), key, tech, title, summary, steps, strings.TrimSpace(p.Evidence), confidence, cardKind, rawBarriers))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -391,10 +555,12 @@ func (s *AssetStore) GetPlaybook(id int64) (*Playbook, error) {
 
 // PlaybookFilter 是列表查询条件（打法库页面）。
 type PlaybookFilter struct {
-	Q      string
-	Status string
-	Limit  int
-	Offset int
+	Q       string
+	Status  string
+	Kind    string // "" 全部 | exploit | technique
+	Barrier string // technique 障碍标签（如 waf / captcha）
+	Limit   int
+	Offset  int
 }
 
 // ListPlaybooks 返回卡片列表与总数。
@@ -405,10 +571,18 @@ func (s *AssetStore) ListPlaybooks(f PlaybookFilter) ([]*Playbook, int, error) {
 		args = append(args, st)
 		where = append(where, fmt.Sprintf("status=$%d", len(args)))
 	}
+	if k := strings.ToLower(strings.TrimSpace(f.Kind)); playbookCardKinds[k] {
+		args = append(args, k)
+		where = append(where, fmt.Sprintf("card_kind=$%d", len(args)))
+	}
+	if b := NormalizePlaybookBarrier(f.Barrier); b != "" {
+		args = append(args, b)
+		where = append(where, fmt.Sprintf("barriers ? $%d", len(args)))
+	}
 	if q := strings.TrimSpace(f.Q); q != "" {
 		args = append(args, "%"+q+"%")
-		where = append(where, fmt.Sprintf("(title ILIKE $%d OR summary ILIKE $%d OR steps ILIKE $%d OR fingerprint::text ILIKE $%d)",
-			len(args), len(args), len(args), len(args)))
+		where = append(where, fmt.Sprintf("(title ILIKE $%d OR summary ILIKE $%d OR steps ILIKE $%d OR technique_key ILIKE $%d OR barriers::text ILIKE $%d OR fingerprint::text ILIKE $%d)",
+			len(args), len(args), len(args), len(args), len(args), len(args)))
 	}
 	var total int
 	if err := s.db.QueryRow(`SELECT count(*) FROM attack_playbooks WHERE `+strings.Join(where, " AND "), args...).Scan(&total); err != nil {
@@ -720,6 +894,11 @@ func rankMatches(out []PlaybookMatch) {
 		if out[i].Score != out[j].Score {
 			return out[i].Score > out[j].Score
 		}
+		// 同分优先完整打法（exploit）；技巧卡不抢占完整链路的先验位置。
+		ei, ej := out[i].CardKind != PlaybookCardTechnique, out[j].CardKind != PlaybookCardTechnique
+		if ei != ej {
+			return ei
+		}
 		ri, rj := playbookSuccessRate(&out[i].Playbook), playbookSuccessRate(&out[j].Playbook)
 		if ri != rj {
 			return ri > rj
@@ -775,6 +954,81 @@ func (s *AssetStore) MatchPlaybooks(fp PlaybookFingerprint, limit int) ([]Playbo
 		if score := scorePlaybook(p, sig); score > 0 {
 			out = append(out, PlaybookMatch{Playbook: *p, Score: score})
 		}
+	}
+	rankMatches(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// MatchTechniquePlaybooks 按障碍标签/关键词/技术栈检索活跃的「技巧卡」。
+// 与指纹匹配不同：过程技巧（WAF/CDN/人机验证绕过等）可能没有强 favicon/技术指纹，
+// 只要有 barrier 或关键词命中即可作为先验；结果按 barrier 命中数、技术栈重合度、
+// 成功率、最近验证时间排序。
+func (s *AssetStore) MatchTechniquePlaybooks(barriers []string, q string, technologies []string, limit int) ([]PlaybookMatch, error) {
+	if limit <= 0 || limit > 20 {
+		limit = 5
+	}
+	wantBarriers := NormalizePlaybookBarriers(barriers)
+	q = strings.ToLower(strings.TrimSpace(q))
+	wantTechs := map[string]bool{}
+	for _, t := range technologies {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t != "" {
+			wantTechs[t] = true
+		}
+	}
+	if len(wantBarriers) == 0 && q == "" && len(wantTechs) == 0 {
+		return nil, nil
+	}
+	wantBarrierSet := map[string]bool{}
+	for _, b := range wantBarriers {
+		wantBarrierSet[b] = true
+	}
+	cards, err := s.loadActivePlaybooks(500)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlaybookMatch, 0, limit)
+	for _, p := range cards {
+		if p.CardKind != PlaybookCardTechnique {
+			continue
+		}
+		score := 0
+		for _, b := range p.Barriers {
+			if wantBarrierSet[b] {
+				score += 30
+			}
+		}
+		if len(wantTechs) > 0 {
+			fpTechs := p.Fingerprint.Normalize().Technologies
+			for _, t := range fpTechs {
+				if !wantTechs[t] {
+					continue
+				}
+				if genericTechnologies[t] {
+					score += 5
+				} else {
+					score += 15
+				}
+			}
+		}
+		if q != "" {
+			hay := strings.ToLower(p.Title + "\n" + p.Summary + "\n" + p.Steps + "\n" + p.TechniqueKey + "\n" + strings.Join(p.Barriers, " "))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+			score += 10
+		}
+		if len(wantBarriers) > 0 && score < 30 && q == "" {
+			// 指定了 barrier 时，没有 barrier 命中的技巧卡不要混入。
+			continue
+		}
+		if score <= 0 {
+			continue
+		}
+		out = append(out, PlaybookMatch{Playbook: *p, Score: score})
 	}
 	rankMatches(out)
 	if len(out) > limit {

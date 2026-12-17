@@ -1247,9 +1247,9 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 				lines = append(lines, renderPlaybookLine(m))
 			}
 			out["matching_playbooks"] = lines
-			out["matching_playbooks_note"] = "以上是历史【已打穿】目标沉淀的同类打法（全局指纹库，只读）。" +
-				"先确认目标指纹与卡片一致，再用 lookup_playbooks 取完整步骤快速验证；" +
-				"历史命中不代表目标一定有洞，仍要实际触发。用完用 record_playbook_feedback 回报 worked/failed。"
+			out["matching_playbooks_note"] = "以上是历史沉淀的同类完整打法（exploit）与过程技巧（technique，标 [技巧]）卡片（全局指纹库，只读）。" +
+				"先确认目标指纹/障碍与卡片一致，再用 lookup_playbooks 取步骤快速验证（查绕过技巧可传 barriers/q）；" +
+				"历史命中不代表目标一定有洞，仍要实际触发；技巧卡不是完整利用链。用完用 record_playbook_feedback 回报 worked/failed。"
 		}
 	}
 	// CVE 库：按本任务范围内资产的指纹/产品/版本匹配。与打法库一样是**线索**，

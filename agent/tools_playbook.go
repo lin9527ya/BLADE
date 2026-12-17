@@ -85,11 +85,18 @@ func renderPlaybookLine(m db.PlaybookMatch) string {
 	if total := m.Successes + m.Failures; total > 0 {
 		stats = fmt.Sprintf("成功 %d/%d", m.Successes, total)
 	}
-	line := fmt.Sprintf("[打法 #%d] %s", m.ID, clipKnowledge(m.Title, 80))
+	label := fmt.Sprintf("[打法 #%d]", m.ID)
+	if m.CardKind == db.PlaybookCardTechnique {
+		label = fmt.Sprintf("[技巧 #%d]", m.ID)
+	}
+	line := label + " " + clipKnowledge(m.Title, 80)
 	if len(fpParts) > 0 {
 		line += "（指纹 " + strings.Join(fpParts, " · ") + " · " + stats + "）"
 	} else {
 		line += "（" + stats + "）"
+	}
+	if len(m.Barriers) > 0 {
+		line += " [障碍 " + strings.Join(m.Barriers, "/") + "]"
 	}
 	if m.Summary != "" {
 		line += " — " + clipKnowledge(m.Summary, 120)
@@ -128,29 +135,40 @@ func (t *ToolSet) playbookBriefForIntent(intent *db.Node) string {
 	}
 	m := matches[0]
 	total := m.Successes + m.Failures
-	body := fmt.Sprintf("[打法 #%d] %s（技术 %s · 成功 %d/%d）\n%s",
-		m.ID, clipKnowledge(m.Title, 80), m.TechniqueKey, m.Successes, total, clipBlock(m.Steps, 1800))
-	return "\n\n【同族打法（代码持有守则）】\n" +
-		"下面这张卡片是同类指纹目标上验证过的打法。**先确认确实是同一族**（同产品/同版本/同入口形态）再套用；不是同一族就当新目标，不要硬套——套错比不套更贵。\n" +
+	label := fmt.Sprintf("[打法 #%d]", m.ID)
+	guard := "下面这张卡片是同类指纹目标上验证过的打法。**先确认确实是同一族**（同产品/同版本/同入口形态）再套用；不是同一族就当新目标，不要硬套——套错比不套更贵。"
+	if m.CardKind == db.PlaybookCardTechnique {
+		label = fmt.Sprintf("[技巧 #%d]", m.ID)
+		guard = "下面这张是同类场景下的**过程技巧卡**（不是完整利用链）。先核对当前障碍/指纹/现象是否一致，再按步骤验证；不要把局部绕过当成已打穿的完整打法。"
+	}
+	head := fmt.Sprintf("%s %s（技术 %s · 成功 %d/%d）", label, clipKnowledge(m.Title, 80), m.TechniqueKey, m.Successes, total)
+	if len(m.Barriers) > 0 {
+		head = fmt.Sprintf("%s %s（技术 %s · 障碍 %s · 成功 %d/%d）", label, clipKnowledge(m.Title, 80), m.TechniqueKey, strings.Join(m.Barriers, "/"), m.Successes, total)
+	}
+	body := head + "\n" + clipBlock(m.Steps, 1800)
+	return "\n\n【同族打法（代码持有守则）】\n" + guard + "\n" +
 		FenceUntrusted("打法卡片", body) +
 		"\n用完后用 record_playbook_feedback 回报 worked/failed/inconclusive（带 playbook_id），卡片靠成功率排序。"
 }
 
-// lookupPlaybooks 按资产 id 或指纹检索匹配的历史打法。
+// lookupPlaybooks 按资产 id 或指纹检索匹配的历史打法，并可按障碍/关键词检索过程技巧卡。
 func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 	return readTool("lookup_playbooks",
-		"查【指纹打法库】：遇到可识别的技术栈/CMS/中间件/登录口时，先看历史上有没有在同类指纹上打穿过的打法，再决定怎么验证。\n"+
-			"优先传 asset_id（平台从资产库取真实指纹）；没有资产时可直接传 technologies/favicon_mmh3/service_name/port。\n"+
-			"返回按匹配度排序的卡片（含完整步骤与来源）。**先确认指纹仍然匹配**，再按步骤验证；用完用 record_playbook_feedback 回报结果。\n"+
-			"它是先验不是结论：历史打法命中不等于目标一定有洞，仍要实际触发。",
+		"查【指纹打法库】：遇到可识别的技术栈/CMS/中间件/登录口时，先看历史上有没有在同类指纹上打穿过的完整打法；遇到 WAF/CDN/人机验证/限速等障碍时，传 barriers（如 [\"waf\"]）或 q 查同类绕过技巧卡。\n"+
+			"优先传 asset_id（平台从资产库取真实指纹）；没有资产时可直接传 technologies/favicon_mmh3/service_name/port，或只传 barriers/q 查技巧卡。\n"+
+			"返回 fingerprint、matches（按指纹匹配的卡片，含 card_kind/barriers）与 technique_matches（按 barrier/q 匹配的技巧卡）。**先确认指纹/障碍仍然匹配**，再按步骤验证；用完用 record_playbook_feedback 回报结果。\n"+
+			"它是先验不是结论：历史打法命中不等于目标一定有洞/仍可绕过，仍要实际触发；完整打法（exploit）与过程技巧（technique）不要混用。",
 		obj(map[string]any{
 			"asset_id":     idp("资产 id（优先；平台从该资产读 technologies/favicon/port 等指纹）"),
 			"technologies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "技术栈（可选，如 [\"wordpress\",\"php\"]）"},
 			"favicon_mmh3": str("favicon MMH3 哈希（可选，最强信号）"),
 			"service_name": str("服务名（可选，如 http/https/ssh）"),
-			"port":         intp("端口（可选）"),
+			"port":         intp("端口（可选，如 443）"),
 			"page_title":   str("页面标题（可选，弱信号）"),
-			"limit":        intp("返回上限，默认 3"),
+			"barriers":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "障碍标签（可选）：waf/cdn/captcha/rate_limit/auth/tls/other 等；用于匹配技巧卡"},
+			"q":            str("关键词（可选）：在技巧卡标题/摘要/步骤/手法键中搜索，例如 \"cloudflare\" / \"编码绕过\""),
+			"kind":         str("可选过滤：exploit=只看完整打法，technique=只看技巧卡"),
+			"limit":        intp("返回上限，默认 3（每类最多该值）"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {
@@ -163,10 +181,17 @@ func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 				ServiceName  string          `json:"service_name"`
 				Port         int             `json:"port"`
 				PageTitle    string          `json:"page_title"`
+				Barriers     []string        `json:"barriers"`
+				Q            string          `json:"q"`
+				Kind         string          `json:"kind"`
 				Limit        int             `json:"limit"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			kindFilter := strings.ToLower(strings.TrimSpace(a.Kind))
+			if kindFilter != "" && kindFilter != db.PlaybookCardExploit && kindFilter != db.PlaybookCardTechnique {
+				return actool.Errorf("kind 只能是 exploit 或 technique"), nil
 			}
 			fp := db.PlaybookFingerprint{
 				Technologies: a.Technologies, FaviconMMH3: a.FaviconMMH3,
@@ -196,22 +221,65 @@ func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 				}
 			}
 			fp = fp.Normalize()
-			if len(fp.Technologies) == 0 && fp.FaviconMMH3 == "" && fp.ServiceName == "" {
-				return actool.Errorf("没有可用的指纹：传 asset_id，或至少给 technologies/favicon_mmh3/service_name 之一"), nil
+			barriers := db.NormalizePlaybookBarriers(a.Barriers)
+			q := strings.TrimSpace(a.Q)
+			hasFP := len(fp.Technologies) > 0 || fp.FaviconMMH3 != "" || fp.ServiceName != ""
+			if !hasFP && len(barriers) == 0 && q == "" {
+				return actool.Errorf("没有可用的查询条件：传 asset_id，或至少给 technologies/favicon_mmh3/service_name 之一；查绕过技巧可传 barriers 或 q"), nil
 			}
-			matches, err := t.as.MatchPlaybooks(fp, a.Limit)
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
+			limit := a.Limit
+			if limit <= 0 {
+				limit = 3
 			}
-			ids := make([]int64, 0, len(matches))
+			matches := []db.PlaybookMatch{}
+			var err error
+			if hasFP {
+				matches, err = t.as.MatchPlaybooks(fp, limit)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if kindFilter != "" {
+					filtered := matches[:0]
+					for _, m := range matches {
+						if (kindFilter == db.PlaybookCardTechnique) == (m.CardKind == db.PlaybookCardTechnique) {
+							filtered = append(filtered, m)
+						}
+					}
+					matches = filtered
+				}
+			}
+			techniqueMatches := []db.PlaybookMatch{}
+			if len(barriers) > 0 || q != "" || kindFilter == db.PlaybookCardTechnique {
+				techniqueMatches, err = t.as.MatchTechniquePlaybooks(barriers, q, fp.Technologies, limit)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
+			ids := make([]int64, 0, len(matches)+len(techniqueMatches))
+			seen := map[int64]bool{}
 			for _, m := range matches {
-				ids = append(ids, m.ID)
+				if !seen[m.ID] {
+					seen[m.ID] = true
+					ids = append(ids, m.ID)
+				}
 			}
-			t.as.TouchPlaybookUses(ids) // 命中即计一次"被检索"，页面的使用次数靠它
+			for _, m := range techniqueMatches {
+				if !seen[m.ID] {
+					seen[m.ID] = true
+					ids = append(ids, m.ID)
+				}
+			}
+			if len(ids) > 0 {
+				t.as.TouchPlaybookUses(ids)
+			}
 			out := map[string]any{
 				"fingerprint": fp, "matches": matches, "count": len(matches),
-				"note": "匹配只是先验：先确认目标指纹与卡片一致，再按 steps 实际验证；" +
+				"technique_matches": techniqueMatches, "technique_count": len(techniqueMatches),
+				"note": "匹配只是先验：先确认目标指纹/障碍与卡片一致，再按 steps 实际验证（完整打法 exploit 与过程技巧 technique 分开看）；" +
 					"验证后用 record_playbook_feedback 回报 worked/failed/inconclusive。空结果不代表目标安全。",
+			}
+			if len(barriers) > 0 {
+				out["barriers"] = barriers
 			}
 			if assetView != nil {
 				out["asset"] = assetView
@@ -223,18 +291,21 @@ func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 // recordPlaybook 沉淀一张打法卡片。
 func (t *ToolSet) recordPlaybook() actool.CoreTool {
 	return writeTool("record_playbook",
-		"把一次**真实打穿**沉淀成可复用的打法卡片：目标指纹 + 攻击手法 + 完整步骤 + 证据。\n"+
-			"只有 confidence=high（拿到 shell/会话、当场可复现）才收；未确认的不写。\n"+
-			"指纹优先由 asset_ids 从资产库取（不要凭空写技术栈）。同 (指纹, 手法) 会更新已有卡片而不是重复创建。\n"+
+		"把一次真实可复用的方法沉淀成打法卡片：目标指纹 + 攻击手法 + 步骤 + 证据。\n"+
+			"card_kind=exploit（默认）记录完整利用链；card_kind=technique 记录过程技巧（绕过 CDN/WAF/人机验证/限速/登录墙、参数编码/入口发现/局部验证等，**不要求打穿目标或拿到 shell**），technique 必须给 barriers。\n"+
+			"confidence 必须 high：指本任务内实测可复现（完整链路，或有前后对照回显/请求证据的绕过/验证技巧），不要求拿到 shell；只是猜测/未复验（medium/low）不写。\n"+
+			"指纹优先由 asset_ids 从资产库取（不要凭空写技术栈）。同 (指纹, 手法) 会更新已有卡片而不是重复创建；已有 exploit 卡不会被 technique 覆盖降级。\n"+
 			"**脱敏**：不写凭据、token、cookie、客户域名/IP、人员信息；主机名用占位符，路径与 payload 可保留。\n"+
-			"步骤要能换一个同指纹的目标照着做：识别线索 → 验证 → 利用 → 落地 → 提权/横向 → 坑与失败分支。",
+			"步骤要能换一个同指纹/同场景的目标照着做：识别线索/障碍 → 验证 → 利用/绕过 → 落地/结果 → 坑与失败分支。",
 		obj(map[string]any{
-			"title":         str("打法名（一句话，如「WordPress + WP File Manager 插件 → 未授权上传 getshell」）"),
+			"title":         str("打法名（一句话，如「WordPress + WP File Manager 插件 → 未授权上传 getshell」或「Cloudflare 5 秒盾 → 编码绕过」）"),
 			"summary":       str("一行式：适用条件 + 效果"),
+			"card_kind":     str("exploit（完整利用链，默认）| technique（过程/绕过技巧，不要求打穿目标）"),
+			"barriers":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "障碍标签（technique 必填至少一个）：waf/cdn/captcha/rate_limit/auth/tls/other"},
 			"technique_key": str("手法 slug（如 shiro-rememberme-deser）；留空由 title 归一，用于去重"),
-			"steps":         str("完整步骤（Markdown）：识别线索→验证→利用→落地→提权/横向→坑/失败分支"),
-			"evidence":      str("原始证据（必填）：证明本次真实打穿的命令/请求与关键回显（脱敏后）"),
-			"confidence":    str("必须 high（本次真实拿到据点、可复现）；medium/low 不收"),
+			"steps":         str("完整步骤（Markdown）：识别线索/障碍→验证→利用/绕过→落地/结果→提权/横向→坑/失败分支"),
+			"evidence":      str("原始证据（必填）：证明本次真实走通/绕过成功的命令/请求与关键回显（脱敏后）；技巧卡写明前后对照"),
+			"confidence":    str("必须 high（本次实测可复现的证据；不要求拿到 shell）；medium/low 不收"),
 			"fingerprint": map[string]any{
 				"type": "object", "description": playbookFingerprintSchemaDesc,
 				"properties": map[string]any{
@@ -257,6 +328,8 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 			var a struct {
 				Title         string                 `json:"title"`
 				Summary       string                 `json:"summary"`
+				CardKind      string                 `json:"card_kind"`
+				Barriers      []string               `json:"barriers"`
 				TechniqueKey  string                 `json:"technique_key"`
 				Steps         string                 `json:"steps"`
 				Evidence      string                 `json:"evidence"`
@@ -271,10 +344,18 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			if db.NormalizeConfidence(a.Confidence) != db.ConfidenceHigh {
-				return actool.Errorf("confidence 必须是 high：只沉淀真实打穿、可复现的打法"), nil
+				return actool.Errorf("confidence 必须是 high：只沉淀本次实测可复现（有请求/命令/回显证据）的方法，不要求拿到 shell"), nil
 			}
 			if strings.TrimSpace(a.Evidence) == "" {
-				return actool.Errorf("evidence 必填：给出证明本次真实打穿的命令/请求与关键回显"), nil
+				return actool.Errorf("evidence 必填：给出证明本次真实走通/绕过成功的命令/请求与关键回显"), nil
+			}
+			cardKind, err := db.ParsePlaybookCardKind(a.CardKind)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			barriers := db.NormalizePlaybookBarriers(a.Barriers)
+			if cardKind == db.PlaybookCardTechnique && len(barriers) == 0 {
+				return actool.Errorf("card_kind=technique 需要至少一个 barriers（如 waf/cdn/captcha/rate_limit/auth/tls/other）"), nil
 			}
 			ids := pidList(a.AssetIDs)
 			fp := a.Fingerprint.Normalize()
@@ -324,6 +405,7 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 			card := db.Playbook{
 				Fingerprint: fp, TechniqueKey: a.TechniqueKey, Title: a.Title, Summary: a.Summary,
 				Steps: a.Steps, Evidence: a.Evidence, Confidence: db.ConfidenceHigh,
+				CardKind: cardKind, Barriers: barriers,
 				SourceTaskID: sourceTask, SourceNodeID: pid(a.SourceNodeID), SourceCompany: company,
 			}
 			redacted := db.SanitizePlaybookFields(&card, terms)
@@ -334,9 +416,97 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 			return jsonResult(map[string]any{
 				"playbook_id": saved.ID, "inserted": inserted, "revision": saved.Revision,
 				"fingerprint": saved.Fingerprint, "technique_key": saved.TechniqueKey,
+				"card_kind": saved.CardKind, "barriers": saved.Barriers,
 				"redacted": redacted,
 				"note": "已入打法库（全局）。同一指纹/手法再次沉淀会更新这张卡而不是重复创建；" +
 					"敏感信息已由落库层自动脱敏，旧版本可从卡片历史恢复。",
+			})
+		})
+}
+
+// recordTechnique 让 worker 在**未打穿目标**时也能即时上报一条实测有效的绕过/中间技巧。
+// 它只写一条 observation fact（不直接写打法卡，也不带 capability enables），由调度层的
+// on_tool_call 触发器唤醒 playbook agent 核对 trace 后再用 record_playbook 沉淀。
+func (t *ToolSet) recordTechnique() actool.CoreTool {
+	return t.writeExpTool("record_technique",
+		"记录一条**中途得来的可复用技巧**（不要求打穿目标、不要求拿到 shell 或达成 goal）：绕过 CDN/WAF/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证方法等。\n"+
+			"调用后平台会唤醒打法沉淀 agent 核对执行过程并沉淀为技巧卡（card_kind=technique）。只要本次实测确实绕过成功或取得可观测进展就立即上报，不要因为还没拿下目标而丢掉。\n"+
+			"只报真实观察到的：必须给 evidence（前后对照请求/命令/关键回显）与 steps；只是猜测/未验证不要报。一条技巧只报一次，已有技巧不要重复报。",
+		obj(map[string]any{
+			"title":         str("【必填】一句话技巧名（如「Cloudflare 拦截 → 换编码后绕过」）"),
+			"barriers":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "【必填】障碍标签：waf/cdn/captcha/rate_limit/auth/tls/other（可多个）"},
+			"technique_key": str("可选：手法 slug，同一技巧去重用"),
+			"summary":       str("可选：一行适用条件 + 效果"),
+			"before":        str("可选：被拦截/受阻时的现象（状态码/页面/规则回显）"),
+			"after":         str("可选：绕过后的可观测变化（状态码/正文/头/可访问资源）"),
+			"steps":         str("【必填】怎么绕过的可复用步骤"),
+			"evidence":      str("【必填】前后对照的原始证据：请求/命令与关键回显"),
+			"asset_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选）"},
+			"intent_id":     idp("当前意图 id（你领到的意图；默认取当前运行意图）"),
+		}, "title", "barriers", "steps", "evidence"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				Title        string            `json:"title"`
+				Barriers     []string          `json:"barriers"`
+				TechniqueKey string            `json:"technique_key"`
+				Summary      string            `json:"summary"`
+				Before       string            `json:"before"`
+				After        string            `json:"after"`
+				Steps        string            `json:"steps"`
+				Evidence     string            `json:"evidence"`
+				AssetIDs     []json.RawMessage `json:"asset_ids"`
+				IntentID     json.RawMessage   `json:"intent_id"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			title := strings.TrimSpace(a.Title)
+			steps := strings.TrimSpace(a.Steps)
+			evidence := strings.TrimSpace(a.Evidence)
+			barriers := db.NormalizePlaybookBarriers(a.Barriers)
+			if title == "" {
+				return actool.Errorf("title 必填"), nil
+			}
+			if len(barriers) == 0 {
+				return actool.Errorf("barriers 必填至少一个（waf/cdn/captcha/rate_limit/auth/tls/other）"), nil
+			}
+			if steps == "" {
+				return actool.Errorf("steps 必填：写清怎么绕过的可复用步骤"), nil
+			}
+			if evidence == "" {
+				return actool.Errorf("evidence 必填：给出前后对照的请求/命令与关键回显；没有实测证据不要报"), nil
+			}
+			detail := "障碍：" + strings.Join(barriers, "/")
+			if v := strings.TrimSpace(a.TechniqueKey); v != "" {
+				detail += "\n手法键：" + v
+			}
+			if v := strings.TrimSpace(a.Summary); v != "" {
+				detail += "\n摘要：" + v
+			}
+			if v := strings.TrimSpace(a.Before); v != "" {
+				detail += "\n受阻现象：" + v
+			}
+			detail += "\n绕过步骤：\n" + steps
+			if v := strings.TrimSpace(a.After); v != "" {
+				detail += "\n绕过结果：" + v
+			}
+			id, err := t.recordOneFact(factItem{
+				Summary:    fmt.Sprintf("[绕过技巧] barriers=%s %s", strings.Join(barriers, ","), title),
+				Detail:     detail,
+				Evidence:   evidence,
+				Confidence: db.ConfidenceObserved,
+				Polarity:   factPolarityPos,
+				IntentID:   a.IntentID,
+				AssetIDs:   a.AssetIDs,
+			}, 0)
+			if err != nil {
+				return actool.Errorf("记录绕过技巧失败：" + err.Error()), nil
+			}
+			return jsonResult(map[string]any{
+				"fact_id":  id,
+				"status":   "queued_playbook_distill",
+				"barriers": barriers,
+				"note":     "已登记为过程技巧事实；打法沉淀 agent 会核对执行过程后决定是否写入技巧卡。该记录不作为目标达成/能力证明。",
 			})
 		})
 }

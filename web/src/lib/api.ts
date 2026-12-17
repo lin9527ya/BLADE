@@ -954,10 +954,19 @@ export const api = {
     ).then((r) => ({ knowledge: arr(r.knowledge), active: r.active ?? 0, total: r.total ?? 0 })),
   // 废弃必须给理由（后来人最需要的就是这句）；恢复清空理由。
   // 指纹打法库（全局）
-  playbooks: (params?: { q?: string; status?: string; limit?: number; offset?: number }) => {
+  playbooks: (params?: {
+    q?: string;
+    status?: string;
+    kind?: string;
+    barrier?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.status) qs.set("status", params.status);
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.barrier) qs.set("barrier", params.barrier);
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.offset) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
@@ -1011,6 +1020,8 @@ export const api = {
       steps: string;
       evidence: string;
       confidence: string;
+      card_kind?: string;
+      barriers?: string[];
     },
   ) => put<Playbook>(`/playbooks/${id}`, input),
 
