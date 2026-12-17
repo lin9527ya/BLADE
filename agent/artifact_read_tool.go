@@ -29,6 +29,13 @@ func (t *ToolSet) readArtifactOutput() actool.CoreTool {
 			if strings.TrimSpace(a.SHA256) == "" {
 				return actool.Errorf("sha256 必填"), nil
 			}
+			art, verr := t.ts.ResolveArtifactRef("sha256:" + a.SHA256)
+			if verr != nil {
+				return actool.Errorf("read_artifact: " + verr.Error()), nil
+			}
+			if !art.Verified {
+				return actool.Errorf("read_artifact: artifact SHA-256 校验未通过（" + art.Verification + "），拒绝返回可能被篡改或未完成的输出"), nil
+			}
 			text, size, truncated, err := t.ts.ReadOutputBySHA(a.SHA256, a.Offset, a.Limit)
 			if err != nil {
 				return actool.Errorf("read_artifact: " + err.Error()), nil

@@ -304,6 +304,9 @@ WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, ex
 		} else if !FindingConfirmedForDisplay(findingStatus) {
 			return fmt.Errorf("证据漏洞 %d 当前状态是 %q：候选/已排除/撤回/忽略的漏洞不能证明目标，请先补齐验证或改用已确认证据", evidenceID, findingStatus)
 		}
+		if strings.EqualFold(strings.TrimSpace(payload.EvidenceOrigin), "external_claim") {
+			return fmt.Errorf("证据漏洞 %d 仅含外部自述/空证据（external_claim），缺少远端流量或独立复核证据：不能证明目标", evidenceID)
+		}
 		if capabilityGoal {
 			sev := strings.ToLower(strings.TrimSpace(findingSeverity))
 			if sev == "" {

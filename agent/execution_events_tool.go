@@ -85,7 +85,8 @@ func (t *ToolSet) listExecutionEvents() actool.CoreTool {
 					for _, p := range pairs {
 						row := map[string]any{
 							"tool_use_id": p.ToolUseID, "tool": p.Tool,
-							"call_activity_id": p.CallID, "is_error": p.IsError,
+							"call_id": p.CallID, "call_activity_id": p.CallID,
+							"status": p.Status, "is_error": p.IsError,
 						}
 						if p.ResultID > 0 {
 							row["result_activity_id"] = p.ResultID
@@ -99,6 +100,30 @@ func (t *ToolSet) listExecutionEvents() actool.CoreTool {
 						rows = append(rows, row)
 					}
 					out["tool_pairs"] = rows
+				}
+				if invs, ierr := t.ts.ToolInvocations(intentID, 20); ierr == nil && len(invs) > 0 {
+					rows := make([]map[string]any, 0, len(invs))
+					for _, inv := range invs {
+						row := map[string]any{
+							"call_id": inv.CallID, "tool_use_id": inv.ToolUseID, "tool": inv.Tool,
+							"status": inv.Status, "created_at": inv.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+						}
+						if inv.ResultActivityID > 0 {
+							row["result_activity_id"] = inv.ResultActivityID
+						}
+						if inv.ArgsDigest != "" {
+							row["args_digest"] = inv.ArgsDigest
+						}
+						if inv.ResultDigest != "" {
+							row["result_digest"] = inv.ResultDigest
+						}
+						if inv.NodeID != nil {
+							row["node_id"] = *inv.NodeID
+						}
+						rows = append(rows, row)
+					}
+					out["tool_invocations"] = rows
+					out["invocation_note"] = "call_id/artifact_id 是平台账本引用；仅引用账本中的调用与摘要，不接受任意宿主路径。"
 				}
 				if handles, herr := t.ts.ExecutionHandles(intentID, 20); herr == nil && len(handles) > 0 {
 					execs := make([]map[string]any, 0, len(handles))

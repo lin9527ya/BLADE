@@ -3775,6 +3775,13 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 				if ferr != nil {
 					return actool.Errorf("goal_met: 读取漏洞状态失败: " + ferr.Error()), nil
 				}
+				var fpay struct {
+					EvidenceOrigin string `json:"evidence_origin"`
+				}
+				_ = json.Unmarshal(node.Payload, &fpay)
+				if strings.EqualFold(strings.TrimSpace(fpay.EvidenceOrigin), "external_claim") {
+					return actool.Errorf(fmt.Sprintf("goal_met: 证据漏洞 #%d 仅含外部自述/空证据（external_claim），缺少独立远端证据，不能证明任务达成", ev)), nil
+				}
 				if !db.FindingConfirmedForDisplay(status) {
 					return actool.Errorf(fmt.Sprintf("goal_met: 证据漏洞 #%d 当前状态是 %q：候选/已排除/撤回的漏洞不能证明任务达成", ev, status)), nil
 				}
@@ -3977,6 +3984,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		text := fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)
 		if verifyNote != "" {
 			text += "\n" + verifyNote
+		}
+		if recorded.EvidenceOrigin != "remote_target_observed" && (severity == "high" || severity == "critical") {
+			text += "\n⚠️ 证据来源分级：" + recorded.EvidenceOrigin + "——当前缺少远端流量绑定；该高危漏洞默认仍需人工/独立复核，不能仅凭目标自述或本地回连判定已确认。"
 		}
 		if len(mergeCandidates) > 0 {
 			parts := make([]string, 0, len(mergeCandidates))

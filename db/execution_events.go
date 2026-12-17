@@ -138,6 +138,7 @@ type ToolPair struct {
 	CallSummary   string    `json:"call_summary,omitempty"`
 	ResultSummary string    `json:"result_summary,omitempty"`
 	IsError       bool      `json:"is_error,omitempty"`
+	Status        string    `json:"status,omitempty"` // not_started | succeeded | failed
 	CreatedAt     time.Time `json:"created_at"`
 }
 
@@ -170,6 +171,7 @@ ORDER BY c.id DESC LIMIT $3`, s.expID, intentID, limit)
 			&p.CallSummary, &p.ResultSummary, &p.IsError, &p.CreatedAt); err != nil {
 			return nil, err
 		}
+		p.Status = invocationStatus(p.ResultID, p.IsError, p.ResultID > 0 || p.ResultSummary != "")
 		out = append(out, p)
 	}
 	return out, rows.Err()
