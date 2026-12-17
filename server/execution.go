@@ -320,6 +320,12 @@ func (s *ExecutionService) StageScript(_ context.Context, taskID string, _ int64
 		}
 		return '_'
 	}, name)
+	taskGID := int(agentIso.gid)
+	if tid, terr := strconv.ParseInt(taskID, 10, 64); terr == nil {
+		if _, tg, ok := taskIdentityForID(tid); ok {
+			taskGID = int(tg)
+		}
+	}
 	dir := filepath.Join(s.dir, "tasks", taskID, "cve")
 	if err := safefs.MkdirAll(dir, 0o710); err != nil {
 		return "", err
@@ -328,7 +334,7 @@ func (s *ExecutionService) StageScript(_ context.Context, taskID string, _ int64
 	// 让 root 的 StageScript 顺着链接写到目录外。组给 agent 只留 x（可进入、不可列目录），
 	// 文件 0640；随机文件名由 os.CreateTemp 生成，agent 无法预放同名 symlink。
 	if agentIso.enabled {
-		if err := os.Chown(dir, os.Geteuid(), int(agentIso.gid)); err != nil {
+		if err := os.Chown(dir, os.Geteuid(), taskGID); err != nil {
 			return "", fmt.Errorf("把脚本目录交给 agent 组：%w", err)
 		}
 		_ = os.Chmod(dir, 0o710|os.ModeSetgid)
@@ -356,7 +362,7 @@ func (s *ExecutionService) StageScript(_ context.Context, taskID string, _ int64
 		return "", err
 	}
 	if agentIso.enabled {
-		if err := os.Lchown(path, os.Geteuid(), int(agentIso.gid)); err != nil {
+		if err := os.Lchown(path, os.Geteuid(), taskGID); err != nil {
 			_ = safefs.Remove(path)
 			return "", fmt.Errorf("把脚本文件交给 agent 组：%w", err)
 		}

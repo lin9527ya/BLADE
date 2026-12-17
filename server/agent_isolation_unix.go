@@ -64,13 +64,17 @@ func parseUIDGID(spec string) (uint32, uint32, bool, error) {
 // applyAgentCredential 让子进程以 --agent-user 的身份执行。
 // Groups 只保留主组：worker 不该带着服务端用户的附加组跑。
 func applyAgentCredential(cmd *exec.Cmd) {
+	applyAgentCredentialAs(cmd, agentIso.uid, agentIso.gid)
+}
+
+func applyAgentCredentialAs(cmd *exec.Cmd, uid, gid uint32) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Credential = &syscall.Credential{
-		Uid:    agentIso.uid,
-		Gid:    agentIso.gid,
-		Groups: []uint32{agentIso.gid},
+		Uid:    uid,
+		Gid:    gid,
+		Groups: []uint32{gid},
 	}
 }
 

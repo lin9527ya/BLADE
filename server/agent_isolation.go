@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/guard"
@@ -19,12 +21,15 @@ import (
 // agentIso 是 agent 降权的进程级配置（一次安装、全局生效）。未启用时一切保持原行为：
 // agent 与服务端同权——提示注入即控制台全权（见 deploy/README.md「信任模型」）。
 type agentIsoState struct {
-	enabled bool
-	user    string
-	uid     uint32
-	gid     uint32
-	home    string
-	roots   []string // 文件工具允许访问的真实根（已 EvalSymlinks）
+	enabled    bool
+	user       string
+	uid        uint32
+	gid        uint32
+	home       string
+	dataDir    string
+	roots      []string // 文件工具允许访问的真实根（已 EvalSymlinks）
+	perTaskUID bool
+	uidBase    uint32
 }
 
 var agentIso agentIsoState
@@ -146,7 +151,22 @@ func InstallAgentIsolation(dataDir, keyDir, skillDir string) error {
 	if len(roots) > 0 && strings.TrimSpace(dataDir) != "" {
 		denied = agentDeniedSubpaths(roots[0])
 	}
-	agentIso = agentIsoState{enabled: true, user: spec, uid: uid, gid: gid, home: home, roots: roots}
+	realData, _ := filepath.Abs(dataDir)
+	if real, rerr := filepath.EvalSymlinks(realData); rerr == nil {
+		realData = real
+	}
+	perTask := true
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("BLADE_AGENT_PER_TASK_UID"))); v == "0" || v == "false" || v == "no" || v == "off" {
+		perTask = false
+	}
+	uidBase := uint32(200000)
+	if v := strings.TrimSpace(os.Getenv("BLADE_AGENT_UID_BASE")); v != "" {
+		if n, nerr := strconv.ParseUint(v, 10, 32); nerr == nil && n >= 100000 && n < 2000000000 {
+			uidBase = uint32(n)
+		}
+	}
+	agentIso = agentIsoState{enabled: true, user: spec, uid: uid, gid: gid, home: home,
+		dataDir: realData, roots: roots, perTaskUID: perTask, uidBase: uidBase}
 	// Keep the file guard's roots identical to the isolation roots; the guard is
 	// installed by InstallFileRootGuard either before or after this call.
 	if fileGuard.installed {
@@ -178,6 +198,14 @@ func InstallAgentIsolation(dataDir, keyDir, skillDir string) error {
 //     普通文件仍归 worker 以便读写自己的产物。
 func prepareAgentStateDirs(dataDir string) error {
 	uid, gid := int(agentIso.uid), int(agentIso.gid)
+	identFor := func(p string) (int, int) {
+		if tid := taskIDUnderData(dataDir, p); tid > 0 {
+			if tu, tg, ok := taskIdentityForID(tid); ok {
+				return int(tu), int(tg)
+			}
+		}
+		return uid, gid
+	}
 	srvUID, srvGID := os.Geteuid(), os.Getegid()
 	denied := map[string]bool{
 		filepath.Join(dataDir, "searxng"): true,
@@ -249,14 +277,16 @@ func prepareAgentStateDirs(dataDir string) error {
 		if filepath.Dir(filepath.Dir(p)) == tasksRoot {
 			// p = data/tasks/<id>/<child>
 			if taskProtectedSubdirs[filepath.Base(p)] && d.IsDir() {
-				_ = os.Lchown(p, srvUID, gid)
+				_, pgid := identFor(p)
+				_ = os.Lchown(p, srvUID, pgid)
 				_ = os.Chmod(p, 0o750|os.ModeSetgid)
-				_ = hardenTaskProtectedTree(p, srvUID, gid)
+				_ = hardenTaskProtectedTree(p, srvUID, pgid)
 				return filepath.SkipDir
 			}
 		}
 		if isTaskRoot || isTaskDir {
-			_ = os.Lchown(p, srvUID, gid)
+			_, pgid := identFor(p)
+			_ = os.Lchown(p, srvUID, pgid)
 			if d.IsDir() {
 				if err := os.Chmod(p, 0o775|os.ModeSetgid|os.ModeSticky); err != nil {
 					return err
@@ -265,7 +295,8 @@ func prepareAgentStateDirs(dataDir string) error {
 			return nil
 		}
 		if d.IsDir() {
-			_ = os.Lchown(p, srvUID, gid)
+			_, pgid := identFor(p)
+			_ = os.Lchown(p, srvUID, pgid)
 			if p == dataDir {
 				_ = os.Chmod(p, 0o755)
 				return nil
@@ -276,8 +307,9 @@ func prepareAgentStateDirs(dataDir string) error {
 			}
 			return nil
 		}
-		// 普通文件：保留原归属交给 worker（自己的产物可读写）。
-		_ = os.Lchown(p, uid, gid)
+		// 普通文件：归属对应任务/worker（自己的产物可读写）。
+		pu, pg := identFor(p)
+		_ = os.Lchown(p, pu, pg)
 		return nil
 	})
 }
@@ -327,7 +359,14 @@ func hardenServerOnlyTree(root string, uid, gid int) error {
 // 隔离未启用时是 no-op。
 func hardenAgentCmd(cmd *exec.Cmd) {
 	if agentIso.enabled {
-		applyAgentCredential(cmd)
+		uid, gid := agentIso.uid, agentIso.gid
+		if tid, ok := taskIDFromCmdDir(cmd.Dir); ok {
+			if tuid, tgid, tok := taskIdentityForID(tid); tok {
+				prepareTaskIdentityOnce(tid, agentIso.dataDir, tuid, tgid)
+				uid, gid = tuid, tgid
+			}
+		}
+		applyAgentCredentialAs(cmd, uid, gid)
 		noNewPrivsWrapper(cmd)
 	}
 	// 环境变量凭据清洗**始终生效**（即使未启用 BLADE_AGENT_USER 降权）：子进程
@@ -610,4 +649,99 @@ func agentAllowedRoots(dataDir, skillDir, extra string) ([]string, error) {
 		}
 	}
 	return roots, nil
+}
+
+func taskIdentityForID(taskID int64) (uint32, uint32, bool) {
+	if !agentIso.enabled || !agentIso.perTaskUID || taskID <= 0 {
+		return agentIso.uid, agentIso.gid, false
+	}
+	base := agentIso.uidBase
+	if base < 100000 {
+		base = 200000
+	}
+	if taskID > 2000000000 || base+uint32(taskID) < base {
+		return agentIso.uid, agentIso.gid, false
+	}
+	v := base + uint32(taskID)
+	return v, v, true
+}
+
+func taskIDUnderData(dataDir, p string) int64 {
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(p) == "" {
+		return 0
+	}
+	rel, err := filepath.Rel(filepath.Clean(dataDir), filepath.Clean(p))
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return 0
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 2 || parts[0] != "tasks" {
+		return 0
+	}
+	id, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+func taskIDFromCmdDir(dir string) (int64, bool) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || agentIso.dataDir == "" || !agentIso.perTaskUID {
+		return 0, false
+	}
+	if !filepath.IsAbs(dir) {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+	}
+	id := taskIDUnderData(agentIso.dataDir, dir)
+	return id, id > 0
+}
+
+var taskIdentityPrepared sync.Map
+
+func prepareTaskIdentityOnce(taskID int64, dataDir string, uid, gid uint32) {
+	if taskID <= 0 || dataDir == "" {
+		return
+	}
+	if _, loaded := taskIdentityPrepared.LoadOrStore(dataDir+"|"+strconv.FormatInt(taskID, 10), struct{}{}); loaded {
+		return
+	}
+	taskDir := filepath.Join(dataDir, "tasks", strconv.FormatInt(taskID, 10))
+	srvUID := os.Geteuid()
+	_ = filepath.WalkDir(taskDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, rerr := filepath.Rel(taskDir, p)
+		if rerr != nil {
+			return nil
+		}
+		first := strings.Split(filepath.ToSlash(rel), "/")[0]
+		if rel != "." && taskProtectedSubdirs[first] {
+			_ = os.Lchown(p, srvUID, int(gid))
+			if d.Type()&fs.ModeSymlink != 0 {
+				_ = os.Remove(p)
+				return nil
+			}
+			if d.IsDir() {
+				_ = os.Chmod(p, 0o750|os.ModeSetgid)
+				return nil
+			}
+			_ = os.Chmod(p, 0o640)
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			_ = os.Lchown(p, srvUID, int(gid))
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Lchown(p, srvUID, int(gid))
+			_ = os.Chmod(p, os.FileMode(0o775)|os.ModeSetgid|os.ModeSticky)
+			return nil
+		}
+		_ = os.Lchown(p, int(uid), int(gid))
+		return nil
+	})
 }
