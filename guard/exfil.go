@@ -90,7 +90,7 @@ func exfilViews(raw string) (views []string, truncated bool) {
 	if dec, err := url.QueryUnescape(raw); err == nil && dec != raw {
 		add(dec)
 	}
-	for _, tok := range regexp.MustCompile(`[A-Za-z0-9+/=_-]{12,}`).FindAllString(raw, 8) {
+	for _, tok := range regexp.MustCompile(`[A-Za-z0-9+/_-]{12,}={0,2}`).FindAllString(raw, 8) {
 		if len(tok) > 4096 {
 			tok = tok[:4096]
 		}

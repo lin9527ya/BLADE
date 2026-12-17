@@ -8,6 +8,8 @@ func (s *Server) securityPosture() map[string]any {
 		"file_guard":           map[string]any{"installed": fileGuard.installed, "roots": len(fileGuard.roots)},
 		"env_scrub_enabled":    agentEnvGuardInstalled,
 		"model_platform_admin": false,
+		"runtime_sandbox":      CheckRuntimeSandboxPosture(),
+		"agent_exec_sandbox":   VerifyAgentSandbox(),
 	}
 	if s != nil && s.m != nil && s.m.interceptor != nil {
 		out["scope_mode"] = s.m.interceptor.ScopeMode()

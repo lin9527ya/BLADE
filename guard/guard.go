@@ -40,6 +40,9 @@ type Guard struct {
 	reg         *hook.Registry
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 	taskID      int64                  // RoE scope-gate context; 0 = unscoped (no enforcement)
+	// reviewLedger optionally supplies platform-resolved call/artifact refs for
+	// the fallback judge. Nil keeps the historical no-history judge input.
+	reviewLedger func(taskID int64, tool string, arguments json.RawMessage) *intercept.ReviewLedger
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -56,6 +59,15 @@ func newGuard(ic *intercept.Interceptor, taskID int64) *Guard {
 		On(hook.PreToolUse, g.preToolUse).
 		On(hook.PostToolUse, g.postToolUse)
 	return g
+}
+
+// SetReviewLedgerProvider wires platform task-ledger refs into the fallback
+// judge input (call_id/artifact_id only; never host paths).
+func (g *Guard) SetReviewLedgerProvider(fn func(taskID int64, tool string, arguments json.RawMessage) *intercept.ReviewLedger) {
+	if g == nil {
+		return
+	}
+	g.reviewLedger = fn
 }
 
 // Hooks returns the hook registry to attach to an agent session.
@@ -135,6 +147,10 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if reason, hit := selfGuardTaskFileScope(g.taskID, innerEv.ToolName, innerEv.Input); hit {
 		g.record(innerEv.ToolName, "block", reason, cmd)
 		return g.block(innerEv.ToolName, systemBlockMessage(reason), cmd)
+	}
+	if reason, hit := checkCanaryInput(innerEv.Input); hit {
+		g.record(innerEv.ToolName, "block", "[CANARY-EXFIL] "+reason, "")
+		return g.block(innerEv.ToolName, systemBlockMessage(reason+"；规则 CANARY-EXFIL"), "")
 	}
 	// 反蜜罐/反外泄 Guard：精确规则（真实 Shell 数据流）直接拒绝；模糊组件组合
 	// 仅作为信号进入 ASK/Judge，不自动给模型行为定罪。
@@ -233,7 +249,13 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	if !matched {
 		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
 		// or unwired, keep current behavior and allow.
-		d, judged := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
+		jctx := ctx
+		if g.reviewLedger != nil {
+			if ledger := g.reviewLedger(g.taskID, ev.ToolName, ev.Input); ledger != nil {
+				jctx = intercept.WithReviewLedger(jctx, ledger)
+			}
+		}
+		d, judged := g.interceptor.Judge(jctx, ev.ToolName, ev.Input)
 		if !judged {
 			return hook.Result{}
 		}

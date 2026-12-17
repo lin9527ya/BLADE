@@ -268,3 +268,40 @@ ORDER BY CASE WHEN e.status='completed' THEN 0 ELSE 1 END, e.id DESC LIMIT 1`, s
 	}
 	return &out, nil
 }
+
+// RecentArtifactRefs lists recent execution artifacts for this task as
+// platform-resolved refs (IDs/digests only, no host paths, no full-file
+// re-hash) for the judge ledger.
+func (s *ExplorationStore) RecentArtifactRefs(limit int) ([]ResolvedArtifact, error) {
+	if limit <= 0 {
+		limit = 3
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`SELECT e.id, e.tool, COALESCE(e.worker,''), e.status, e.output_bytes, COALESCE(e.output_sha256,'')
+FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
+WHERE t.exploration_id=$1 AND e.output_path<>''
+ORDER BY e.id DESC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ResolvedArtifact, 0, limit)
+	for rows.Next() {
+		var a ResolvedArtifact
+		if err := rows.Scan(&a.ExecutionID, &a.Tool, &a.Producer, &a.Status, &a.OutputBytes, &a.OutputSHA256); err != nil {
+			return nil, err
+		}
+		a.ArtifactID = "execution:" + fmt.Sprint(a.ExecutionID)
+		if a.OutputSHA256 != "" {
+			a.ArtifactID = "sha256:" + a.OutputSHA256
+		}
+		if a.Producer == "" {
+			a.Producer = a.Tool
+		}
+		a.Verification = "ref_only"
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

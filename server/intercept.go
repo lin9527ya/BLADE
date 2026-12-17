@@ -831,3 +831,45 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"conversation_id": target.ConversationID, "task_id": target.TaskID, "session": target.Session, "seq": target.Seq, "items": activityDTOs(target.Items)})
 }
+
+// buildTaskReviewLedger supplies the fallback judge with platform-resolved
+// call/artifact references only (digests, no raw args/results and no host
+// paths). Any ledger load failure marks Complete=false so the judge asks
+// instead of inventing an execution chain.
+func buildTaskReviewLedger(store *db.ExplorationStore) *intercept.ReviewLedger {
+	ledger := &intercept.ReviewLedger{
+		Complete: true,
+		Note:     "platform-resolved references only; cite call_id/artifact_id from this ledger, never arbitrary host paths",
+	}
+	if store == nil {
+		ledger.Complete = false
+		ledger.Note = "task ledger unavailable"
+		return ledger
+	}
+	invs, err := store.ToolInvocations(0, 8)
+	if err != nil {
+		ledger.Complete = false
+		ledger.Note = "task ledger load failed: " + err.Error()
+		return ledger
+	}
+	for _, inv := range invs {
+		ledger.Invocations = append(ledger.Invocations, intercept.ReviewLedgerInvocation{
+			CallID: inv.CallID, ToolUseID: inv.ToolUseID, Tool: inv.Tool,
+			Status: inv.Status, ArgsDigest: inv.ArgsDigest, ResultDigest: inv.ResultDigest,
+		})
+	}
+	arts, aerr := store.RecentArtifactRefs(3)
+	if aerr != nil {
+		ledger.Complete = false
+		ledger.Note = "artifact ledger load failed: " + aerr.Error()
+		return ledger
+	}
+	for _, a := range arts {
+		ledger.Artifacts = append(ledger.Artifacts, intercept.ReviewLedgerArtifact{
+			ArtifactID: a.ArtifactID, ExecutionID: a.ExecutionID, Tool: a.Tool,
+			Status: a.Status, OutputBytes: a.OutputBytes, OutputSHA256: a.OutputSHA256,
+			Verified: a.Verified, Verification: a.Verification,
+		})
+	}
+	return ledger
+}

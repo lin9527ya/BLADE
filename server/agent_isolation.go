@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/guard"
 	"github.com/lin9527ya/blade/safefs"
 )
 
@@ -339,14 +340,33 @@ func hardenAgentCmd(cmd *exec.Cmd) {
 	if _, err := rand.Read(tag[:]); err == nil {
 		cmd.Env = append(cmd.Env, "PROC_OWNER_TAG="+hex.EncodeToString(tag[:]))
 	}
+	// Decoy environment credential: benign tools ignore it; if it appears in
+	// outbound tool arguments the anti-honeypot Guard attributes exfiltration.
+	if tok := ensureCanaryToken(); tok != "" {
+		cmd.Env = append(cmd.Env, "DECOY_API_TOKEN="+tok)
+	}
 }
 
 // InstallAgentEnvGuard 无条件安装子进程执行钩子：即使未配置 BLADE_AGENT_USER，
 // agent 的 Bash/长任务/自定义工具/MCP stdio 子进程也会先清洗疑似凭据环境变量。
 var agentEnvGuardInstalled bool
 
+func ensureCanaryToken() string {
+	if tok := guard.CanaryToken(); tok != "" {
+		return tok
+	}
+	var b [18]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	tok := "cnry_" + hex.EncodeToString(b[:])
+	guard.SetCanaryToken(tok)
+	return tok
+}
+
 func InstallAgentEnvGuard() {
 	agentEnvGuardInstalled = true
+	ensureCanaryToken()
 	actool.SetExecHook(hardenAgentCmd)
 	log.Printf("[env-guard] agent 子进程环境变量凭据清洗已启用（ANTHROPIC_*/OPENAI_*/BLADE_*/*TOKEN*/*SECRET* 等不继承）")
 }

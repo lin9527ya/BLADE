@@ -52,6 +52,8 @@ services:
       # 默认开启 agent 进程降权（root 启动后 setuid）：worker/长任务/自定义工具/MCP stdio
       # 以 blade-worker 运行，且文件工具边界 + 环境变量凭据清洗生效。
       BLADE_AGENT_USER: ${BLADE_AGENT_USER:-blade-worker}
+      # worker 运行态沙箱校验（CapEff/NoNewPrivs/Seccomp）不通过则拒绝启动
+      BLADE_REQUIRE_SANDBOX_HARDENING: ${BLADE_REQUIRE_SANDBOX_HARDENING:-1}
       # 应用账号为无超级权限的 blade_app；超级用户口令不进入控制面。
       BLADE_PG_DSN: postgres://${POSTGRES_APP_USER:-blade_app}:${POSTGRES_APP_PASSWORD:?请在 .env 设置 POSTGRES_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-blade}?sslmode=disable
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

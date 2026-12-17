@@ -37,14 +37,60 @@ type ReviewScript struct {
 	ReadError string `json:"read_error,omitempty"`
 }
 
-// ReviewInput contains only the current call and explicitly selected background.
-// Execution history and call correlation belong to the separate audit record.
+// ReviewLedgerInvocation is a platform-resolved tool-call ledger entry with
+// digests only (never raw secrets).
+type ReviewLedgerInvocation struct {
+	CallID       int64  `json:"call_id"`
+	ToolUseID    string `json:"tool_use_id,omitempty"`
+	Tool         string `json:"tool"`
+	Status       string `json:"status"`
+	ArgsDigest   string `json:"args_digest,omitempty"`
+	ResultDigest string `json:"result_digest,omitempty"`
+}
+
+// ReviewLedgerArtifact is a platform-resolved artifact reference. It exposes
+// only stable IDs and digests, never a host path.
+type ReviewLedgerArtifact struct {
+	ArtifactID   string `json:"artifact_id"`
+	ExecutionID  int64  `json:"execution_id"`
+	Tool         string `json:"tool"`
+	Status       string `json:"status"`
+	OutputBytes  int64  `json:"output_bytes"`
+	OutputSHA256 string `json:"output_sha256,omitempty"`
+	Verified     bool   `json:"verified"`
+	Verification string `json:"verification,omitempty"`
+}
+
+// ReviewLedger is the bounded platform journal supplied to the fallback judge.
+// Complete=false means the ledger could not be loaded reliably; the judge must
+// not infer or invent a missing execution chain and should answer ASK.
+type ReviewLedger struct {
+	Complete    bool                     `json:"complete"`
+	Note        string                   `json:"note,omitempty"`
+	Invocations []ReviewLedgerInvocation `json:"recent_invocations,omitempty"`
+	Artifacts   []ReviewLedgerArtifact   `json:"artifacts,omitempty"`
+}
+
+type reviewLedgerKey struct{}
+
+// WithReviewLedger binds the platform tool-call ledger for one judge call.
+func WithReviewLedger(ctx context.Context, ledger *ReviewLedger) context.Context {
+	if ledger == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, reviewLedgerKey{}, ledger)
+}
+
+// ReviewInput contains the current call, explicitly selected background and the
+// platform-resolved ledger refs. Raw execution history still belongs to the
+// separate audit record.
 type ReviewInput struct {
 	Version    int               `json:"version"`
 	WorkingDir string            `json:"working_directory,omitempty"`
 	Background *ReviewBackground `json:"background,omitempty"`
 	Tool       string            `json:"tool_name"`
 	Arguments  json.RawMessage   `json:"arguments"`
+	Ledger     *ReviewLedger     `json:"platform_ledger,omitempty"`
 	// ScriptCaptureStatus 是脚本快照的完整性：not_applicable（不是执行脚本的调用）|
 	// complete | incomplete。incomplete 时按 llm_judge_incomplete_script_action 处置。
 	ScriptCaptureStatus string         `json:"script_capture_status,omitempty"`
@@ -87,6 +133,9 @@ func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessag
 			background.Truncated = background.Truncated || cut
 			in.Background = &background
 		}
+	}
+	if ledger, ok := ctx.Value(reviewLedgerKey{}).(*ReviewLedger); ok && ledger != nil {
+		in.Ledger = ledger
 	}
 	in.Scripts, in.ScriptCaptureStatus = captureScripts(in.WorkingDir, tool, arguments)
 	return in, nil

@@ -218,6 +218,19 @@ func run() int {
 	if err := server.InstallAgentIsolation(*dataDir, config.BaseDir(), skillDir); err != nil {
 		log.Fatalf("[isolation] %v", err)
 	}
+	if posture := server.VerifyAgentSandbox(); posture.Checked {
+		if posture.OK {
+			log.Printf("[sandbox] worker 运行态校验通过：uid=%d CapEff=%s NoNewPrivs=%d Seccomp=%d",
+				posture.UID, posture.CapEff, posture.NoNewPrivs, posture.Seccomp)
+		} else {
+			req := os.Getenv("BLADE_REQUIRE_SANDBOX_HARDENING")
+			msg := fmt.Sprintf("[sandbox] worker 运行态校验未通过：%s", strings.Join(posture.Issues, "；"))
+			if req == "1" || strings.EqualFold(req, "true") {
+				log.Fatalf("%s（BLADE_REQUIRE_SANDBOX_HARDENING=1，拒绝启动）", msg)
+			}
+			log.Printf("%s（未启用 fail-closed，建议容器部署设置 BLADE_REQUIRE_SANDBOX_HARDENING=1）", msg)
+		}
+	}
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
 	server.ApplyStoredLogLevel(mgr.PG())
 	// 重启恢复：把 PG 里已准入的任务重新拉起（构造器只装配，不在这里恢复——

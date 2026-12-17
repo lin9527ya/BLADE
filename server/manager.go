@@ -2201,7 +2201,7 @@ func unixNanoOrZero(t *time.Time) int64 {
 }
 
 func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Interceptor) *Task {
-	return &Task{
+	t := &Task{
 		ID: strconv.FormatInt(pt.ID, 10), ExpID: pt.ExplorationID,
 		Name: pt.Name, Remark: pt.Remark,
 		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
@@ -2231,6 +2231,12 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		FirstRunAt:              unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic, pt.ID), notify: make(chan struct{}, 1), workerNotify: make(chan struct{}, 1),
 	}
+	if store != nil && t.Guard != nil {
+		t.Guard.SetReviewLedgerProvider(func(_ int64, _ string, _ json.RawMessage) *intercept.ReviewLedger {
+			return buildTaskReviewLedger(store)
+		})
+	}
+	return t
 }
 
 // UpdateTaskMetadata changes list-only task metadata without interrupting any
