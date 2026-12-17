@@ -2066,6 +2066,7 @@ func (e *Engine) workerDispatcher(ctx context.Context, t *Task) {
 			dispatchAvailable()
 		case <-ticker.C:
 			e.maybeExpireFocus(t, e.taskConcurrencyLimit(t))
+			e.scanHoneypotPassively(t)
 			dispatchAvailable()
 		}
 	}

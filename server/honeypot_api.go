@@ -7,7 +7,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
+
+var honeypotScanLast sync.Map // taskID -> time.Time (automatic scan throttle)
 
 func (s *Server) honeypotTask(r *http.Request) *Task {
 	id := r.PathValue("id")
@@ -115,4 +119,42 @@ func (s *Server) reviewHoneypotSignal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, row)
+}
+
+// scanHoneypotPassively runs the passive traffic fingerprint scan for an active
+// task at most once every five minutes, upserting advisory review rows.
+func (e *Engine) scanHoneypotPassively(t *Task) {
+	if e == nil || e.m == nil || t == nil || t.Store == nil {
+		return
+	}
+	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		return
+	}
+	now := time.Now()
+	if prev, ok := honeypotScanLast.Load(t.ID); ok {
+		if ts, ok := prev.(time.Time); ok && now.Sub(ts) < 5*time.Minute {
+			return
+		}
+	}
+	honeypotScanLast.Store(t.ID, now)
+	tr := e.m.Traffic()
+	if tr == nil {
+		return
+	}
+	signals, err := tr.PassiveHoneypotSignals(20)
+	if err != nil {
+		return
+	}
+	for _, sig := range signals {
+		host := sig.Host
+		if host == "" && len(sig.Hosts) > 0 {
+			host = strings.Join(sig.Hosts, ",")
+		}
+		_, _ = t.Store.RecordHoneypotReview(0, host, sig.Kind, map[string]any{
+			"kind": sig.Kind, "host": sig.Host, "hosts": sig.Hosts,
+			"exchange_ids": sig.ExchangeIDs, "count": sig.Count,
+			"server": sig.Server, "summary": sig.Summary, "review_only": true,
+			"source": "auto_passive_scan",
+		})
+	}
 }

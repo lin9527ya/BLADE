@@ -228,6 +228,7 @@ import type {
   UpdateProgress,
   UsageStats,
   VerificationLedgerRow,
+  HoneypotReview,
   WebSearchTestResult,
   WorkspaceFile,
   WorkspaceListing,
@@ -1296,6 +1297,13 @@ export const api = {
   // 查询台账 + 今日用量（设置页展示与排障）。
   intelQueries: () => get<IntelQueryList>(`/settings/intel/queries`),
   // ---- 任务级资产拦截/允许规则（总览）----
+  // 疑似诱饵/消耗型蜜罐被动流量指纹与复核台账（review_only，不自动停任务）。
+  honeypotReviews: (id: string, status = "") =>
+    get<{ items: HoneypotReview[] }>(`/tasks/${id}/honeypot/reviews${status ? `?status=${encodeURIComponent(status)}` : ""}`).then((r) => arr(r.items)),
+  scanHoneypotSignals: (id: string) =>
+    post<{ signals: Record<string, unknown>[]; reviews: HoneypotReview[]; review_only: boolean }>(`/tasks/${id}/honeypot/scan`, {}),
+  reviewHoneypotSignal: (id: string, rid: number, input: { status: HoneypotReview["status"]; note?: string }) =>
+    patch<HoneypotReview>(`/tasks/${id}/honeypot/reviews/${rid}`, input),
   taskInterceptRules: (id: string) =>
     get<{ rules: AssetInterceptRule[] | null }>(`/tasks/${id}/intercept-rules`).then((r) => arr(r.rules)),
   createTaskInterceptRule: (id: string, rule: AssetInterceptRuleInput) =>

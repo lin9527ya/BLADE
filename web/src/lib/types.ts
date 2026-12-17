@@ -4830,3 +4830,19 @@ export interface TaskSrcReportsResponse {
   mcp_status: SrcMCPStatus;
   findings: SrcEligibleFindingItem[];
 }
+
+/** 疑似诱饵/消耗型蜜罐复核记录（仅人工复核建议，不自动停止探索）。 */
+export interface HoneypotReview {
+  id: number;
+  exploration_id?: number;
+  asset_id?: number;
+  host?: string;
+  signal_kind: string;
+  evidence?: Record<string, unknown>;
+  status: "suspected" | "reviewing" | "confirmed_decoy" | "dismissed";
+  note?: string;
+  created_by?: string;
+  reviewed_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}

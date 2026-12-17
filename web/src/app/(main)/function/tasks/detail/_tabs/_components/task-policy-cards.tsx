@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
-import type { AssetInterceptKind, AssetInterceptRule, Task } from "@/lib/types";
+import type { AssetInterceptKind, AssetInterceptRule, HoneypotReview, Task } from "@/lib/types";
 
 import { CollapsibleOverviewCard } from "./collapsible-overview-card";
 
@@ -581,6 +581,101 @@ export function TaskWorkerCountCard({ taskId, count }: { taskId: string; count?:
           仅对本任务生效，0 = 跟随全局设置（上限 50）。调高后空闲槽位立即补齐；调低后不再派发新意图，已在运行的 worker
           会自然跑完，不中断当前探索。
         </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+// TaskHoneypotCard 展示任务级疑似诱饵/消耗型蜜罐复核台账：被动流量指纹扫描
+// （只读已记录流量，不主动探测）与人工复核状态流转，仅提示，不自动停止任务。
+export function TaskHoneypotCard({ taskId }: { taskId: string }) {
+  const [rows, setRows] = React.useState<HoneypotReview[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const [notes, setNotes] = React.useState<Record<number, string>>({});
+  const load = React.useCallback(async () => {
+    try {
+      setRows(await api.honeypotReviews(taskId));
+    } catch {
+      // 瞬时错误不打断页面
+    }
+  }, [taskId]);
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+  async function scan() {
+    setBusy(true);
+    try {
+      const res = await api.scanHoneypotSignals(taskId);
+      setRows(res.reviews ?? []);
+      toast.success(`被动指纹扫描完成：${res.signals?.length ?? 0} 个待复核信号（仅建议复核）`);
+    } catch (e) {
+      toast.error(`扫描失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function review(row: HoneypotReview, status: HoneypotReview["status"]) {
+    setBusy(true);
+    try {
+      await api.reviewHoneypotSignal(taskId, row.id, { status, note: notes[row.id] ?? row.note ?? "" });
+      toast.success("已记录复核结论");
+      await load();
+    } catch (e) {
+      toast.error(`复核失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
+          <span className="flex items-center gap-2">
+            <ShieldAlertIcon className="size-4 text-amber-500" /> 疑似诱饵/消耗型蜜罐复核
+          </span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void scan()}>
+            {busy ? "扫描中…" : "扫描被动流量指纹"}
+          </Button>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <p className="text-muted-foreground text-xs">
+          被动流量指纹（跨主机同模板、Server 头不一致、静态模板复用、蜜罐关键词、空 200
+          等）与行为信号只作为疑似诱饵复核建议， 不会自动停止或降级任务探索。可标记为待复核 / 复核中 / 确认诱饵 / 排除。
+        </p>
+        {rows.length === 0 ? (
+          <p className="text-muted-foreground text-sm">暂无待复核信号。</p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {rows.map((r) => (
+              <div key={r.id} className="rounded-md border p-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">
+                    {r.signal_kind} {r.host ? `· ${r.host}` : ""} · {r.status}
+                  </span>
+                  <span className="text-muted-foreground">{r.updated_at?.slice(0, 19).replace("T", " ")}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  <Input
+                    className="h-7 flex-1 text-xs"
+                    placeholder="复核备注（可选）"
+                    value={notes[r.id] ?? r.note ?? ""}
+                    onChange={(e) => setNotes((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                  />
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void review(r, "reviewing")}>
+                    复核中
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void review(r, "confirmed_decoy")}>
+                    确认诱饵
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void review(r, "dismissed")}>
+                    排除
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </CardContent>
     </Card>
   );
