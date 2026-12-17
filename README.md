@@ -90,7 +90,7 @@ cd BLADE
 - **① 全部 Docker**：填一个 Postgres 密码（可回车随机）→ 自动写 `.env` → `./build.sh --docker` → `docker compose up -d --build`。
 - **② 本地运行**：选数据库（连已有 / 用 Docker 起一个）→ 生成 `config.json` → `go` 编译内嵌单二进制 → 启动。
 
-装好后打开 **http://localhost:9898**（首次进入 `/setup` 设置管理员密码）。
+Docker 默认端口为 **19898**；装好后打开 **http://localhost:19898**（首次进入 `/setup` 设置管理员密码）。
 
 ### 方式二：Docker Compose（手动）
 
@@ -100,7 +100,7 @@ cd BLADE
 cp .env.example .env          # 填 POSTGRES_PASSWORD、POSTGRES_APP_PASSWORD、可选 ANTHROPIC_API_KEY
 ./build.sh --docker           # 产出 dist/<arch>/blade（前端已内嵌）
 docker compose up -d --build  # 本地构建镜像 + postgres
-# → http://localhost:9898
+# → http://localhost:19898
 ```
 
 镜像已含常用工具（ripgrep/curl/vim/npm/nmap…，以及移动端用的 adb/jadx/apktool —— 版本与校验值在 Dockerfile 固定）；
