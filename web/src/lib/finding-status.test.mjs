@@ -1,4 +1,4 @@
-import { findingCandidateStatus, findingConfirmedForDisplay, findingVisibleInChain } from "./finding-status.ts";
+import { findingCandidateStatus, findingConfirmedForDisplay, findingPendingForChain } from "./finding-status.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -30,9 +30,9 @@ test("candidate/closed statuses are still recognized for the findings view", () 
   }
 });
 
-test("exploration chain shows pending and confirmed findings by default", () => {
+test("exploration chain only shows pending findings; others stay in broadcast", () => {
+  assert.equal(findingPendingForChain("pending"), true);
   for (const status of [
-    "pending",
     "in_progress",
     "confirmed",
     "resolved",
@@ -40,15 +40,12 @@ test("exploration chain shows pending and confirmed findings by default", () => 
     "risk_accepted",
     "ruled_out",
     "open_proof_gap",
+    "false_positive",
+    "duplicate",
+    "retracted",
+    "ignored",
     undefined,
   ]) {
-    assert.equal(findingVisibleInChain(status, false), true, String(status));
-  }
-  // 勾选隐藏候选/已排除后，仅排除候选闭合项，pending/confirmed 仍保留。
-  for (const status of ["pending", "in_progress", "confirmed", "resolved", "fixed", "risk_accepted", undefined]) {
-    assert.equal(findingVisibleInChain(status, true), true, String(status));
-  }
-  for (const status of ["ruled_out", "open_proof_gap", "false_positive", "duplicate", "retracted", "ignored"]) {
-    assert.equal(findingVisibleInChain(status, true), false, status);
+    assert.equal(findingPendingForChain(status), false, String(status));
   }
 });

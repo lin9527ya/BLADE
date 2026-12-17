@@ -6,11 +6,11 @@ export function findingConfirmedForDisplay(status: string | undefined): boolean 
   return !!status && CONFIRMED_FINDING_STATUSES.has(status);
 }
 
-// 探索链路的显示口径：默认展示全部 finding（report_finding 默认 pending/待处理，
-// 也是真实上报的研究过程，不能静默消失），只有用户显式勾选「隐藏候选/已排除漏洞」
-// 时才过滤候选闭合项；状态由 finding_status 徽标区分。
-export function findingVisibleInChain(status: string | undefined, hideCandidates: boolean): boolean {
-  return !hideCandidates || !findingCandidateStatus(status);
+// 探索链路的显示口径：只展示待处理（pending）漏洞——这是 worker 刚上报、尚待人工
+// triage 的研究产出。已确认/已解决/风险接受等已处置状态以及候选/已排除项统一在
+// 播报板查看，避免链路图被已定论节点占满。
+export function findingPendingForChain(status: string | undefined): boolean {
+  return status === "pending";
 }
 
 // findings.status 中属于「候选闭合/已被否定」的状态：这些记录只留在发现页/审计里，
