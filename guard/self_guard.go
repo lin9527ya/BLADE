@@ -554,9 +554,7 @@ func checkShellSegment(tokens []string) (string, bool) {
 	var loopbackHosts []string
 	var explicitPorts []string
 	addPortsSpec := func(spec string) {
-		for _, part := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == '=' }) {
-			explicitPorts = append(explicitPorts, part)
-		}
+		explicitPorts = append(explicitPorts, strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == '=' })...)
 	}
 	for _, tok := range args {
 		if skipNext {
