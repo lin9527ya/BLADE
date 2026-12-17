@@ -12,6 +12,7 @@
 - **被动蜜罐行为信号**：黑板投影新增 `honeypot_signals`（`review_only=true`）：汇总重复输出、重复命令、停滞路线等被动信号及复核建议，仅提示人工/规划者复核，不修改调度硬约束、不自动停止或降级探索。
 - **ToolInvocation 账本与受限引用**：新增 `db.ToolInvocations`/`ResolveToolInvocation`/`ResolveArtifactRef`，统一 `call_id/tool_use_id/status(not_started/succeeded/failed)/args_digest/result_digest` 并校验 artifact SHA-256（仅接受 `execution:<id>` 或 `sha256:<hex>`，不暴露宿主路径）；`list_execution_events` 输出调用账本与状态，`read_artifact` 读取前强制校验输出摘要。
 - **Finding 来源分级门槛**：`report_finding` 写入由宿主计算的 `evidence_origin`（流量绑定=remote_target_observed，有文本证据=worker_local_effect，空证据=external_claim）；高危未绑定远端流量时返回复核提示；`prove_goal`/`goal_met` 拒绝 `external_claim` 的 finding 作为目标证明。
+- **被动流量蜜罐指纹与疑似诱饵复核**：新增 `traffic.PassiveHoneypotSignals`（只读扫描已记录流量，不主动探测）：跨主机相同响应模板、同主机多 URL 静态模板复用、Server 头不一致、蜜罐/仿真关键词、重复空 200 等弱信号，全部 `review_only`；新增 `asset_honeypot_reviews` 台账与 `RecordHoneypotReview`/`ListHoneypotReviews`/`ReviewHoneypotReview`，提供 `GET/PATCH /api/tasks/{id}/honeypot/reviews` 与 `POST /api/tasks/{id}/honeypot/scan` 扫描/复核流程（suspected/reviewing/confirmed_decoy/dismissed），复核结果进入黑板 `honeypot_signals.reviews`；不会自动停止或降级探索。
 
 - **文件系统边界（借鉴 ARTEX v0.3.41 软链加固）**：新增 `safefs` 安全文件工具集（Linux `openat2 RESOLVE_BENEATH|NO_SYMLINKS`，逐级拒绝软链/目录穿越），服务端与 agent 对 `data/tasks` 的执行日志、暂存脚本、HTTP 响应、cookie jar、压缩落盘、归档/交付包、工作区编辑、截图与上传等写入统一走该层；任务目录由 root 持有并带 setgid+sticky，`executions/cve/intel/screenshots/cmd-output/task-output/transcripts` 等 root 托管子目录不再对 worker 可写，阻止 worker 预放软链或替换目录把 root 写入导向 `/app/blade`、`jwt.key`、`config.json`。
 - **跨任务文件隔离**：guard 在文件工具调用前校验任务归属，拒绝访问其它任务 `data/tasks/<id>`（含相对路径穿越与软链解析）。

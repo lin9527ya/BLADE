@@ -257,6 +257,7 @@ GET /api/tasks/{id}/footprints	server.(*Server).listFootprints-fm
 GET /api/tasks/{id}/goals	server.(*Server).listGoals-fm
 GET /api/tasks/{id}/goals/{gid}/proofs	server.(*Server).listGoalProofs-fm
 GET /api/tasks/{id}/hints	server.(*Server).listHints-fm
+GET /api/tasks/{id}/honeypot/reviews	server.(*Server).listHoneypotReviews-fm
 GET /api/tasks/{id}/intent-assets	server.(*Server).taskIntentAssets-fm
 GET /api/tasks/{id}/intents/{iid}/side-questions	server.(*Server).registerSideRoutes.func1
 GET /api/tasks/{id}/intercept-rules	server.(*Server).taskInterceptListRules-fm
@@ -327,6 +328,7 @@ PATCH /api/tasks/{id}/category	server.(*Server).updateTaskCategory-fm
 PATCH /api/tasks/{id}/constraints/{cid}	server.(*Server).editConstraint-fm
 PATCH /api/tasks/{id}/goals/{gid}	server.(*Server).editGoal-fm
 PATCH /api/tasks/{id}/hints/{hid}	server.(*Server).updateHint-fm
+PATCH /api/tasks/{id}/honeypot/reviews/{rid}	server.(*Server).reviewHoneypotSignal-fm
 PATCH /api/triggers/{id}	server.(*Server).pgUpdateTrigger-fm
 POST /api/active	server.(*Server).setActive-fm
 POST /api/ad/import	server.(*Server).adImportApply-fm
@@ -494,6 +496,7 @@ POST /api/tasks/{id}/goals	server.(*Server).addGoal-fm
 POST /api/tasks/{id}/goals/{gid}/abandon	server.(*Server).abandonGoal-fm
 POST /api/tasks/{id}/hints	server.(*Server).addHint-fm
 POST /api/tasks/{id}/hints/{hid}/remind	server.(*Server).remindHint-fm
+POST /api/tasks/{id}/honeypot/scan	server.(*Server).scanHoneypotSignals-fm
 POST /api/tasks/{id}/intents/rerun-blocked	server.(*Server).rerunBlocked-fm
 POST /api/tasks/{id}/intents/{iid}/control	server.(*Server).controlIntent-fm
 POST /api/tasks/{id}/intents/{iid}/messages	server.(*Server).sendWorkerMessage-fm

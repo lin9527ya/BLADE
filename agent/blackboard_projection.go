@@ -761,11 +761,21 @@ func (t *ToolSet) populatePassiveHoneypotSignals(out map[string]any) {
 			}
 		}
 	}
-	if len(signals) > 0 {
+	reviews, _ := t.ts.ListHoneypotReviews("", 10)
+	rrows := make([]map[string]any, 0, len(reviews))
+	for _, r := range reviews {
+		rrows = append(rrows, map[string]any{
+			"id": r.ID, "status": r.Status, "signal_kind": r.SignalKind,
+			"host": r.Host, "asset_id": r.AssetID, "note": clipLine(r.Note, 120),
+			"updated_at": r.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+		})
+	}
+	if len(signals) > 0 || len(rrows) > 0 {
 		out["honeypot_signals"] = map[string]any{
 			"review_only": true,
-			"note":        "被动行为信号：仅作为复核建议，不自动停止或降级探索；需人工/规划者结合证据判断",
+			"note":        "被动行为/流量信号与复核台账：仅作为复核建议，不自动停止或降级探索；需人工/规划者结合证据判断",
 			"signals":     signals,
+			"reviews":     rrows,
 		}
 	}
 }

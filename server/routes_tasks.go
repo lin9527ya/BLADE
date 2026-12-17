@@ -88,4 +88,7 @@ func (s *Server) registerTaskRoutes(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
 	mux.HandleFunc("DELETE /api/tasks/{id}/assets/{assetID}", s.detachTaskAsset)
 	mux.HandleFunc("GET /api/tasks/{id}/intent-assets", s.taskIntentAssets)
+	mux.HandleFunc("GET /api/tasks/{id}/honeypot/reviews", s.listHoneypotReviews)
+	mux.HandleFunc("POST /api/tasks/{id}/honeypot/scan", s.scanHoneypotSignals)
+	mux.HandleFunc("PATCH /api/tasks/{id}/honeypot/reviews/{rid}", s.reviewHoneypotSignal)
 }

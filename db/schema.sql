@@ -2694,3 +2694,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_finding_src_reports_active
 CREATE INDEX IF NOT EXISTS idx_finding_src_reports_task_finding
     ON finding_src_reports(task_id, finding_id, id DESC);
 
+
+-- 疑似诱饵/消耗型蜜罐复核台账（被动流量指纹与行为信号共用）：只做人工复核记录，
+-- 不自动停止或降级任务探索；status=suspected 为初始待复核状态。
+CREATE TABLE IF NOT EXISTS asset_honeypot_reviews (
+    id             BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    asset_id       BIGINT NOT NULL DEFAULT 0,
+    host           TEXT NOT NULL DEFAULT '',
+    signal_kind    TEXT NOT NULL,
+    evidence       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status         TEXT NOT NULL DEFAULT 'suspected'
+                   CHECK (status IN ('suspected','reviewing','confirmed_decoy','dismissed')),
+    note           TEXT NOT NULL DEFAULT '',
+    created_by     TEXT NOT NULL DEFAULT 'system',
+    reviewed_by    TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (exploration_id, asset_id, host, signal_kind)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_honeypot_reviews_exp_status
+    ON asset_honeypot_reviews(exploration_id, status, updated_at DESC);
