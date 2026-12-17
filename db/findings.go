@@ -1184,6 +1184,7 @@ WHERE node_id = ANY($1::bigint[])
 
 // SimilarFinding 是相似度检查用的一条已有发现（只取判断所需的字段）。
 type SimilarFinding struct {
+	FindingID int64
 	NodeID    int64
 	Summary   string
 	VulnClass string
@@ -1199,7 +1200,7 @@ func (s *ExplorationStore) ActiveFindingsByClass(vulnClass string, limit int) ([
 		limit = 50
 	}
 	rows, err := s.db.Query(`
-SELECT f.node_id, COALESCE(f.summary,''), COALESCE(f.vulnclass,''), COALESCE(f.asset_ids,'[]'::jsonb), COALESCE(f.status,'')
+SELECT f.id, f.node_id, COALESCE(f.summary,''), COALESCE(f.vulnclass,''), COALESCE(f.asset_ids,'[]'::jsonb), COALESCE(f.status,'')
 FROM findings f
 JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$1
 WHERE lower(trim(COALESCE(f.vulnclass,''))) = lower(trim($2))
@@ -1213,7 +1214,7 @@ ORDER BY f.id DESC LIMIT $3`, s.expID, vulnClass, limit)
 	for rows.Next() {
 		var f SimilarFinding
 		var assets []byte
-		if err := rows.Scan(&f.NodeID, &f.Summary, &f.VulnClass, &assets, &f.Status); err != nil {
+		if err := rows.Scan(&f.FindingID, &f.NodeID, &f.Summary, &f.VulnClass, &assets, &f.Status); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(assets, &f.AssetIDs)

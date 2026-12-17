@@ -204,6 +204,9 @@ func (e *Engine) observeEgress(t *Task, r db.Activity) {
 	delete(e.egressHits, key)
 	e.egressRotating[group] = true
 	e.egressMu.Unlock()
+	// 已触发自动切换出口：暂缓任务级不可达熔断并清空旧失败窗口，给新出口一个观察期，
+	// 避免刚切出口就被熔断误暂停。切换失败/未启用自动切换时熔断仍会正常工作。
+	e.HoldEgressBreaker(t.ID)
 
 	// 用任务的运行时 ctx：任务停掉/进程关停时不该再继续切出口（此前传
 	// context.Background()，关停后最多还会跑 45 秒并改写设置与出口）。

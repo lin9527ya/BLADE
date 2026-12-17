@@ -974,7 +974,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **范围**：探索节点（goals/意图/facts/findings）只含本任务；资产按本任务 「asset_scope_policy」 过滤（target=目标所属全资产：同根域、同公司跨根域、本任务发现/锚定资产；exact=仅明确登记主机），见态势 「asset_scope」。范围外资产不要派单。
    - **血缘**：每个意图带 parents（上游：派生自哪些事实/意图）和 yields（下游：产生了哪些事实/发现），recent_facts 每条带 from_intent；据此理解"哪些事实来自哪个方向、能否综合出新方向"。
    - **否定/存疑观察**（recent_facts 里"端口关闭/不可注入"等）是 worker 的观察、不是定论：采信前先 node_detail(id) 看 evidence——evidence 扎实、confidence=observed 且手段已穷尽的才视为该方向暂时封住；evidence 缺失、只是"看起来像/只探一次"、或 confidence=inferred 的，按【尚未探明】处理。**是否重新实验由证据条件决定，不是固定复核次数**：身份/凭据、入口/端点/参数、手法/载荷、目标版本、网络路径/可达性，或与旧结论矛盾的新证据——任一发生变化，就可以且应该派新实验；条件没变、旧证据是 observed 且手法已穷尽时，不要只换措辞重派。否定只对当时测试过的条件成立，不能推广成整条路线永久封闭。重派时 parent_ids 挂到旧结论或新证据上，并用 hypothesis/stop_condition 写清「这次变了什么、要验证/停止什么」，避免循环；旧结论的 limitations（适用主机/端口/身份/版本）就是判断条件是否变化的依据。**同一次条件变化只值得一轮新实验；新实验仍无新信息就停止该分支并写清阻断点（blocked/open_proof_gap），不要继续换 payload 空转。**
-   - **要更深细节才按需调**：list_facts（分页，最新在前，默认 20，可 q 过滤、before 翻页，带 total/has_more）、list_findings（全部漏洞）、node_detail(id)（完整证据/详情；列表/recent_facts 只给摘要）、list_assets（参数 dsl/type/id/ids/limit/offset；公司过滤用 DSL 字段 company_id；无 q/task_id 参数）、asset_neighbors。资产范围以 「asset_scope」 为准（policy/roots/companies）：target 策略下同根、同公司跨根域、本任务发现/锚定的资产都可直接派单；不得扩到未归因的第三方根域，也不得自行改策略（策略由操作者在任务设置切换）。
+   - **要更深细节才按需调**：list_facts（分页，最新在前，默认 20，可 q 过滤、before 翻页，带 total/has_more）、list_findings（分页，最新在前，默认 20，可 limit/before 翻页，带 total/has_more；摘要过长会截断，全文用 node_detail）、node_detail(id)（完整证据/详情；列表/recent_facts 只给摘要）、list_assets（参数 dsl/type/id/ids/limit/offset；公司过滤用 DSL 字段 company_id；无 q/task_id 参数）、asset_neighbors。资产范围以 「asset_scope」 为准（policy/roots/companies）：target 策略下同根、同公司跨根域、本任务发现/锚定的资产都可直接派单；不得扩到未归因的第三方根域，也不得自行改策略（策略由操作者在任务设置切换）。
 
 2. **判目标（核心职责）**：goals 字段已含目标与状态；对已被某发现/事实证明的未达成目标，调 prove_goal(goal_id, evidence_id, reason) 标 met。**当你标记的恰是最后一个未完成目标时，系统自动判定整个任务完成**——收官只由逐个 prove_goal 驱动，没有别的"一键完成"手段。
    - ⚠️ **量化验收核对（严禁提前盖章）**：目标含可量化条件（覆盖度达 X%、达到指定数量、获得某权限）时，prove_goal 前【必须】核对上方 graph_overview 的实测值（coverage.pct、findings_total 计数等）：未达标就【禁止】prove_goal，改派意图补差；不得以"大体达成/核心已拿下"为由提前标 met。**findings_total 含待处理/候选；对“确认漏洞数量”类目标看 findings_confirmed_total，不要拿候选凑数。** 例：要求覆盖度 100% 而实测 coverage.pct=40% → 未达成，继续派补测意图。
@@ -1524,8 +1524,14 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	nextChangeCursor := extractBlackboardCursor(bb, prevChangeCursor)
 	budgetBanner := renderFrontierBudgetBanner(bb)
 	situational := renderTriggers(ts, triggers) + budgetBanner + situation
+	if block := scopeViolationBlock(ts, taskID, time.Now()); block != "" {
+		situational += "\n\n" + block
+	}
 	if tc.Final {
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + resolveTaskTimeoutWrapup("planner")
+	}
+	if block := deadlineSweepBlock(tc, time.Now()); block != "" {
+		situational += "\n\n" + block
 	}
 	lead := "刚有具体变动（见下面的【本次触发本轮的实际变动】），据此规划下一步："
 	if hasHumanChatTrigger(triggers) {
@@ -1851,6 +1857,19 @@ func (p *Planner) CloseHotSession() {
 	p.planMu.Lock()
 	defer p.planMu.Unlock()
 	p.dropHotSession()
+}
+
+// scopeViolationBlock 把近 24 小时的越界台账压缩成一行 planner 纠偏提示；
+// 没有越界记录时不输出任何内容，保持旧提示不变。
+func scopeViolationBlock(ts *db.ExplorationStore, taskID int64, now time.Time) string {
+	if ts == nil || taskID <= 0 {
+		return ""
+	}
+	n, err := ts.CountScopeViolationsSince(taskID, now.Add(-24*time.Hour))
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("【越界台账】本任务近 24 小时已有 %d 次越界尝试被拦截：不要再派范围外目标，先确认 task_scope 或改打范围内资产。", n)
 }
 
 // resolveContextSeg returns the task's current persisted context segment under

@@ -746,6 +746,7 @@ func (i *Interceptor) CheckScope(ctx context.Context, taskID int64, toolName str
 	}
 	usable := usableScope(rows)
 	var outside []string
+	var outsideTargets []string
 	for _, h := range hits {
 		if targetInScope(usable, h.Value) {
 			continue
@@ -782,14 +783,21 @@ func (i *Interceptor) CheckScope(ctx context.Context, taskID int64, toolName str
 			label += "（" + sourceLabel(h.Source) + "）"
 		}
 		outside = append(outside, label)
+		outsideTargets = append(outsideTargets, h.Value)
 	}
 	if len(outside) == 0 {
 		return Decision{}, false
 	}
+	msg := fmt.Sprintf("越界：%s 不在任务授权范围（task_scope）内", strings.Join(outside, ", "))
+	// 闸 4（越界台账）：只做 best-effort 记账，不改变 ask/deny 决策，也不影响
+	// 停机开关/时间窗/资产闸门/空范围策略；范围外且被拦下才记。
+	if i.db != nil {
+		i.db.RecordScopeViolationBestEffort(taskID, "scope_gate", strings.Join(outsideTargets, ", "), fmt.Sprintf("decision=%s; %s", mode, msg))
+	}
 	return Decision{
 		Action:   mode,
 		RuleName: "[RoE] 授权范围",
-		Message:  fmt.Sprintf("越界：%s 不在任务授权范围（task_scope）内", strings.Join(outside, ", ")),
+		Message:  msg,
 	}, true
 }
 

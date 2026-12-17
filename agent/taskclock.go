@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -67,4 +68,21 @@ func clampMaxDuration(deadlineUnix int64, ownBudget time.Duration) (eff time.Dur
 		eff = ownBudget
 	}
 	return eff, clamped
+}
+
+// deadlineSweepWindow 是临期扫尾指令的触发窗口：任务剩余 ≤5 分钟且非终局轮时，
+// 让 planner 把最后一点时间花在“URL/参数已知却还没测”的低悬果实上，而不是新开长链。
+const deadlineSweepWindow = 5 * time.Minute
+
+// deadlineSweepBlock 返回临期扫尾的代码持有提示；不在窗口内（或已是 Final 轮）
+// 返回空串，保持旧 planner 输入不变。
+func deadlineSweepBlock(tc TaskClock, now time.Time) string {
+	if tc.Final {
+		return ""
+	}
+	rem, ok := tc.Remaining(now)
+	if !ok || rem <= 0 || rem > deadlineSweepWindow {
+		return ""
+	}
+	return fmt.Sprintf("【临期扫尾（任务剩余约 %d 秒）】：时间即将耗尽——本轮只做三件事：① 对照任务目标列举的漏洞类别与已有 findings，找出【还没覆盖的类别或已知页面】；② 用 add_intent 派 1–3 条快验意图（summary 写明「只验证 X，看到 Y 即成」，锚定已知 URL/参数，短平快，不派长链）；③ 不开任何新方向、不接续旧链。优先拾起「URL/参数已知却还没测」的低悬果实——它们正是临期最容易漏掉的部分。", int(rem.Seconds()))
 }

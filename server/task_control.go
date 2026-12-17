@@ -123,6 +123,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if pauseCause == nil {
 			pauseCause = agent.AbortPausedByUser
 		}
+		s.cancelEgressResumeIfManual(t.ID)
 		s.engine.Pause(t.ID, pauseCause)
 		pauseReason := strings.TrimSpace(pauseCause.Error())
 		switch {
@@ -134,6 +135,8 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 			pauseReason = "Token 预算耗尽，等待人工确认后继续"
 		case errors.Is(pauseCause, agent.AbortScopeWindowClosed):
 			pauseReason = scopeWindowPauseReason
+		case errors.Is(pauseCause, agent.AbortPausedEgressUnreachable):
+			pauseReason = egressUnreachableReason
 		}
 		if runes := []rune(pauseReason); len(runes) > 300 {
 			pauseReason = string(runes[:300]) + "…"
@@ -151,6 +154,10 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		out.Paused, out.Status = true, "paused"
 		goSafe("server/reconcile-concurrency", nil, func() { s.reconcileConcurrency() })
 	case "resume":
+		s.cancelEgressResumeIfManual(t.ID)
+		if s.engine != nil {
+			s.engine.ForgetEgress(t.ID)
+		}
 		// 终态任务的「继续运行」：任务结束时，frontier 里可能还留着从未执行(open)的
 		// 意图——规划者已停跑，没人会再领它们；也可能还留着未达成的目标（policy_blocked
 		// 尤其如此：停摆收尾并不代表目标作废，只是上一轮规划走不下去了），此时 planner

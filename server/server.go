@@ -48,6 +48,10 @@ type Server struct {
 	intelMu   sync.Mutex
 	intelNext map[string]int
 
+	// 目标连续不可达熔断的退避自动恢复 timer（见 egress_resume.go）。
+	egressMu     sync.Mutex
+	egressResume map[string]*egressResumeState
+
 	// 下面按域聚成子结构（P2 第二步）。放在子结构里而不是平铺在 Server 上，
 	// 是为了让每个域的状态与它自己的锁待在一起——此前 10 个 mutex 混在 37 个字段里，
 	// 很难看出哪把锁保护哪些数据。
@@ -309,6 +313,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// 任务停止/删除时等它的后台冷节点压缩收尾：压缩刻意活过一轮 planner
 	// （context.WithoutCancel），不在这里等就会在任务拆掉之后继续写探索图。
 	s.engine.onStop = func(taskID string) {
+		s.cancelEgressResume(taskID)
 		// The task may already be gone from Manager (DeleteTask forgets it
 		// before calling StopTask). The agent bundle is still owned until the
 		// delete handler removes it, so close that instead of looking up Task.
@@ -320,6 +325,14 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetBudgetPauseHandler(func(t *Task) error {
 		_, err := s.applyTaskControlWithCause(t, "pause", agent.AbortBudgetExhausted)
 		return err
+	})
+	// 目标连续不可达熔断 → 暂停任务并安排 5/15/30/60/120 分钟退避自动恢复。
+	s.engine.SetEgressPauseHandler(func(t *Task) error {
+		if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedEgressUnreachable); err != nil {
+			return err
+		}
+		s.scheduleEgressResume(t.ID)
+		return nil
 	})
 	// 出口从阻断恢复时通知在跑任务（见 server/egress_recovery.go）。
 	s.m.onEgressRestored = s.engine.notifyEgressRestoredAll

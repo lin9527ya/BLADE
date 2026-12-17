@@ -223,6 +223,7 @@ func (s *Server) Shutdown(ctx context.Context) int64 {
 	if s == nil {
 		return 0
 	}
+	s.stopAllEgressResumes()
 	if s.cancel != nil {
 		s.cancel()
 	}

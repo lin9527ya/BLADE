@@ -148,6 +148,48 @@ func (s *ExplorationStore) ListByKindPageWithSources(kind string, before int64, 
 	return merged, hasMore, total, nil
 }
 
+// ListFindingsPageWithSources is ListByKindPageWithSources specialized for
+// findings: tombstones are excluded in SQL (so total/hasMore reflect only active
+// findings), while the result still spans this exploration and its direct sources.
+func (s *ExplorationStore) ListFindingsPageWithSources(before int64, limit int) (nodes []*Node, hasMore bool, total int, err error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	own, err := s.listFindingsPageFiltered(before, limit)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	merged := own
+	total, err = s.countFindingsFiltered()
+	if err != nil {
+		return nil, false, 0, err
+	}
+	sources, err := s.DirectSourceStores()
+	if err != nil {
+		return nil, false, 0, err
+	}
+	for _, source := range sources {
+		page, err := source.Store.listFindingsPageFiltered(before, limit)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		for _, n := range page {
+			merged = append(merged, markInheritedNode(n, source.Task.TaskID))
+		}
+		cnt, err := source.Store.countFindingsFiltered()
+		if err != nil {
+			return nil, false, 0, err
+		}
+		total += cnt
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].ID > merged[j].ID })
+	hasMore = len(merged) > limit
+	if hasMore {
+		merged = merged[:limit]
+	}
+	return merged, hasMore, total, nil
+}
+
 // GetNodeWithSources reads a node only when it belongs to this exploration or
 // one of its direct sources. Inherited nodes are tagged so tool callers can keep
 // them read-only and show their provenance.

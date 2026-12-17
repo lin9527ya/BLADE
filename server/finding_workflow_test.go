@@ -111,15 +111,18 @@ func TestFindingWorkflowAutoHintToMainAgentAndSetting(t *testing.T) {
 		}
 	}
 	list := workflowCall(t, ctx, s.toolListTaskFindings(), map[string]any{"task_id": task.ID}, false)
-	var nodes []struct {
-		ID            int64 `json:"id"`
-		FindingID     int64 `json:"finding_id"`
-		FindingNodeID int64 `json:"finding_node_id"`
-		Count         int   `json:"traffic_count"`
+	var payload struct {
+		Findings []struct {
+			ID            int64 `json:"id"`
+			FindingID     int64 `json:"finding_id"`
+			FindingNodeID int64 `json:"finding_node_id"`
+			Count         int   `json:"traffic_count"`
+		} `json:"findings"`
 	}
-	if err := json.Unmarshal([]byte(list), &nodes); err != nil {
+	if err := json.Unmarshal([]byte(list), &payload); err != nil {
 		t.Fatal(err)
 	}
+	nodes := payload.Findings
 	found := false
 	for _, n := range nodes {
 		if n.ID == recorded.NodeID {

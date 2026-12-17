@@ -2440,10 +2440,19 @@ func compactCredentials(nodes []*db.Node, from map[int64]int64, used map[int64]b
 }
 
 // compactFinding is compactNode plus the vuln-specific vulnclass/severity.
+// findingSummaryMax caps a finding summary in list_findings output, matching
+// list_facts: a page must stay bounded even if one summary grew huge. Full text
+// stays available via node_detail(id).
+const findingSummaryMax = 160
+
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
 	m := map[string]any{"id": n.ID, "state": n.State, "summary": p["summary"]}
+	if s, ok := m["summary"].(string); ok && len([]rune(s)) > findingSummaryMax {
+		m["summary"] = string([]rune(s)[:findingSummaryMax]) + "…"
+		m["summary_truncated"] = true
+	}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}
@@ -2456,24 +2465,34 @@ func compactFinding(n *db.Node) map[string]any {
 	return m
 }
 
+// findingsPageSize is the default page size for list_findings. Findings are the
+// highest-value product, but a long task can accumulate hundreds; returning all
+// of them on every call bloats context. Page like list_facts and let the agent
+// fetch older pages with before/next_before.
+const findingsPageSize = 20
+
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "列本任务及直接关联任务的【确认漏洞】(紧凑：id+task_id+intent_id+vulnclass+severity+摘要+状态)。关联任务条目带 source_task_id/inherited=true 且只读。这里只含漏洞；普通探索事实用 list_facts，详情用 node_detail(id)。",
-		obj(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
-			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
-			// 已撤回/误报/重复/排除的漏洞不再作为“确认漏洞”出现；墓碑仍可 node_detail 查看。
-			ids := make([]int64, 0, len(f))
-			for _, n := range f {
-				ids = append(ids, n.ID)
+	return t.readExpTool("list_findings", "分页列本任务及直接关联任务的【确认漏洞】(紧凑：id+task_id+intent_id+vulnclass+severity+摘要+状态，摘要过长会截断，全文用 node_detail(id))。默认最新 20 条，limit 可调（≤200）；has_more=true 时用 before(上一页的 next_before)翻页。关联任务条目带 source_task_id/inherited=true 且只读。这里只含漏洞；普通探索事实用 list_facts，详情用 node_detail(id)。返回 {findings, total, has_more, limit, next_before}。",
+		obj(map[string]any{
+			"limit":  intp("单页条数，默认 20，上限 200"),
+			"before": intp("翻页游标：只返回 id 小于该值的更旧漏洞；省略或 0 = 最新一页"),
+		}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				Limit  int   `json:"limit"`
+				Before int64 `json:"before"`
 			}
-			if closed, cerr := t.ts.ClosedFindingNodeIDs(ids); cerr == nil {
-				active := f[:0]
-				for _, n := range f {
-					if !closed[n.ID] {
-						active = append(active, n)
-					}
-				}
-				f = active
+			_ = json.Unmarshal(in, &a)
+			limit := a.Limit
+			if limit <= 0 {
+				limit = findingsPageSize
+			}
+			if limit > 200 {
+				limit = 200
+			}
+			f, hasMore, total, err := t.ts.ListFindingsPageWithSources(a.Before, limit)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			if err := t.ts.PopulateFindingTrafficIDs(f); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -2499,7 +2518,11 @@ func (t *ToolSet) listFindings() actool.CoreTool {
 				}
 				out = append(out, m)
 			}
-			return jsonResult(out)
+			res := map[string]any{"findings": out, "total": total, "has_more": hasMore, "limit": limit}
+			if hasMore && len(f) > 0 {
+				res["next_before"] = f[len(f)-1].ID
+			}
+			return jsonResult(res)
 		})
 }
 
@@ -2582,7 +2605,7 @@ func compactFact(n *db.Node) map[string]any {
 }
 
 func (t *ToolSet) nodeDetail() actool.CoreTool {
-	return t.readExpTool("node_detail", "按 id 取本任务或直接关联任务的【探索图节点】完整内容。继承节点带 source_task_id/inherited=true 且只读。仅限 list_facts/list_findings/graph_overview 返回的探索节点 id；资产请用 list_assets/asset_neighbors。",
+	return t.readExpTool("node_detail", "按 id 取本任务或直接关联任务的【探索图节点】内容。继承节点带 source_task_id/inherited=true 且只读。仅限 list_facts/list_findings/graph_overview 返回的探索节点 id；资产请用 list_assets/asset_neighbors。payload 内单串超过 6KB 会按 rune 安全截断并标注（完整原文仍在库中，按需用分页/流量索引取回）。",
 		obj(map[string]any{"id": idp("探索图节点 id(非资产 id)")}, "id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -2619,7 +2642,12 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 			if err := store.PopulateEvidenceReadState([]*db.Node{n}); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return jsonResult(n) // full payload incl. detail / evidence, plus explicit finding IDs
+			// 大字段裁剪：payload 里单串超限（整页响应原文塞进证据）时截断并标记，
+			// 完整原文仍在 DB/流量索引里，按需分页取回。未超限保持原字节。
+			if raw, clipped := clipPayloadStrings(n.Payload, payloadClipMaxBytes); clipped {
+				n.Payload = raw
+			}
+			return jsonResult(n) // payload incl. detail / evidence (clipped if oversized), plus explicit finding IDs
 		})
 }
 
@@ -3915,6 +3943,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		t.writes.Findings++
 		t.writes.noteValidationAssets(input.AssetIDs)
+		// 弱键重复候选回执：同类型 + 同资产的新 finding 可能与此前条目是同一漏洞，
+		// 但摘要不同（similarFinding 没拒收）。只回执候选，让模型自己核对/合并，
+		// 绝不自动合并或改状态。
+		var mergeCandidates []findingMergeCandidate
+		if prior, perr := t.ts.ActiveFindingsByClass(a.VulnClass, 50); perr == nil {
+			mergeCandidates = findingMergeCandidates(assetIDs, recorded.FindingID, recorded.NodeID, prior)
+		}
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
@@ -3922,10 +3957,11 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		result := struct {
 			*db.RecordedFinding
-			EvidenceStatus     string `json:"evidence_status"`
-			EvidenceNote       string `json:"evidence_note,omitempty"`
-			EvidenceVerifyNote string `json:"evidence_verify_note,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound", EvidenceVerifyNote: verifyNote}
+			EvidenceStatus     string                  `json:"evidence_status"`
+			EvidenceNote       string                  `json:"evidence_note,omitempty"`
+			EvidenceVerifyNote string                  `json:"evidence_verify_note,omitempty"`
+			MergeCandidates    []findingMergeCandidate `json:"merge_candidates,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", EvidenceVerifyNote: verifyNote, MergeCandidates: mergeCandidates}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "漏洞已保存，未绑定流量。TCP/无包情形可正常继续；若已有核实的 HTTP 流量，请用可用的 bind_finding_traffic 或漏洞页面补绑，再完成证据交接。不要重复创建漏洞。"
@@ -3937,6 +3973,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		text := fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)
 		if verifyNote != "" {
 			text += "\n" + verifyNote
+		}
+		if len(mergeCandidates) > 0 {
+			parts := make([]string, 0, len(mergeCandidates))
+			for _, c := range mergeCandidates {
+				parts = append(parts, fmt.Sprintf("finding_id=%d/finding_node_id=%d", c.FindingID, c.FindingNodeID))
+			}
+			text += "\n⚠ 可能重复：与已有记录命中同类型/同资产（" + strings.Join(parts, ", ") +
+				"）。请先 node_detail(finding_node_id) 或 list_findings 核对：确为同一漏洞用 merge_findings(canonical_id=..., duplicate_ids=[...]) 合并；不同利用面/不同根因可保留新记录。"
 		}
 		return actool.Text(text), nil
 	})
@@ -6158,7 +6202,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.graphOverview(), t.blackboardView(), t.listFindings(), t.listFacts(), t.listLeads(), t.nodeDetail(), t.graphTrace(),
 		// ARTEX planner exploration entries: the planner may register a finding it
 		// already verified and widen task/company scope when the model decides to.
-		t.addFinding(), t.addHypothesis(), t.setHypothesisState(), t.addTaskScope(), t.addCompanyScope(),
+		t.addFinding(), t.addHypothesis(), t.setHypothesisState(), t.addTaskScope(), t.listTaskScope(), t.addCompanyScope(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.readArtifactOutput(),
@@ -6222,6 +6266,56 @@ func normalizeFindingText(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// findingMergeCandidate 是 report_finding 成功回执里的“疑似重复”候选。finding_id
+// 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（merge_findings/node_detail 用它）。
+type findingMergeCandidate struct {
+	FindingID     int64  `json:"finding_id"`
+	FindingNodeID int64  `json:"finding_node_id"`
+	Summary       string `json:"summary,omitempty"`
+}
+
+// findingMergeCandidates 只回执同类型（调用方已按 vulnclass 查询）+ 显式共享资产的
+// 已有 finding；两边都没标资产时不猜测，避免把无关条目凑成候选。
+func findingMergeCandidates(assetIDs []int64, newFindingID, newNodeID int64, prior []db.SimilarFinding) []findingMergeCandidate {
+	if len(assetIDs) == 0 {
+		return nil
+	}
+	set := make(map[int64]bool, len(assetIDs))
+	for _, id := range assetIDs {
+		if id > 0 {
+			set[id] = true
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]findingMergeCandidate, 0, 3)
+	for _, p := range prior {
+		if p.NodeID == newNodeID || (newFindingID > 0 && p.FindingID == newFindingID) {
+			continue
+		}
+		shared := false
+		for _, id := range p.AssetIDs {
+			if set[id] {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			continue
+		}
+		out = append(out, findingMergeCandidate{
+			FindingID:     p.FindingID,
+			FindingNodeID: p.NodeID,
+			Summary:       firstLine(p.Summary, 120),
+		})
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
 }
 
 // similarFinding 判断新发现与已有发现是否「同类 + 同资产 + 摘要相似」。

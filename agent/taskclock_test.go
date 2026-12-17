@@ -54,3 +54,30 @@ func TestContextIndexShowsClockAndEndgame(t *testing.T) {
 		t.Fatalf("收官期提示缺失：\n%s", block)
 	}
 }
+
+// 临期扫尾只在剩余 ≤5 分钟且非 Final 轮出现；无 deadline/剩余充足/Final 均不输出。
+func TestDeadlineSweepBlock(t *testing.T) {
+	now := time.Unix(2_000_000, 0)
+	if got := deadlineSweepBlock(TaskClock{}, now); got != "" {
+		t.Fatalf("no deadline should not emit sweep block: %s", got)
+	}
+	far := TaskClock{DeadlineUnix: now.Add(6 * time.Minute).Unix()}
+	if got := deadlineSweepBlock(far, now); got != "" {
+		t.Fatalf(">5m should not emit sweep block: %s", got)
+	}
+	near := TaskClock{DeadlineUnix: now.Add(5 * time.Minute).Unix()}
+	got := deadlineSweepBlock(near, now)
+	for _, want := range []string{"【临期扫尾", "300 秒", "add_intent", "1–3 条", "不开任何新方向"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("sweep block missing %q: %s", want, got)
+		}
+	}
+	final := TaskClock{DeadlineUnix: now.Add(5 * time.Minute).Unix(), Final: true}
+	if got := deadlineSweepBlock(final, now); got != "" {
+		t.Fatalf("Final round should not emit sweep block: %s", got)
+	}
+	expired := TaskClock{DeadlineUnix: now.Add(-time.Second).Unix()}
+	if got := deadlineSweepBlock(expired, now); got != "" {
+		t.Fatalf("expired task should not emit sweep block: %s", got)
+	}
+}

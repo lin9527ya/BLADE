@@ -750,7 +750,7 @@ func (s *Server) seedOrchestrationTools() {
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v13_park_retire"
+	const flag = "tool_schema_refresh_v14_list_findings_paging"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -772,6 +772,9 @@ func (s *Server) refreshBuiltinToolSchemas() {
 	//   - list_facts：改为分页，新增 limit/before/q 入参；旧库已 seed 的空 schema 否则
 	//     在工具管理页显示「无参数」，模型也拿不到这几个参数说明。
 	refreshBuiltin := map[string]bool{"goal_met": true, "insert_assets": true, "list_facts": true,
+		// list_findings 改为分页（limit/before）并返回对象；node_detail 描述补充大字段裁剪。
+		// 旧库首插不更新，必须刷新 schema/描述，否则模型拿不到分页参数与裁剪说明。
+		"list_findings": true, "node_detail": true,
 		// report_artifact 新增 url（访问入口）：旧库的 schema 里没有这个参数，模型也就不会填；
 		// 报告因此只有绝对路径、没有访问 URL。只刷新 description/schema，绑定与开关保持不变。
 		"report_artifact": true,

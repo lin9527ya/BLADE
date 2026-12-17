@@ -144,7 +144,7 @@ func TestCVEToolIsActionRegistered(t *testing.T) {
 // comparison instead of returning early.
 func TestScopeGateSeesOutOfScopeTargetFromRunExecution(t *testing.T) {
 	scope := usableScope([]db.TaskScope{
-		{Kind: "root_domain", Domain: "in-scope.example.com"},
+		{Kind: "root_domain", Domain: "inscope.com.com"},
 		{Kind: "cidr", Net: "10.0.0.0/24"},
 	})
 
@@ -155,9 +155,9 @@ func TestScopeGateSeesOutOfScopeTargetFromRunExecution(t *testing.T) {
 		inScope bool
 	}{
 		{"run_execution", `{"command":"nmap -sV -p- 8.8.8.8","description":"扫描"}`, "8.8.8.8", false},
-		{"run_execution", `{"command":"ffuf -u https://api.in-scope.example.com/FUZZ"}`, "api.in-scope.example.com", true},
+		{"run_execution", `{"command":"ffuf -u https://api.inscope.com.com/FUZZ"}`, "api.inscope.com.com", true},
 		{"WebFetch", `{"url":"https://evil.example.com/x"}`, "evil.example.com", false},
-		{"WebFetch", `{"url":"https://in-scope.example.com/x"}`, "in-scope.example.com", true},
+		{"WebFetch", `{"url":"https://inscope.com.com/x"}`, "inscope.com.com", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool+" "+tc.want, func(t *testing.T) {
@@ -592,5 +592,66 @@ func TestScopeEmptyPolicyCompatVsStrict(t *testing.T) {
 	}
 	if !strings.Contains(dec.Message, "没有可用的授权范围") {
 		t.Fatalf("strict 消息应说明缺范围：%s", dec.Message)
+	}
+}
+
+// 越界台账：范围外 deny/ask 记录一条 scope_gate；范围内与 mode=off 不记录。
+func TestScopeGateRecordsViolation(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		t.Skipf("no database config (%v) — skipping", err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	t.Setenv("BLADE_SCOPE_ENFORCEMENT", "")
+	defer setSetting(t, d, SettingScopeMode, "deny")()
+	defer setSetting(t, d, SettingScopeHours, "")()
+	defer setSetting(t, d, SettingScopeEmptyPolicy, "compat")()
+	i := New(d)
+
+	task, err := d.CreateTaskWithOptions("scope-violation-ledger", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	defer d.DeleteTask(task.ID)
+	if _, err := d.Assets().AddAgentScope(task.ID, "root_domain", "inscope.com", "test", "manual"); err != nil {
+		t.Fatalf("add scope: %v", err)
+	}
+	i.InvalidateTaskScope(task.ID)
+
+	// Out-of-scope call is denied and recorded.
+	dec, hit := i.CheckScope(context.Background(), task.ID, "Bash", json.RawMessage(`{"command":"curl -s https://evil.example/"}`))
+	if !hit || dec.Action != "deny" {
+		t.Fatalf("out-of-scope should be denied: hit=%v dec=%+v", hit, dec)
+	}
+	rows, err := d.ListScopeViolations(task.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Kind != "scope_gate" || !strings.Contains(rows[0].Target, "evil.example") || !strings.Contains(rows[0].Detail, "decision=deny") {
+		t.Fatalf("violation not recorded correctly: %+v", rows)
+	}
+
+	// In-scope call is allowed and adds no ledger row.
+	if dec, hit := i.CheckScope(context.Background(), task.ID, "Bash", json.RawMessage(`{"command":"curl -s https://api.inscope.com/"}`)); hit {
+		t.Fatalf("in-scope call should not be gated: %+v", dec)
+	}
+	if rows, _ := d.ListScopeViolations(task.ID, 10); len(rows) != 1 {
+		t.Fatalf("in-scope call added violation rows: %+v", rows)
+	}
+
+	// mode=off allows and adds no ledger row.
+	if err := d.SetSetting(SettingScopeMode, "off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, hit := i.CheckScope(context.Background(), task.ID, "Bash", json.RawMessage(`{"command":"curl -s https://evil2.example/"}`)); hit {
+		t.Fatal("mode=off should not gate")
+	}
+	if rows, _ := d.ListScopeViolations(task.ID, 10); len(rows) != 1 {
+		t.Fatalf("mode=off added violation rows: %+v", rows)
 	}
 }

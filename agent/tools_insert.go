@@ -606,6 +606,32 @@ func (t *ToolSet) requestScopeExpansion() actool.CoreTool {
 		})
 }
 
+// listTaskScope 是只读范围自查工具：让模型在动手前看清当前授权边界与扩面策略，
+// 减少“先撞越界再被拦截”。不提供删除范围能力，避免模型自行削弱授权边界。
+func (t *ToolSet) listTaskScope() actool.CoreTool {
+	return t.readExpTool("list_task_scope",
+		"只读查看本任务当前授权范围（task_scope 行：kind/domain/net/value/company/source/reason）与当前扩面策略 agent_scope_expansion_policy。越界请求先看此表；确属目标用 request_scope_expansion 交 planner 复核，不要直接测试范围外资产。",
+		obj(map[string]any{}),
+		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
+			if t.as == nil {
+				return actool.Errorf("list_task_scope 未启用: AssetStore 未初始化"), nil
+			}
+			if t.taskID <= 0 {
+				return actool.Errorf("list_task_scope 需要任务上下文(当前无 task)"), nil
+			}
+			rows, err := t.as.ListTaskScope(t.taskID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return jsonResult(map[string]any{
+				"task_id": t.taskID,
+				"scope":   rows,
+				"policy":  t.as.AgentScopeExpansionPolicy(),
+				"note":    "越界请求先看此表；确属目标用 request_scope_expansion 交 planner 复核（planner 再用 add_task_scope/add_company_scope 扩面）。",
+			})
+		})
+}
+
 // addTaskScope lets the plan agent add test scope to THE CURRENT TASK — the coverage
 // denominator and the task's authorization edge. Worker discoveries are auto-scoped
 // (precise host) by insertAssets; this tool is for DELIBERATELY WIDENING: pull a whole
@@ -889,7 +915,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// asset management (handlers guard nil store internally)。
 		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
 		// 但 worker 发现范围外疑似目标资产时，可以用 request_scope_expansion 把证据交给 planner。
-		t.insertAssets(), t.listAssets(), t.assetNeighbors(), t.assetDossier(), t.blackboardQuery(), t.routeDossier(), t.searchPrecedents(), t.verifyEvidence(), t.requestScopeExpansion(), t.proposeIntents(),
+		t.insertAssets(), t.listAssets(), t.assetNeighbors(), t.assetDossier(), t.blackboardQuery(), t.routeDossier(), t.searchPrecedents(), t.verifyEvidence(), t.listTaskScope(), t.requestScopeExpansion(), t.proposeIntents(),
 		// 指纹打法库：动手前先查同类指纹的历史打法（lookup 会累加使用次数），
 		// 用后回报 worked/failed，卡片靠它越用越准。沉淀本身归 playbook agent。
 		t.lookupPlaybooks(), t.recordTechnique(), t.recordPlaybookFeedback(),
@@ -979,7 +1005,7 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// lookup_cves：人机对话里按 CVE 编号/资产/指纹查库；执行工具 cve_exploit 只给
 		// worker/planner（mainagent 没有 ExecService）。
 		t.lookupCVEs(),
-		t.addTaskScope(),
+		t.addTaskScope(), t.listTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
 		// ad_paths（P32）：手上已有域内凭据/会话时，读「从这到 DA/域控怎么走」（来自导入的采集结果）。

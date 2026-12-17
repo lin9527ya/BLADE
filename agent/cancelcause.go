@@ -37,6 +37,8 @@ var (
 		"后端启动时根据数据库中持久化的状态恢复了任务暂停。本次运行被取消；正常情况下恢复阶段没有正在运行的 Agent")
 	AbortGoalMet = cause("goal_met", "规划者判定任务目标已达成",
 		"规划者判定任务目标已达成并将任务置为 done，随后取消仍在运行的 Worker；这些意图会标记为 stopped，而不是失败")
+	AbortPausedEgressUnreachable = cause("paused_egress_unreachable", "目标连续不可达，平台自动暂停",
+		"近 15 分钟内该任务的目标请求全部在连接阶段失败（timeout/DNS/无路由/TLS 超时等），没有任何成功请求，平台已自动暂停任务以避免继续消耗 token。已写入的事实、资产、漏洞与证据全部保留；将按 5/15/30/60/120 分钟退避自动恢复重试，也可在任务页手动「继续」接管。")
 	AbortBudgetExhausted = cause("budget_exhausted", "Token 预算耗尽，任务已暂停",
 		"任务达到 token 预算上限：平台停止派发新意图、暂停任务并取消在跑的 Planner/Worker（运行中的意图退回 open）。这不是任务结束，也不会生成终局报告；调整预算或确认后可在任务页手动继续。继续后同一档预算不再重复打断（改预算会重新生效）")
 	AbortSettleDrainTimeout = cause("settle_drain_timeout", "任务超时收尾的等待时间已用尽",

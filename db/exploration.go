@@ -1981,6 +1981,38 @@ WHERE `+where+` ORDER BY id DESC LIMIT $`+fmt.Sprintf("%d", len(args)), args...)
 	return scanNodes(rows)
 }
 
+// listFindingsPageFiltered is the finding-specific paginated read: it excludes
+// closed findings (retracted/false_positive/duplicate/ruled_out) in SQL so a page
+// and its total are not skewed by tombstones that the model never sees.
+func (s *ExplorationStore) listFindingsPageFiltered(before int64, limit int) ([]*Node, error) {
+	args := []any{s.expID, before, limit + 1}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='finding' AND ($2 <= 0 OR id < $2)
+AND NOT EXISTS (
+  SELECT 1 FROM findings f
+  WHERE f.node_id=exploration_nodes.id
+    AND f.status IN ('retracted','false_positive','duplicate','ruled_out')
+)
+ORDER BY id DESC LIMIT $3`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
+func (s *ExplorationStore) countFindingsFiltered() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='finding'
+AND NOT EXISTS (
+  SELECT 1 FROM findings f
+  WHERE f.node_id=exploration_nodes.id
+    AND f.status IN ('retracted','false_positive','duplicate','ruled_out')
+)`, s.expID).Scan(&n)
+	return n, err
+}
+
 // countByKindFiltered counts nodes of a kind under the same summary filter, for a
 // page's total. Empty q = count all of that kind.
 func (s *ExplorationStore) countByKindFiltered(kind, q string) (int, error) {
