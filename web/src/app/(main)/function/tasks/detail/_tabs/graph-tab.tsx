@@ -8,9 +8,10 @@ import { ExplorationGraph } from "@/components/exploration-graph";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
-import { findingConfirmedForDisplay } from "@/lib/finding-status";
+import { findingVisibleInChain } from "@/lib/finding-status";
 import { graphAuditHeadline, graphAuditIssueLabel, graphAuditRefs, graphAuditSummary } from "@/lib/graph-audit";
 import type { Edge, GraphAuditReport, TaskNode } from "@/lib/types";
 
@@ -22,9 +23,9 @@ export function GraphTab({ taskId }: { taskId: string }) {
   // 图体检：只读报告。干净时不渲染任何东西——干净图不该占版面。
   const [audit, setAudit] = React.useState<GraphAuditReport | null>(null);
   const [auditOpen, setAuditOpen] = React.useState(false);
-  // 探索链路只画「确认存在」的漏洞：pending / open_proof_gap / ruled_out 等
-  // 候选节点留在「发现」页做 triage，不进入链路图。API 仍返回完整图，
-  // 时间线要靠它按 id 打开这些节点，所以过滤放在显示层。
+  // 探索链路是研究过程：默认画全部 finding（pending/待处理、confirmed、候选/已排除），
+  // 状态由 finding_status 徽标区分；需要干净的可交付图时可勾选「隐藏候选/已排除漏洞」。
+  const [hideCandidates, setHideCandidates] = React.useState(false);
   const [auditBusy, setAuditBusy] = React.useState(false);
   // 上一次图数据的签名:轮询拿到相同数据时跳过 setState,避免整图无谓重建(拖动时
   // 才不会被 20s 轮询打断而顿挫)。只取影响渲染的字段。
@@ -63,12 +64,12 @@ export function GraphTab({ taskId }: { taskId: string }) {
           .explorationGraph(taskId)
           .then((g) => {
             if (!alive()) return;
-            // 探索链路只画「确认存在」的漏洞；候选/已排除项留在发现页 triage。
-            // deleted 意图是规划者主动丢弃的方向，也不进入默认探索链路。
+            // 探索链路默认展示全部 finding（含 pending/待处理），只有显式勾选
+            // 隐藏候选/已排除时才过滤候选闭合项；deleted 意图是规划者主动丢弃的方向。
             const ns = (g.nodes ?? []).filter(
               (n) =>
                 n.state !== "deleted" &&
-                (n.type !== "finding" || findingConfirmedForDisplay(n.finding_status)),
+                (n.type !== "finding" || findingVisibleInChain(n.finding_status, hideCandidates)),
             );
             const visible = new Set(ns.map((n) => n.id));
             const es = (g.edges ?? []).filter((e) => visible.has(e.src) && visible.has(e.dst));
@@ -108,7 +109,7 @@ export function GraphTab({ taskId }: { taskId: string }) {
       ]).then(() => undefined);
     },
     20000,
-    [taskId],
+    [taskId, hideCandidates],
   );
 
   const summary = graphAuditSummary(audit);
@@ -172,7 +173,23 @@ export function GraphTab({ taskId }: { taskId: string }) {
               图规模较大：仅加载最新 {nodes.length} 个探索节点（共 {totalNodes} 个）；历史完整节点可在「播报板」检索。
             </div>
           )}
-          <ExplorationGraph key={taskId} nodes={nodes} edges={edges} className="h-[72vh]" taskId={taskId} />
+          <ExplorationGraph
+            key={taskId}
+            nodes={nodes}
+            edges={edges}
+            className="h-[72vh]"
+            taskId={taskId}
+            toolbarExtra={
+              <label className="flex cursor-pointer items-center gap-1.5 border-border/60 border-r pr-2 text-muted-foreground text-xs">
+                <Checkbox
+                  checked={hideCandidates}
+                  onCheckedChange={(checked) => setHideCandidates(checked === true)}
+                  aria-label="隐藏候选/已排除漏洞"
+                />
+                隐藏候选/已排除漏洞
+              </label>
+            }
+          />
         </CardContent>
       </Card>
     </div>

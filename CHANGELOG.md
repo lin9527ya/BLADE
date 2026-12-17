@@ -12,6 +12,10 @@
 - **检索与展示**：`lookup_playbooks` 支持 `barriers`/`q`/`kind`，新增 `technique_matches` 技巧卡检索（无强指纹也能按障碍/关键词命中）；完整打法与技巧卡在提示词、态势与打法库页面分开标注，`[技巧]` 同分排序让位 `exploit`；playbook 提示词与迁移支持新触发与两类卡片，旧库仅升级未改过的默认提示词。
 - **管理 API/前端**：打法列表支持 `kind`/`barrier` 过滤，编辑接口/表单支持 `card_kind`/`barriers`（旧客户端不传时保留原值）。
 
+### 修复
+
+- 探索链路默认展示全部 finding（含 `pending`/待处理），状态由 `finding_status` 徽标区分；恢复「隐藏候选/已排除漏洞」开关，仅在显式勾选时过滤 `ruled_out`/`open_proof_gap` 等候选闭合项。
+
 ### 探索自主性与目标保真校准
 
 - **调度平衡**：移除 verified goal link 的无条件 `GoalTier=+2`，恢复加性/可行动缺口语义（`Goal=+40`、`GoalGap=+100`、仅 actionable gap 的 drift `GoalTier=-1`）；P8 高价值自主探索可压过 P5 普通目标分支，可行动目标缺口仍可优先并保留 `fairPromotion`/focus 牵引。
