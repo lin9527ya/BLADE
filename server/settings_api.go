@@ -150,12 +150,24 @@ func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, proxy := s.m.WebSearch()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	intelKey, _, _ := s.m.pg.GetSetting(settingIntelKey)
+	intelAccountsView := s.fofaAccountsView()
+	intelKeySet := false
+	for _, a := range intelAccountsView {
+		if a.KeySet {
+			intelKeySet = true
+			break
+		}
+	}
 	oastToken, _, _ := s.m.pg.GetSetting(settingOASTToken)
 	oastDomain, _, _ := s.m.pg.GetSetting(settingOASTDomain)
 	updateToken, _, _ := s.m.pg.GetSetting(settingUpdateToken)
 	intelEmail, _, _ := s.m.pg.GetSetting(settingIntelEmail)
 	intelBaseURL, _, _ := s.m.pg.GetSetting(settingIntelBaseURL)
 	intelProxy, _, _ := s.m.pg.GetSetting(settingIntelProxy)
+	if len(intelAccountsView) > 0 {
+		// 兼容旧回显：有账号列表时 fofa_email/base_url/proxy 取第一个账号的值（不含 key）。
+		intelEmail, intelBaseURL, intelProxy = intelAccountsView[0].Email, intelAccountsView[0].BaseURL, intelAccountsView[0].Proxy
+	}
 	intelUsed, _ := s.intelUsageToday(context.Background())
 	concOn, concLimit := s.m.ConcurrencyLimit()
 	if concLimit == 0 {
@@ -265,8 +277,9 @@ func (s *Server) settingsPayload() map[string]any {
 		// 漏洞 IM 推送的全局项。渠道本身是独立资源，走 /api/notify/* 管理；
 		// 这里只放「作用于全部渠道」的三项。
 		// P21 情报源：key 与 web search 同款——只回"是否已配"，绝不回显明文。
-		"fofa_key_set":      strings.TrimSpace(intelKey) != "",
+		"fofa_key_set":      intelKeySet || strings.TrimSpace(intelKey) != "",
 		"update_token_set":  strings.TrimSpace(updateToken) != "", // 自更新 token：只回布尔
+		"fofa_accounts":     intelAccountsView,
 		"fofa_email":        intelEmail,
 		"fofa_base_url":     intelBaseURL,
 		"fofa_proxy":        intelProxy,
@@ -440,12 +453,14 @@ type settingsRequest struct {
 	NotifyBaseURL    *string `json:"notify_public_base_url"`
 	NotifyDigestMins *int    `json:"notify_digest_interval_min"`
 	// P21 情报源。key：null=不改、""=清空；base_url/proxy 同理；quota：0=不限。
-	FOFAKey         *string `json:"fofa_key"`
-	UpdateToken     *string `json:"update_github_token"` // 自更新 token（只存不回显）
-	FOFAEmail       *string `json:"fofa_email"`
-	FOFABaseURL     *string `json:"fofa_base_url"`
-	FOFAProxy       *string `json:"fofa_proxy"`
-	IntelDailyQuota *int    `json:"intel_daily_quota"`
+	FOFAKey     *string `json:"fofa_key"`
+	UpdateToken *string `json:"update_github_token"` // 自更新 token（只存不回显）
+	FOFAEmail   *string `json:"fofa_email"`
+	FOFABaseURL *string `json:"fofa_base_url"`
+	FOFAProxy   *string `json:"fofa_proxy"`
+	// FOFAAccounts 是多账号配置（优先于 legacy 单账号字段）；key 留空=沿用同 id 已存 key。
+	FOFAAccounts    *[]fofaAccountInput `json:"fofa_accounts"`
+	IntelDailyQuota *int                `json:"intel_daily_quota"`
 	// P24：执行资源限额（0 = 该轴不限）与外部 MCP 守卫（并发上限/熔断阈值/冷却秒）。
 	ExecCPUSeconds *int `json:"exec_cpu_seconds"`
 	// P28 存储清理保留天数（0 = 不清理）。
@@ -618,21 +633,47 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		pending[settingNotifyDigestMinutes] = strconv.Itoa(*req.NotifyDigestMins)
 	}
 	// P21 情报源：都是"每调用现读"的键，保存即生效，无需重建 agent。
-	// key/email/base_url/proxy：null=不改、""=清空；quota：0=不限。
-	for _, f := range []struct {
-		key string
-		val *string
-	}{
-		{settingIntelKey, req.FOFAKey},
-		{settingUpdateToken, req.UpdateToken},
-		{settingIntelEmail, req.FOFAEmail},
-		{settingIntelBaseURL, req.FOFABaseURL},
-		{settingIntelProxy, req.FOFAProxy},
-	} {
-		if f.val == nil {
-			continue
+	// 多账号（fofa_accounts）优先：保存账号列表时清空 legacy 单账号字段，避免两套配置并存。
+	if req.FOFAAccounts != nil {
+		accounts, err := s.resolveFofaAccountsInput(*req.FOFAAccounts)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
 		}
-		pending[f.key] = strings.TrimSpace(*f.val)
+		raw, err := json.Marshal(accounts)
+		if err != nil {
+			writeErr(w, 400, "FOFA 账号序列化失败："+err.Error())
+			return
+		}
+		pending[settingIntelAccounts] = string(raw)
+		pending[settingIntelKey] = ""
+		pending[settingIntelEmail] = ""
+		pending[settingIntelBaseURL] = ""
+		pending[settingIntelProxy] = ""
+		runtimeApplies = append(runtimeApplies, func() error {
+			s.resetIntelRotation("fofa")
+			return nil
+		})
+	}
+	// legacy 单账号字段：null=不改、""=清空；若同时提交 fofa_accounts 则以账号列表为准。
+	if req.FOFAAccounts == nil {
+		for _, f := range []struct {
+			key string
+			val *string
+		}{
+			{settingIntelKey, req.FOFAKey},
+			{settingIntelEmail, req.FOFAEmail},
+			{settingIntelBaseURL, req.FOFABaseURL},
+			{settingIntelProxy, req.FOFAProxy},
+		} {
+			if f.val == nil {
+				continue
+			}
+			pending[f.key] = strings.TrimSpace(*f.val)
+		}
+	}
+	if req.UpdateToken != nil {
+		pending[settingUpdateToken] = strings.TrimSpace(*req.UpdateToken)
 	}
 	if req.IntelDailyQuota != nil {
 		if *req.IntelDailyQuota < 0 || *req.IntelDailyQuota > 100000 {

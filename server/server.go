@@ -44,6 +44,9 @@ type Server struct {
 	concMu         sync.Mutex
 	mobileSampleMu sync.Mutex
 	workspaceMu    sync.Mutex // serializes file-manager version checks and commits
+	// intelMu / intelNext 是情报源多账号轮询的游标（按 provider 名分开；当前只有 fofa）。
+	intelMu   sync.Mutex
+	intelNext map[string]int
 
 	// 下面按域聚成子结构（P2 第二步）。放在子结构里而不是平铺在 Server 上，
 	// 是为了让每个域的状态与它自己的锁待在一起——此前 10 个 mutex 混在 37 个字段里，

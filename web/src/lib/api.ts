@@ -1290,7 +1290,8 @@ export const api = {
 
   // ---- P21 情报源 ----
   // 测试连接：用当前设置打一次源的信息接口，回显账号与剩余额度（不回显 key）。
-  testIntelSource: (provider?: string) => post<IntelTestResult>(`/settings/intel/test`, { provider: provider ?? "" }),
+  testIntelSource: (provider?: string, accountId?: string) =>
+    post<IntelTestResult>(`/settings/intel/test`, { provider: provider ?? "", account_id: accountId ?? "" }),
   // 查询台账 + 今日用量（设置页展示与排障）。
   intelQueries: () => get<IntelQueryList>(`/settings/intel/queries`),
   // ---- 任务级资产拦截/允许规则（总览）----

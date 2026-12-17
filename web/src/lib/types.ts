@@ -1162,12 +1162,58 @@ export interface IntelQueryList {
 }
 
 /** 「测试连接」的应答（ok=false 时 error 是人话；ok=true 时 info 是源自己的账号信息）。 */
+export interface IntelTestAccountResult {
+  account_id: string;
+  name?: string;
+  base_url?: string;
+  email?: string;
+  ok: boolean;
+  error?: string;
+  info?: Record<string, unknown>;
+}
+
 export interface IntelTestResult {
   ok: boolean;
   error?: string;
   info?: Record<string, unknown>;
   used_today?: number;
   daily_quota?: number;
+  account_id?: string;
+  results?: IntelTestAccountResult[];
+}
+
+/** GET /api/settings 回显的 FOFA 账号（脱敏：只有 key_set，不含 key 明文）。 */
+export interface FofaAccountView {
+  id: string;
+  name?: string;
+  email?: string;
+  base_url?: string;
+  proxy?: string;
+  enabled: boolean;
+  key_set?: boolean;
+}
+
+/** PUT /api/settings 的 FOFA 账号输入：key 留空=沿用同 id 已存 key。 */
+export interface FofaAccountInput {
+  id?: string;
+  name?: string;
+  key?: string;
+  email?: string;
+  base_url?: string;
+  proxy?: string;
+  enabled?: boolean;
+}
+
+/** 设置页编辑中的 FOFA 账号行。 */
+export interface FofaAccountDraft {
+  id?: string;
+  name: string;
+  key: string;
+  email: string;
+  base_url: string;
+  proxy: string;
+  enabled: boolean;
+  key_set: boolean;
 }
 
 // ---- P23 公司级知识 ----
@@ -2435,7 +2481,8 @@ export interface Settings {
   // ---- P21 情报源（先接 FOFA）----
   // key 与 web search 同款：只写不读，读侧只给 fofa_key_set 布尔。
   fofa_key_set?: boolean;
-  fofa_key?: string; // write-only：PUT 时传，"" = 清空
+  fofa_key?: string; // write-only：PUT 时传，"" = 清空（legacy 单账号）
+  fofa_accounts?: FofaAccountView[]; // 多账号（优先于 legacy 单账号字段）
   fofa_email?: string; // FOFA 老账号需要；新账号留空
   fofa_base_url?: string; // 空 = 官方端点；企业版/自建可改
   fofa_proxy?: string; // 独立出口；空 = 跟随全局代理

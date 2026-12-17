@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 情报源多账号
+
+- **FOFA 多账号轮询**：设置页「情报来源」支持配置多个账号（不同 API 端点、Key、邮箱、独立出口代理、启用/停用）；每次 `intel_search`/资产页 FOFA 检索在启用账号间轮流使用，某账号失败（Key 无效、额度不足、端点/网络异常）自动尝试下一个账号；语法错误不重复尝试。
+- **设置与安全**：新增 `fofa_accounts` 设置（GET 仅回显脱敏账号与 `key_set`，绝不下发 Key；PUT 编辑同 id 账号留空 Key 表示沿用已存 Key）；保留 legacy 单账号字段兼容，保存账号列表时清空旧字段；「测试连接」可逐个测试并回显各账号结果。
+- **前端**：情报来源设置改为账号列表编辑（添加/移除/启停/名称/端点/邮箱/代理/Key），并显示多账号测试结果。
+
 ### 打法库部分成果沉淀
 
 - **技巧卡模型**：`attack_playbooks` 新增 `card_kind`（`exploit` 完整利用链 / `technique` 过程技巧）与 `barriers`（`waf/cdn/captcha/rate_limit/auth/tls/other` 等）；旧卡自动按 `exploit` 兼容，revision 快照/恢复保留新字段；同 `(指纹, 手法)` 可升级 `exploit` 不降级。

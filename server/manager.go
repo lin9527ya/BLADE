@@ -572,10 +572,14 @@ const (
 	// P21 情报/测绘（先接 FOFA）。key 只存不回显（设置页只给 fofa_key_set 布尔）；
 	// base_url 便于企业版/自建端点，也是验收把请求指到假服务的入口；
 	// proxy 是独立出口（空 = 跟随全局代理）；daily_quota 是平台侧每日调用闸门。
-	settingIntelKey        = "fofa_key"
-	settingIntelEmail      = "fofa_email"
-	settingIntelBaseURL    = "fofa_base_url"
-	settingIntelProxy      = "fofa_proxy"
+	settingIntelKey     = "fofa_key"
+	settingIntelEmail   = "fofa_email"
+	settingIntelBaseURL = "fofa_base_url"
+	settingIntelProxy   = "fofa_proxy"
+	// settingIntelAccounts 是多个 FOFA 账号（不同 key / 端点 / 邮箱 / 代理）的 JSON 列表；
+	// 存在且非空时优先于单账号 legacy 字段（fofa_key/...）。每个账号形如
+	// {id,name,key,email,base_url,proxy,enabled}；key 只存服务端、GET 设置不回显。
+	settingIntelAccounts   = "fofa_accounts"
 	settingIntelDailyQuota = "intel_daily_quota"
 	// defaultIntelDailyQuota 是没设 quota 时的平台侧每日上限（0 = 不限，设了才生效）。
 	defaultIntelDailyQuota = 200

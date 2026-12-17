@@ -13,6 +13,8 @@ import { createSettingsDrafts, type SettingsTicket } from "@/lib/settings-drafts
 import type {
   ClashEgressStatus,
   EgressStatus,
+  FofaAccountDraft,
+  FofaAccountInput,
   IntelQueryRow,
   LLMProfile,
   OpsecKnowledgeResponse,
@@ -328,12 +330,9 @@ export function useSettingsState(initialSection?: SectionId) {
     "60",
   );
   const [savingLimits, setSavingLimits] = React.useState(false);
-  // P21 情报源（先接 FOFA）。key 只写不读：页面只显示"是否已配置"，输入框留空 = 不改。
-  const [intelKeyInput, setIntelKeyInput] = useSettingsField(drafts, "intelKeyInput", ["fofa_key"], "", true);
-  const [intelKeySet, setIntelKeySet] = React.useState(false);
-  const [intelEmail, setIntelEmail] = useSettingsField(drafts, "intelEmail", ["fofa_email"], "");
-  const [intelBaseURL, setIntelBaseURL] = useSettingsField(drafts, "intelBaseURL", ["fofa_base_url"], "");
-  const [intelProxy, setIntelProxy] = useSettingsField(drafts, "intelProxy", ["fofa_proxy"], "");
+  // P21 情报源（先接 FOFA）：支持多个账号（不同端点/Key/邮箱/代理），查询时轮询。
+  // key 只写不读：GET 只回 key_set；编辑时留空表示沿用该账号已存 key。
+  const [intelAccounts, setIntelAccounts] = React.useState<FofaAccountDraft[]>([]);
   const [intelQuota, setIntelQuota] = useSettingsField(drafts, "intelQuota", ["intel_daily_quota"], "200");
   const [intelUsed, setIntelUsed] = React.useState(0);
   const [intelBusy, setIntelBusy] = React.useState(false);
@@ -471,10 +470,18 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("credBudgetAction", s.credential_attempt_budget_action ?? "ask", ticket);
       drafts.applyField("siteName", s.site_name ?? "", ticket);
       drafts.applyField("corsOrigins", s.cors_allowed_origins ?? "", ticket);
-      if (applyReadonly) setIntelKeySet(!!s.fofa_key_set);
-      drafts.applyField("intelEmail", s.fofa_email ?? "", ticket);
-      drafts.applyField("intelBaseURL", s.fofa_base_url ?? "", ticket);
-      drafts.applyField("intelProxy", s.fofa_proxy ?? "", ticket);
+      setIntelAccounts(
+        (s.fofa_accounts ?? []).map((a) => ({
+          id: a.id,
+          name: a.name ?? "",
+          key: "",
+          email: a.email ?? "",
+          base_url: a.base_url ?? "",
+          proxy: a.proxy ?? "",
+          enabled: a.enabled !== false,
+          key_set: !!a.key_set,
+        })),
+      );
       drafts.applyField("intelQuota", String(s.intel_daily_quota ?? 200), ticket);
       if (applyReadonly) setIntelUsed(s.intel_used_today ?? 0);
       drafts.applyField("execCPU", String(s.exec_cpu_seconds ?? 1800), ticket);
@@ -538,15 +545,24 @@ export function useSettingsState(initialSection?: SectionId) {
   const saveIntel = async () => {
     setIntelBusy(true);
     try {
+      const accounts: FofaAccountInput[] = intelAccounts.map((a) => {
+        const item: FofaAccountInput = {
+          id: a.id || undefined,
+          name: a.name.trim(),
+          email: a.email.trim(),
+          base_url: a.base_url.trim(),
+          proxy: a.proxy.trim(),
+          enabled: a.enabled,
+        };
+        // 留空 = 沿用同 id 已存 key；新账号必须填 key（后端校验并给出明确错误）。
+        if (a.key.trim() !== "") item.key = a.key.trim();
+        return item;
+      });
       const patch: Record<string, unknown> = {
-        fofa_email: intelEmail.trim(),
-        fofa_base_url: intelBaseURL.trim(),
-        fofa_proxy: intelProxy.trim(),
+        fofa_accounts: accounts,
         intel_daily_quota: Math.max(0, Number(intelQuota) || 0),
       };
-      // 留空 = 不改 key（要清空就点"清除 Key"）。
-      if (intelKeyInput.trim() !== "") patch.fofa_key = intelKeyInput.trim();
-      const s2 = await saveSettings(patch);
+      await saveSettings(patch);
 
       toast.success("情报源设置已保存");
       loadIntelQueries();
@@ -557,35 +573,40 @@ export function useSettingsState(initialSection?: SectionId) {
     }
   };
 
-  const clearIntelKey = async () => {
-    setIntelBusy(true);
-    try {
-      const s2 = await saveSettings({ fofa_key: "" });
-
-      toast.success("已清除情报源 API Key（情报查询工具会提示未配置）");
-    } catch (e) {
-      toast.error(`清除失败：${(e as Error).message}`);
-    } finally {
-      setIntelBusy(false);
-    }
-  };
-
   const testIntel = async () => {
     setIntelTesting(true);
     setIntelTestMsg("");
     try {
       const r = await api.testIntelSource("fofa");
-      if (!r.ok) {
-        setIntelTestMsg(`连接失败：${r.error ?? "未知错误"}`);
-      } else {
-        const info = r.info ?? {};
-        const parts = ["连接成功"];
+      const lines: string[] = [];
+      const results = r.results ?? [];
+      for (const item of results) {
+        const label = item.name || item.base_url || item.account_id;
+        if (!item.ok) {
+          lines.push(`${label}：连接失败${item.error ? `（${item.error}）` : ""}`);
+          continue;
+        }
+        const info = item.info ?? {};
+        const parts = [`${label}：连接成功`];
         if (info.email) parts.push(`账号 ${String(info.email)}`);
         if (typeof info.remain_free_point === "number") parts.push(`剩余额度 ${info.remain_free_point}`);
         if (typeof info.remain_api_query === "number") parts.push(`剩余查询 ${info.remain_api_query}`);
-        parts.push(`平台侧今日 ${r.used_today ?? 0}/${r.daily_quota ?? 0} 次`);
-        setIntelTestMsg(parts.join(" · "));
+        lines.push(parts.join(" · "));
       }
+      if (results.length === 0) {
+        if (!r.ok) {
+          lines.push(`连接失败：${r.error ?? "未知错误"}`);
+        } else {
+          const info = r.info ?? {};
+          const parts = ["连接成功"];
+          if (info.email) parts.push(`账号 ${String(info.email)}`);
+          if (typeof info.remain_free_point === "number") parts.push(`剩余额度 ${info.remain_free_point}`);
+          if (typeof info.remain_api_query === "number") parts.push(`剩余查询 ${info.remain_api_query}`);
+          lines.push(parts.join(" · "));
+        }
+      }
+      if (results.length > 1) lines.push(`平台侧今日 ${r.used_today ?? 0}/${r.daily_quota ?? 0} 次`);
+      setIntelTestMsg(lines.join("\n"));
       loadIntelQueries();
     } catch (e) {
       setIntelTestMsg(`连接失败：${(e as Error).message}`);
@@ -1578,16 +1599,8 @@ export function useSettingsState(initialSection?: SectionId) {
     setMcpBreakerCooldown,
     savingLimits,
     setSavingLimits,
-    intelKeyInput,
-    setIntelKeyInput,
-    intelKeySet,
-    setIntelKeySet,
-    intelEmail,
-    setIntelEmail,
-    intelBaseURL,
-    setIntelBaseURL,
-    intelProxy,
-    setIntelProxy,
+    intelAccounts,
+    setIntelAccounts,
     intelQuota,
     setIntelQuota,
     intelUsed,
@@ -1652,7 +1665,6 @@ export function useSettingsState(initialSection?: SectionId) {
     apply,
     loadIntelQueries,
     saveIntel,
-    clearIntelKey,
     testIntel,
     saveLimits,
     saveWorkers,

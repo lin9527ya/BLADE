@@ -37,7 +37,11 @@ func (s *Server) intelTools() []actool.CoreTool {
 }
 
 // intelConfig 从设置**现读** provider 配置：改 key/端点立即生效，不需要重建 agent。
+// 多账号配置存在时返回第一个启用账号（查询主路径用 intelAccountsFor 做轮询）。
 func (s *Server) intelConfig() intel.Config {
+	if accts := s.fofaAccountsEffective(); len(accts) > 0 {
+		return s.intelConfigForAccount(accts[0])
+	}
 	get := func(key string) string {
 		v, _, _ := s.m.pg.GetSetting(key)
 		return strings.TrimSpace(v)
@@ -147,13 +151,14 @@ func (s *Server) intelSearch(ctx context.Context, ri agent.RunInfo, req intelSea
 	if name == "" {
 		name = intel.Names()[0]
 	}
-	cfg := s.intelConfig()
-	prov, err := intel.New(name, cfg)
-	if err != nil {
+	if _, err := intel.New(name, intel.Config{}); err != nil {
 		return intel.Result{}, "", 0, 0, "", intelUserError{err.Error()}
 	}
-	// 未配置 key 是"本地就没法发"的情况：给可读指引，不占配额、不落台账。
-	if cfg.Key == "" {
+	// 多账号：按 provider 轮询起始账号；某个账号失败（key/额度/网络/端点）时尝试下一个，
+	// 语法类错误不换账号（换账号也一样失败）。
+	accounts := s.intelAccountsFor(name)
+	if len(accounts) == 0 {
+		// 未配置 key 是"本地就没法发"的情况：给可读指引，不占配额、不落台账。
 		return intel.Result{}, "", 0, 0, "", intelUserError{fmt.Sprintf(
 			"情报源 %s 还没配 API Key：请在 系统设置 → 情报源 里填入（平台不代你申请 key）", name)}
 	}
@@ -164,7 +169,36 @@ func (s *Server) intelSearch(ctx context.Context, ri agent.RunInfo, req intelSea
 				"也可以用已有资产继续推进，不必依赖新查询", used, quota)}
 	}
 
-	res, serr := prov.Search(ctx, intel.Query{Expr: req.Expr, Limit: req.Limit, Fields: req.Fields})
+	start := s.nextIntelAccountIndex(name, len(accounts))
+	var res intel.Result
+	var serr error
+	tried := 0
+	for i := 0; i < len(accounts); i++ {
+		acct := accounts[(start+i)%len(accounts)]
+		cfg := s.intelConfigForAccount(acct)
+		prov, perr := intel.New(name, cfg)
+		tried++
+		if perr != nil {
+			serr = perr
+			if !intelErrorAllowsFailover(perr) {
+				break
+			}
+			continue
+		}
+		res, serr = prov.Search(ctx, intel.Query{Expr: req.Expr, Limit: req.Limit, Fields: req.Fields})
+		if serr == nil {
+			break
+		}
+		if !intelErrorAllowsFailover(serr) || ctx.Err() != nil {
+			break
+		}
+		if i+1 < len(accounts) {
+			log.Printf("[intel] %s 账号 %s（%s）查询失败，轮询下一个账号重试：%v", name, acct.ID, acct.Name, serr)
+		}
+	}
+	if serr != nil && tried > 1 {
+		serr = fmt.Errorf("已尝试 %d 个账号，最后错误：%w", tried, serr)
+	}
 	taskID := ""
 	if ri.TaskID > 0 {
 		taskID = strconv.FormatInt(ri.TaskID, 10)

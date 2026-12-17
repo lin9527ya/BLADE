@@ -90,6 +90,11 @@ func (s *Server) validateSettingsRequest(req settingsRequest) error {
 			return fmt.Errorf("情报每日上限需在 0（不限）到 100000 之间")
 		}
 	}
+	if req.FOFAAccounts != nil {
+		if err := validateFofaAccountsInput(*req.FOFAAccounts); err != nil {
+			return err
+		}
+	}
 	// 资源限额与存储保留：与 putSettings 里的写库表保持同一份上限。
 	for _, f := range []struct {
 		val  *int
