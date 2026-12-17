@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 )
 
@@ -70,4 +72,39 @@ func applyAgentCredential(cmd *exec.Cmd) {
 		Gid:    agentIso.gid,
 		Groups: []uint32{agentIso.gid},
 	}
+}
+
+var (
+	setprivOnce sync.Once
+	setprivPath string
+)
+
+// noNewPrivsWrapper wraps the command with util-linux setpriv so the dropped
+// worker child also sets PR_SET_NO_NEW_PRIVS before exec (defense in depth on
+// bare-metal deployments where the container runtime flag is absent). The
+// group must contain the original credential/argv unchanged; detection-only.
+func noNewPrivsWrapper(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Path == "" {
+		return
+	}
+	setprivOnce.Do(func() {
+		if p, err := exec.LookPath("setpriv"); err == nil {
+			setprivPath = p
+		}
+	})
+	if setprivPath == "" || filepath.Base(cmd.Path) == "setpriv" {
+		return
+	}
+	origPath := cmd.Path
+	origArgs := append([]string(nil), cmd.Args...)
+	if len(origArgs) == 0 {
+		origArgs = []string{origPath}
+	}
+	args := make([]string, 0, len(origArgs)+3)
+	args = append(args, "setpriv", "--no-new-privs", "--", origPath)
+	if len(origArgs) > 1 {
+		args = append(args, origArgs[1:]...)
+	}
+	cmd.Path = setprivPath
+	cmd.Args = args
 }

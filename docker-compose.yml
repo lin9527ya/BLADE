@@ -86,6 +86,9 @@ services:
     #   - 丢掉全部 capability，只加回降权与文件属主需要的几个
     security_opt:
       - no-new-privileges:true
+      # 受限 seccomp：禁 ptrace/mount/bpf/unshare/keyctl/io_uring 等危险系统调用；
+      # 解释器/工具/浏览器仍可正常运行（默认允许，仅拒绝列表）。
+      - seccomp:./deploy/seccomp-blade.json
     cap_drop:
       - ALL
     cap_add:

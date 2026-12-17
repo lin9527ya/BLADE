@@ -1,0 +1,19 @@
+{
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "syscalls": [
+    {
+      "names": [
+        "ptrace", "process_vm_readv", "process_vm_writev",
+        "mount", "umount", "umount2", "pivot_root",
+        "unshare", "setns",
+        "bpf", "perf_event_open",
+        "keyctl", "add_key", "request_key",
+        "userfaultfd", "io_uring_setup", "io_uring_enter", "io_uring_register",
+        "kexec_load", "kexec_file_load", "init_module", "finit_module", "delete_module",
+        "open_by_handle_at", "name_to_handle_at", "personality"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 1
+    }
+  ]
+}

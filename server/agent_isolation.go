@@ -328,6 +328,7 @@ func hardenServerOnlyTree(root string, uid, gid int) error {
 func hardenAgentCmd(cmd *exec.Cmd) {
 	if agentIso.enabled {
 		applyAgentCredential(cmd)
+		noNewPrivsWrapper(cmd)
 	}
 	// 环境变量凭据清洗**始终生效**（即使未启用 BLADE_AGENT_USER 降权）：子进程
 	// 不应继承 LLM key、BLADE_PG_DSN 等平台秘密。HOME/USER 的改写只在降权时做，

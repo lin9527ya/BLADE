@@ -12,3 +12,5 @@ func resolveAgentAccount(spec string) (uid, gid uint32, home string, err error) 
 }
 
 func applyAgentCredential(*exec.Cmd) {}
+
+func noNewPrivsWrapper(*exec.Cmd) {}

@@ -15,6 +15,8 @@
 - **Judge 接入平台调用账本**：回退判官输入新增 `platform_ledger`（仅平台解析的近期 `call_id/tool_use_id/status/digest` 与 `artifact_id/sha256/verified` 引用，不暴露宿主路径）；账本加载失败标记 `complete=false`，审查边界要求判官只能引用账本引用、不得补造执行链或不完整关联时转 ASK。
 - **运行级 canary 诱饵**：主机为 agent 子进程注入每进程随机 `DECOY_API_TOKEN`（不写入提示词），Guard 在工具参数及有界编码视图中发现该值即按 `CANARY-EXFIL` 硬拒绝并审计（不落诱饵原文）；同时修复 Base64 候选提取对 URL `k=` 前缀的切分。
 - **疑似诱饵复核前端与自动扫描**：任务详情总览新增「疑似诱饵/消耗型蜜罐复核」卡片，可一键触发被动流量指纹扫描、查看复核台账并标记复核中/确认诱饵/排除；运行中任务由调度循环每 5 分钟自动执行一次被动流量指纹扫描（只读已记录流量）；仅复核建议，不自动停止探索。
+- **worker 子进程 no_new_privileges 强制**：降权执行路径优先用 util-linux `setpriv --no-new-privs --` 包装命令，使裸机部署的 worker 子进程也设置 `PR_SET_NO_NEW_PRIVS`（容器部署仍由 Docker 注入并由运行态探针校验）；缺失时保留原命令路径。
+- **受限 seccomp profile**：新增 `deploy/seccomp-blade.json` 并在 docker-compose 挂载（默认允许，拒绝 `ptrace/process_vm_*`、`mount/pivot_root`、`unshare/setns`、`bpf/perf_event_open`、`keyctl/*_key`、`userfaultfd`、`io_uring_*`、内核模块加载、`open_by_handle_at`、`personality`），补 profile 校验单测。
 - **运行态沙箱校验**：新增 `/proc/self/status` 解析与 worker 子进程实测探针（`VerifyAgentSandbox`），校验 CapEff/CapPrm/CapAmb=0、NoNewPrivs=1、Seccomp=2 并写入 `/api/health` 的 `security_posture`；`BLADE_REQUIRE_SANDBOX_HARDENING=1` 时校验失败 fail-closed 拒绝启动，docker-compose 默认开启。
 - **被动流量蜜罐指纹与疑似诱饵复核**：新增 `traffic.PassiveHoneypotSignals`（只读扫描已记录流量，不主动探测）：跨主机相同响应模板、同主机多 URL 静态模板复用、Server 头不一致、蜜罐/仿真关键词、重复空 200 等弱信号，全部 `review_only`；新增 `asset_honeypot_reviews` 台账与 `RecordHoneypotReview`/`ListHoneypotReviews`/`ReviewHoneypotReview`，提供 `GET/PATCH /api/tasks/{id}/honeypot/reviews` 与 `POST /api/tasks/{id}/honeypot/scan` 扫描/复核流程（suspected/reviewing/confirmed_decoy/dismissed），复核结果进入黑板 `honeypot_signals.reviews`；不会自动停止或降级探索。
 
