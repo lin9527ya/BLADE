@@ -28,7 +28,6 @@ type exfilDecision struct {
 }
 
 var (
-	reExfilSensitiveCmd = regexp.MustCompile(`(?i)(?:^|[;&|(\s])(?:hostname|whoami|id|uname|pwd|env|printenv)(?:\s|$|[);&|])`)
 	reExfilSensitiveSub = regexp.MustCompile(`(?i)(?:\$\(|` + "`" + `)\s*(?:hostname|whoami|id|uname|pwd|env|printenv)\b`)
 	reExfilNetworkCmd   = regexp.MustCompile(`(?i)(?:^|[;&|(\s])(?:curl|wget|nc|ncat|netcat|socat)(?:\s|$)`)
 	reExfilNetPipe      = regexp.MustCompile(`(?i)(?:hostname|whoami|id|uname|pwd|env|printenv)\b[^\n]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`)

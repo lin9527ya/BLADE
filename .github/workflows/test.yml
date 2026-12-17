@@ -125,4 +125,5 @@ jobs:
       - name: Docker Compose 配置校验
         env:
           POSTGRES_PASSWORD: ci
+          POSTGRES_APP_PASSWORD: ci-app
         run: docker compose config >/dev/null
