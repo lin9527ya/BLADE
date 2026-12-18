@@ -2,12 +2,14 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/lin9527ya/Norma/llm"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/llmpool"
 )
@@ -173,5 +175,95 @@ func TestPGLLMPoolTestChainEndpoint(t *testing.T) {
 	}
 	if !foundOK || !foundBad {
 		t.Fatalf("unexpected test-chain results: %+v", payload.Results)
+	}
+}
+
+// TestGlobalLLMConfigUsesFailoverPool：全局激活配置 402 时，走 globalLLMConfig 的
+// 单次调用（漏洞沉淀打法、CVE 导入、视觉识别等）必须经过轮询链故障转移到备选配置，
+// 不能拿着裸激活 provider 把 402 直接抛给调用方。
+func TestGlobalLLMConfigUsesFailoverPool(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error":{"message":"insufficient balance"}}`))
+	}))
+	defer badSrv.Close()
+	goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-ok","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK-FALLBACK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+	}))
+	defer goodSrv.Close()
+
+	prevPool := m.LLMPoolEnabled()
+	var prevActiveID int64
+	if act, err := m.pg.ActiveProfile(); err == nil && act != nil {
+		prevActiveID = act.ID
+	}
+	t.Cleanup(func() {
+		_ = m.SetLLMPoolEnabled(prevPool)
+		if prevActiveID > 0 {
+			_ = m.pg.SetActiveProfile(prevActiveID)
+		}
+	})
+
+	primaryID, err := m.pg.SaveProfile(&db.LLMProfile{
+		Name: "global-pool-primary-" + time.Now().Format("150405.000000"), Format: "openai",
+		Model: "gpt-primary", BaseURL: badSrv.URL + "/v1", APIKey: "sk-primary", Streaming: false, Priority: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupID, err := m.pg.SaveProfile(&db.LLMProfile{
+		Name: "global-pool-backup-" + time.Now().Format("150405.000000"), Format: "openai",
+		Model: "gpt-backup", BaseURL: goodSrv.URL + "/v1", APIKey: "sk-backup", Streaming: false, Priority: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM llm_profile_health WHERE profile_id IN ($1,$2)`, primaryID, backupID)
+		_, _ = m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id IN ($1,$2)`, primaryID, backupID)
+		_ = m.pg.DeleteProfile(primaryID)
+		_ = m.pg.DeleteProfile(backupID)
+	})
+	if err := m.pg.SetActiveProfile(primaryID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetLLMPoolEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newAdmissionTestServer(m, nil)
+	s.providers.health = llmpool.NewRegistry(nil, nil)
+	s.providers.byProfile = map[int64]*provEntry{}
+	s.providers.byProfileEffort = map[provKey]*provEntry{}
+	cfg, ok := s.loadProfileConfig(primaryID)
+	if !ok {
+		t.Fatal("load profile config")
+	}
+	if err := s.applyLLM(cfg); err != nil {
+		t.Fatalf("applyLLM: %v", err)
+	}
+	prov, _, ok := s.globalLLMConfig()
+	if !ok || prov == nil {
+		t.Fatal("globalLLMConfig unavailable")
+	}
+	if _, isPool := prov.(*llmpool.Pool); !isPool {
+		t.Fatalf("globalLLMConfig provider = %T, want *llmpool.Pool (failover chain)", prov)
+	}
+	msg, _, _, err := prov.Complete(context.Background(), llm.CompletionRequest{
+		Messages: []llm.Message{llm.UserText("say ok")},
+	})
+	if err != nil {
+		t.Fatalf("Complete should fail over past 402: %v", err)
+	}
+	if msg.Text() != "OK-FALLBACK" {
+		t.Fatalf("reply = %q, want OK-FALLBACK", msg.Text())
 	}
 }

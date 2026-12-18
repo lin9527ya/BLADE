@@ -236,9 +236,6 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled, BuildVersion).WithBodyMode(s.m.LLMRecordMode)
 		prov = bindSideProvider(prov, cfg, 0, profName)
 	}
-	s.llm.mu.Lock()
-	s.llm.direct = prov
-	s.llm.mu.Unlock()
 	// LLM 轮询(默认关):把激活配置包进故障转移链,当前配置不可用时自动切下一个。
 	// 只影响「走全局激活配置」的这条路径——agent 绑定 / 任务 pin 的走 providerForProfile,
 	// 默认仍然独占该配置(见 poolForBinding)。关闭或无备选时返回原 provider,行为不变。
@@ -246,6 +243,13 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		prov = s.poolForActive(act.ID, prov, cfg)
 	}
 	prov = llmpool.WithStreamRetry(prov, toPoolStreamPolicy(cfg.Retry))
+	// direct 必须指向最终装配好的全局 provider（含轮询链/单配置重试），不能指向
+	// 包装前的裸激活配置：globalLLMConfig（打法沉淀、CVE 导入、视觉识别）与
+	// sideProvider 都通过 direct 取全局模型，若绕过 pool，激活配置 402/429 时
+	// 这些入口不会故障转移，直接把裸错误抛给用户。
+	s.llm.mu.Lock()
+	s.llm.direct = prov
+	s.llm.mu.Unlock()
 	// No global planner/worker pair: every task runs on its own task-routed pair
 	// (agentsForTask), resolved through the engine's authoritative resolver. Global
 	// readiness (Ready()/llm_configured) is reported from s.llm.on, set below.
