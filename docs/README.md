@@ -93,7 +93,10 @@ APP 全流程调研与实现蓝图：`docs/APP渗透全流程调研与实现方�
 微信小程序渗透方案：`docs/微信小程序渗透全流程调研与实现方案-2026-11-28.md`（纯 Go `V1MMWX` 解密与 `.wxapkg`/`.zip` 防穿越提取、`miniapp_audit` + `skills/mini-program/` + 独立 `task_playbooks_miniapp_v1` 播种、前后端 AppID/路由/CloudBase/持久化审计回显、以及 `KillWxapkg` MIT 工具链隔离）。
 实现入口：`mobile/`（APK/IPA/ELF/Mach-O 与 `wxapkg.go` 解包/SAST、设备与 Frida/审计控制）、`traffic/mobile_*.go`（`MobileProxy`、`MobileTransparentBridge`、CA 分发与 `mobile_hook` 合成流记录）、`db/mobile.go`、`toolpolicy/toolpolicy.go`（`task_mobile_device` / `task_mobile_app` 门控）、`agent/mobile.go` / `agent/tools_miniapp.go` / `agent/tools_http.go`、`server/app_upload.go` / `server/mobile_api.go`。
 
+## Docker 部署
+
+完整 Docker / Docker Compose 部署文档：`deploy/DOCKER.md`（前置条件、全新机器拉取/本地构建、`.env` 变量、SearXNG 伴生服务、预装工具与边界、升级备份恢复、验收与排障）。
+
 ## 开发与排障
 
-见根目录 `DEVELOPMENT.md`（构建、测试隔离、CI 门禁）与 `deploy/README.md`
-（部署、信任模型、备份恢复、排障）。
+见根目录 `DEVELOPMENT.md`（构建、测试隔离、CI 门禁）、`deploy/README.md`（部署、信任模型、备份恢复、排障）与 `deploy/DOCKER.md`（Docker 部署）。

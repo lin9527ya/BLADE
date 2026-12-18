@@ -76,6 +76,8 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 ## 安装
 
 > 依赖数据库 **PostgreSQL**；探索需配置 **LLM**（`ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`，也可在 UI 里配）。
+>
+> **Docker 部署完整指南**（全新机器前置条件、`.env` 变量表、镜像拉取/本地构建、升级备份、验收与排障）：[`deploy/DOCKER.md`](deploy/DOCKER.md)。公网隐身部署见 [`deploy/README.md`](deploy/README.md)。
 
 ### 方式一：一键安装脚本（推荐）
 
@@ -87,7 +89,7 @@ cd BLADE
 
 脚本会：检测 / 自动安装 Docker → 让你选 **① 全部 Docker** 或 **② 本地编译运行**：
 
-- **① 全部 Docker**：填一个 Postgres 密码（可回车随机）→ 自动写 `.env` → `./build.sh --docker` → `docker compose up -d --build`。
+- **① 全部 Docker**：自动生成/沿用 `.env`（询问数据库密码，可回车随机）→ 有 Go/npm 且未设置 `BLADE_IMAGE` 时本地构建；无 Go/npm 或已设置 `BLADE_IMAGE` 时拉取远程镜像（默认 `linya9527/blade:0.9.53-dev`）→ 全栈启动 postgres + blade + searxng。
 - **② 本地运行**：选数据库（连已有 / 用 Docker 起一个）→ 生成 `config.json` → `go` 编译内嵌单二进制 → 启动。
 
 Docker 默认端口为 **19898**；装好后打开 **http://localhost:19898**（首次进入 `/setup` 设置管理员密码）。
@@ -99,7 +101,7 @@ git clone https://github.com/lin9527ya/BLADE.git
 cd BLADE
 cp .env.example .env          # 填 POSTGRES_PASSWORD、POSTGRES_APP_PASSWORD、可选 ANTHROPIC_API_KEY
 ./build.sh --docker           # 产出 dist/<arch>/blade（前端已内嵌）
-docker compose up -d --build  # 本地构建镜像 + postgres
+docker compose up -d --build  # 本地构建镜像并全栈启动（含 postgres、searxng）
 # → http://localhost:19898
 ```
 
@@ -118,7 +120,7 @@ docker compose up -d --no-build   # 全栈启动（含 postgres、searxng；不�
 
 镜像已预装常用工具（ripgrep/curl/vim/npm/nmap、移动端 adb/jadx/apktool/frida、后渗透 ssh/sshpass/smbclient/mysql/nxc/impacket、侦察 nuclei/ffuf/httpx/subfinder/katana/naabu/dnsx/gobuster、sqlmap/hydra/proxychains4/chisel、Chromium/Playwright 等；版本在 Dockerfile 固定）；
 `./skills` 与 `./data` 以绑定挂载持久化。容器内 Playwright 浏览器使用共享路径 `/ms-playwright`，worker 降权后可正常启动；浏览器自动化默认无头（无 DISPLAY 时自动补 `--headless`/`--no-sandbox`）。
-首次启动需在页面或 `.env` 配置 LLM（未配置时日志会提示 `no LLM provider configured — engine idle`）。Android/iOS 真机、宿主本地 LLM/MCP、外部字典、未预装可选工具及其替代方案、容器内 ptrace/masscan 限制见 `deploy/README.md`。
+首次启动需在页面或 `.env` 配置 LLM（未配置时日志会提示 `no LLM provider configured — engine idle`）。完整操作、变量说明与排障见 [`deploy/DOCKER.md`](deploy/DOCKER.md)；Android/iOS 真机、宿主本地 LLM/MCP、外部字典、未预装可选工具及其替代方案、容器内 ptrace/masscan 限制见 `deploy/DOCKER.md` 与 `deploy/README.md`。
 
 远程 MCP 可在系统设置中选择 `http`（Streamable HTTP）或 `sse`（旧版 SSE）。
 旧版 SSE 服务通常使用 `GET /sse` 建立事件流，再通过服务返回的
@@ -181,7 +183,7 @@ BLADE_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 - **随时可回退**：上一版本保留为 `blade.old`，卡片上有「回滚到上一版本」。注意数据库结构不会回退。
 - **更新会中断正在运行的任务**——更新即重启，请在空闲时进行。
 - **开发构建不给更新**：版本号是 `dev` 或 `git describe` 带后缀时禁用，避免正式版覆盖掉本地调试的二进制。
-- **Docker 下只换程序、不换镜像**：镜像里的 playwright / nmap 等工具链不会跟着升级，且 `docker compose up -d` 重建容器后会退回镜像自带的版本。要连镜像一起升级请先在源码目录运行 `./build.sh --docker`，再执行 `docker compose up -d --build blade`。
+- **Docker 下只换程序、不换镜像**：镜像里的 playwright / nmap 等工具链不会跟着升级，且 `docker compose up -d` 重建容器后会退回镜像自带的版本。拉取模式更新用 `docker compose pull blade && docker compose up -d --no-build`；本地构建模式用 `./build.sh --docker && docker compose up -d --build`。详见 [`deploy/DOCKER.md`](deploy/DOCKER.md)。
 - **页面更新不会同步 `skills/`**：一键更新只替换二进制；内置技能（如 `skills/coldcoffee`）需要按方式四覆盖 `skills/`，或重建 Docker 镜像后才会出现在技能列表里。旧库里新增的默认可见性行是安全的，技能文件缺失时它只是不生效。
 - 访问 GitHub 需要代理时，在同一页面配置**全局代理**即可，更新链路会走它。更新只从 GitHub 域名下载并强制 HTTPS。
 
@@ -214,8 +216,14 @@ cd BLADE
 ```bash
 cd BLADE
 git pull                       # 更新 compose / 脚本（可选）
-./build.sh --docker            # 产出 dist/<arch>/blade
-docker compose up -d --build blade  # 换新镜像重启 → 自动迁移 schema
+
+# 拉取模式（推荐，需在 .env 设置 BLADE_IMAGE=linya9527/blade:0.9.53-dev）
+docker compose pull blade
+docker compose up -d --no-build     # 全栈启动/更新；不要只起 blade，searxng 是伴生服务
+
+# 或本地构建模式（未设置 BLADE_IMAGE，需要 Go 1.26+ / npm / rsync）
+./build.sh --docker
+docker compose up -d --build
 docker image prune -f          # 清理旧镜像（可选）
 ```
 
@@ -263,7 +271,7 @@ CGO_ENABLED=0 go build -tags embedui -o blade ./cmd/blade
 
 > **默认只绑 loopback**：不写 `-addr` 就是 `127.0.0.1:9898`（前端+API 都只在本机可达）。
 > 公网部署**不要**图省事改成 `:9898`——那等于把管理端交出去，测绘引擎一次全网扫描就会收录它。
-> 正确的两条路（Cloudflare Tunnel / SSH 隧道）见 [`deploy/README.md`](deploy/README.md)。
+> Docker 全栈部署（含 `.env`、升级、备份、验收与排障）见 [`deploy/DOCKER.md`](deploy/DOCKER.md)；正确的两条公网访问路径（Cloudflare Tunnel / SSH 隧道）见 [`deploy/README.md`](deploy/README.md)。
 > 另外：流量代理绑到非 loopback 时程序会**拒绝启动**（它没有任何来源校验，绑出去就是无认证的开放代理）。
 
 ### 公网部署（隐身与加固）

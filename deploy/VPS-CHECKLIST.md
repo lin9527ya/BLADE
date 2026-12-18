@@ -76,6 +76,8 @@ systemd unit 增加 `Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`。
 
 ### 2.5 Docker Compose 部署（可选，全新机器推荐拉取镜像）
 
+> 完整 Docker 部署文档（前置条件、`.env` 变量表、镜像拉取/本地构建、升级备份、验收与排障）见 **[DOCKER.md](DOCKER.md)**。
+
 全新机器没有 Go/npm 时可直接拉取发布镜像（镜像已含侦察/扫描/后渗透工具、Chromium/Playwright、nuclei 模板等）：
 
 ```bash

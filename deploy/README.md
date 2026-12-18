@@ -180,6 +180,8 @@ dig +short console.example.com
 
 > 只要一份可勾选的规格/依赖/必配项/验收表：见 **[VPS-CHECKLIST.md](VPS-CHECKLIST.md)**。
 >
+> **想用 Docker 全栈部署（镜像拉取/本地构建、`.env`、升级备份、验收与排障）**：先读 **[DOCKER.md](DOCKER.md)**；本节继续覆盖裸机 VPS 发布包部署。
+>
 > **目标形态先定：公网上一个入站端口都不开。** 浏览器访问走 Cloudflare Tunnel（+ Access），
 > SSH/运维走 Tailscale（`--ssh --shields-up`）或 WireGuard。这样这台机器对全网扫描来说就是
 > "什么都没开"——测绘引擎没有可收录的服务，后面那些"去指纹"才有意义。
@@ -430,6 +432,8 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 
 ### 9.4 Docker 镜像、端口与运行约束
 
+> 完整 Docker 部署指南（全新机器、`.env` 变量表、预装工具/边界、升级/备份/恢复、验收与排障）见 **[DOCKER.md](DOCKER.md)**。下面保留与安全默认值和运行约束相关的要点。
+
 **镜像来源（二选一）**
 
 - **拉取发布镜像（推荐，全新机器无需 Go/npm）**：先 `cp .env.example .env` 并填写 `POSTGRES_PASSWORD`、`POSTGRES_APP_PASSWORD`，在 `.env` 设置 `BLADE_IMAGE=linya9527/blade:0.9.53-dev`，然后执行：
@@ -484,7 +488,7 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
   - `uv` / `uvx` → `python3 -m pip` / `python3 -m venv` / `npx --no-install`；
   - `kiterunner` / `wsrepl` 等低频工具按 SKILL.md 在任务工作区安装或使用替代手法（`ffuf` / `wscat` / Node 内置 WebSocket）。
   NetExec 的 certipy/NFS 可选模块未装，smb/winrm/mssql/ldap 核心协议可用。外部字典（SecLists/rockyou）不内置，可挂载到 `/opt/wordlists` 并确保 worker 可读；`skills/src-wordlist/wordlists/` 自带小字典可直接用。
-- 拉取模式使用远程镜像 tag；修改 Dockerfile/工具链后需重新构建并推送 `linya9527/blade:<tag>`（或使用本地构建模式 `./build.sh --docker && docker compose up -d --build`），否则全新机器拉到的旧镜像仍缺少新修复。
+- 拉取模式使用远程镜像 tag；修改 Dockerfile/工具链后需重新构建并推送 `linya9527/blade:<tag>`（或使用本地构建模式 `./build.sh --docker && docker compose up -d --build`），否则全新机器拉到的旧镜像仍缺少新修复。升级命令：`docker compose pull blade && docker compose up -d --no-build`；当前远程镜像为 `linux/amd64`，arm64 需本地构建或另行发布多架构镜像。
 - 录制代理 `9899` 不发布到宿主机，宿主浏览器或外部设备不能直接借它抓包；手机抓包需 `adb reverse`/显式代理或额外端口映射。
 - 宿主机 `deploy/backup.sh` 等若直连 `127.0.0.1:5432` 会连不上（compose 未发布 postgres 端口），请通过 `docker exec`/compose 容器内备份，或仅在可信环境临时映射端口。
 - `./data`、`./skills` 为宿主 bind mount：容器 root 会按需要 chown/收紧密钥与 searxng 配置（`data/searxng/settings.yml` 为 root-only `0600`），宿主机普通用户直接编辑可能权限不足；备份/恢复请使用 root 或容器卷。每个任务使用独立可写 `data/tasks/<id>/home` 作为 HOME/缓存/临时目录，skills 目录保持只读。
