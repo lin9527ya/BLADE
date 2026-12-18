@@ -2,7 +2,7 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [0.9.53] - 2026-12-18
 
 ### 安全加固（反制防护）
 
@@ -31,12 +31,23 @@
 - **出站目标硬校验**：新增共享 `guard.CheckOutboundDestination`，在初始 URL、实际拨号解析 IP（防 DNS rebinding）与 HTTP 重定向处统一拒绝云元数据/链路本地地址、平台监听/管理端口及 `postgres`/`searxng`/`blade` 等内部服务主机；接入 `http_request`/`session_login`/自定义 HTTP 工具，探测代理自身地址显式豁免。
 - **子进程清理与临时目录**：新增 Linux subreaper + 按 PPID/进程组/会话/每命令唯一环境标记的后代清理，取消/超时/退出时一并删除 `setsid`/双 fork 脱离进程组的子孙；每个任务使用独立 `TMPDIR/TEMP/TMP`。
 - **Docker 与数据库最小权限**：`docker-compose.yml` 新增一次性 `postgres-roles` 初始化服务，创建非超级用户 `blade_app`、预创建 `pg_trgm` 并把对象属主转给它，控制面只拿应用 DSN；固定 Postgres/SearXNG 镜像摘要或版本，增加 pids/mem 限额与 nofile ulimit；启动时自动收紧 `jwt.key`/`config.json`/`.env`/`.blade-tls` 权限。
+- **Docker 全新机器运行与自更新持久化**：补齐镜像内运行所需工具（NetExec、SearXNG 日志清理、nuclei 等路径与权限）与隔离配置，修正任务 TMPDIR，伴生容器补加固与可选工具说明，新增 `deploy/DOCKER.md`；页面一键更新写入 `blade_runtime` 命名卷（同镜像重建保留，镜像更新时重置回镜像版本）。
 
-## [Unreleased]
+### 漏洞打法沉淀与自动验证
+
+- **漏洞详情页沉淀打法库**：确认 finding 后可一键调用当前激活 LLM 阅读漏洞摘要/报告/证据与资产真实指纹，自动生成结构化打法卡（含卡片类型/障碍/指纹）并自动脱敏来源信息；同指纹+手法更新已有卡，保留状态拦截与人工编辑能力。
+- **指纹确认后自动触发命中打法验证**：指纹确认（新任务启动、insert_assets、关联资产、资产 API、CSV 导入、Planner 兜底）后按任务范围内服务资产真实指纹匹配全部活跃打法卡，逐卡原子创建 `playbook_validation` 验证意图（按 task+playbook 去重）；Worker 定向加载卡片完整步骤并强制记录 `record_playbook_feedback`，反馈计入写回；支持 `lookup_playbooks(playbook_id)` 精确取卡。
+- **严格匹配与调度隔离**：匹配使用专用技术名归一化与版本/别名处理，favicon 强一致、鉴别性技术全覆盖，禁止端口/标题单独过线；低置信卡片不再自动生成验证意图，启动时清理存量不匹配意图；自动验证使用独立并发配额（`max(1, workers/3)`），不计入自主探索 hard/soft cap、不阻塞首轮 Planner；新增 `not_applicable` 反馈、质量排序、任务统计与全局开关。
+
+### 模型入口
+
+- **全局模型入口复用故障转移链**：激活的全局 LLM 入口指向池化后的最终 provider，修复激活配置返回 402 等错误时打法沉淀、CVE 导入、视觉识别等单次调用绕过备选配置的问题。
+- **一次性调用补齐会话头回退**：漏洞沉淀打法、Markdown 打法导入、视觉探测等不经过会话循环的调用在缺少上下文 session id 时为配置了 `session_header_key`（如 opencode 的 `x-opencode-session`）的网关生成 `oneshot-*` 回退会话头，避免 `MissingSessionID`。
 
 ### 修复
 
-- **漏洞沉淀打法库缺少会话头**：一次性的全局模型调用（漏洞沉淀打法、Markdown 打法导入、视觉探测等）不经过会话循环，ctx 上没有 session id，导致配置了 `session_header_key`（如 opencode 的 `x-opencode-session`）的网关返回 `MissingSessionID`；provider 传输层在缺少 session id 时生成 `oneshot-*` 回退会话头，并补充回归测试。
+- **反蜜罐模糊规则误报收紧**：收紧敏感源/变换/出口的模糊组合匹配，降低普通本地探测脚本的 ASK/Judge 噪音。
+- **浏览器 MCP 参数同步幂等**：托管 `--init-script`/`--config` 改为原地替换并保持既有参数顺序，无 `DISPLAY` 环境按需追加 `--headless`/`--no-sandbox`，重复同步不再触发变更。
 
 ## [0.9.52] - 2026-12-17
 
