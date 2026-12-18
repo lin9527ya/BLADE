@@ -1597,33 +1597,56 @@ func applyManagedFileFlag(args []string, flag, desiredPath string) []string {
 	}
 	prefix := flag + "="
 	marker := string(filepath.Separator) + "browser_profile" + string(filepath.Separator)
-	out := make([]string, 0, len(args)+2)
+	// Detect any user-supplied override first so managed entries can be dropped
+	// without changing the relative order of everything else.
 	hasCustom := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == flag && i+1 < len(args) {
+			if !strings.Contains(args[i+1], marker) {
+				hasCustom = true
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, prefix) && !strings.Contains(strings.TrimPrefix(a, prefix), marker) {
+			hasCustom = true
+		}
+	}
+	out := make([]string, 0, len(args)+2)
+	placed := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == flag && i+1 < len(args) {
 			val := args[i+1]
+			i++
 			if strings.Contains(val, marker) {
-				i++
+				// Replace managed entries in place (and collapse duplicates) so a
+				// second reconcile is a byte-for-byte no-op regardless of flag order.
+				if !hasCustom && !placed {
+					out = append(out, flag, desiredPath)
+					placed = true
+				}
 				continue
 			}
-			hasCustom = true
 			out = append(out, a, val)
-			i++
 			continue
 		}
 		if strings.HasPrefix(a, prefix) {
 			val := strings.TrimPrefix(a, prefix)
 			if strings.Contains(val, marker) {
+				if !hasCustom && !placed {
+					out = append(out, flag+"="+desiredPath)
+					placed = true
+				}
 				continue
 			}
-			hasCustom = true
 			out = append(out, a)
 			continue
 		}
 		out = append(out, a)
 	}
-	if !hasCustom {
+	if !hasCustom && !placed {
 		out = append(out, flag, desiredPath)
 	}
 	return out
