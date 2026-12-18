@@ -53,14 +53,16 @@ func TestSessionHeaderSkippedWhenKeyEmpty(t *testing.T) {
 	}
 }
 
-func TestSessionHeaderSkippedWhenNoSessionID(t *testing.T) {
+func TestSessionHeaderFallbackWhenNoSessionID(t *testing.T) {
 	base := &fakeRT{}
 	rt := quotaAwareTransport{base: base, sessionHeaderKey: "x-session-id"}
-	// Context carries no session id (transcript persistence off).
+	// Context carries no session id (one-shot / transcript persistence off):
+	// providers such as OpenCode still require the configured session header.
 	if _, err := rt.RoundTrip(newReq(context.Background())); err != nil {
 		t.Fatalf("RoundTrip: %v", err)
 	}
-	if got := base.seen.Header.Get("x-session-id"); got != "" {
-		t.Fatalf("x-session-id = %q, want empty when no session id on context", got)
+	got := base.seen.Header.Get("x-session-id")
+	if !strings.HasPrefix(got, "oneshot-") || len(got) <= len("oneshot-") {
+		t.Fatalf("x-session-id = %q, want generated oneshot-* fallback", got)
 	}
 }
