@@ -116,7 +116,7 @@ docker compose up -d --no-build   # 全栈启动（含 postgres、searxng；不�
 `./build.sh --docker` 产出 `dist/<arch>/blade`（或机器上有 Go 1.26+、npm、rsync 时由 `./install.sh` 自动构建）。
 `./install.sh` 在无 Go/npm 或设置 `BLADE_IMAGE` 时会自动走远程镜像拉取模式。
 
-镜像已预装常用工具（ripgrep/curl/vim/npm/nmap、移动端 adb/jadx/apktool/frida、后渗透 ssh/sshpass/smbclient/mysql、侦察 nuclei/ffuf/httpx/subfinder/katana/naabu/dnsx、sqlmap/hydra/proxychains4/chisel、Chromium/Playwright 等；版本在 Dockerfile 固定）；
+镜像已预装常用工具（ripgrep/curl/vim/npm/nmap、移动端 adb/jadx/apktool/frida、后渗透 ssh/sshpass/smbclient/mysql/nxc/impacket、侦察 nuclei/ffuf/httpx/subfinder/katana/naabu/dnsx/gobuster、sqlmap/hydra/proxychains4/chisel、Chromium/Playwright 等；版本在 Dockerfile 固定）；
 `./skills` 与 `./data` 以绑定挂载持久化。容器内 Playwright 浏览器使用共享路径 `/ms-playwright`，worker 降权后可正常启动；浏览器自动化默认无头（无 DISPLAY 时自动补 `--headless`/`--no-sandbox`）。
 首次启动需在页面或 `.env` 配置 LLM（未配置时日志会提示 `no LLM provider configured — engine idle`）。Android/iOS 真机、宿主本地 LLM/MCP、外部字典与容器内 ptrace/masscan 限制见 `deploy/README.md`。
 

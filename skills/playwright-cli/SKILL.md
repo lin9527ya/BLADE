@@ -350,6 +350,8 @@ If global `playwright-cli` command is not available, try a local version via `np
 npx --no-install playwright --version
 ```
 
+> Docker 镜像已预装 `playwright-cli` 与 Chromium（`PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`）；worker 无权写 `/usr/local`，命令已存在时不要执行全局安装。
+
 When local version is available, use `npx playwright cli` in all commands. Otherwise, install `playwright-cli` as a global command:
 
 ```bash

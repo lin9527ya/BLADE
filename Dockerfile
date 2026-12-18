@@ -86,6 +86,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       procps iproute2 lsof tcpdump sqlmap hydra whatweb masscan yara binwalk john hashcat \
     && pip install --no-cache-dir frida==${FRIDA_VERSION} frida-tools==${FRIDA_TOOLS_VERSION} \
       requests beautifulsoup4 lxml PyYAML cryptography impacket objection dirsearch \
+    && pip install --no-cache-dir --no-deps "git+https://github.com/Pennyw0rth/NetExec@v1.5.1" \
+    && pip install --no-cache-dir \
+      "aardwolf>=0.2.8" "argcomplete>=3.1.4" "asyauth>=0.0.20" "bloodhound-ce>=1.8.0" \
+      "dploot>=3.1.0" "dsinternals>=1.2.4" "jwt>=1.3.1" "lsassy>=3.1.11" "masky>=0.2.1" \
+      "minikerberos>=0.4.1" "neo4j>=5.0.0" "paramiko>=3.3.1" \
+      "pefile>=2024.8.26,<2025.0.0" "pyasn1-modules>=0.3.0" "pylnk3>=0.4.3" \
+      "pypsrp>=0.8.1" "pypykatz>=0.6.8" "python-dateutil>=2.8.2" "python-libnmap>=0.7.3" \
+      "requests>=2.27.1" "rich>=13.3.5" "sqlalchemy>=2.0.4" "termcolor>=2.4.0" \
+      "terminaltables>=3.1.0" "xmltodict>=0.13.0" \
     && for n in GetUserSPNs GetNPUsers secretsdump wmiexec psexec smbexec findDelegation getST GetADUsers; do \
          [ -f "/usr/local/bin/${n}.py" ] && ln -sf "/usr/local/bin/${n}.py" "/usr/local/bin/impacket-${n}"; \
        done \
@@ -143,6 +152,8 @@ RUN set -eux; \
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     NODE_PATH=/usr/local/lib/node_modules \
     RECON_PLAYWRIGHT=/usr/local/lib/node_modules/playwright \
+    CHROMIUM=/usr/local/bin/chromium \
+    RECON_CHROMIUM=/usr/local/bin/chromium \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} @playwright/cli@${PLAYWRIGHT_CLI_VERSION} \
       playwright@${PLAYWRIGHT_VERSION} puppeteer-core wscat @electron/asar \

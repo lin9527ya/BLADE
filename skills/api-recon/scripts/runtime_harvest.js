@@ -11,12 +11,14 @@
  *   2. interceptor gate-> rewrite the "unauthorized" code field to success
  *   3. content gate   -> stub the menu/permission endpoint with a full-feature payload
  *
- * Requires puppeteer-core + a system Chromium.  ( cd scripts && npm install )
+ * Requires puppeteer-core + a system Chromium. The Docker image preinstalls both
+ * (NODE_PATH resolves puppeteer-core; CHROMIUM=/usr/local/bin/chromium). If missing
+ * in another environment, run `npm install` in the task OUTDIR (not the read-only skill dir).
  *
  * config.json schema (all fields optional except baseUrl):
  * {
  *   "baseUrl": "https://target/",
- *   "chromium": "/usr/bin/chromium",            // or env CHROMIUM
+ *   "chromium": "/usr/local/bin/chromium",       // or env CHROMIUM
  *   "cookies":   [{"name":"auth","value":"b64json:{\"id\":1,\"username\":\"admin\"}"}],
  *   "localStorage": {"token":"x","isLogin":"1"},
  *   "neutralize": { "fields":["response_code","code","errno","ret"], "success":0,
@@ -38,12 +40,12 @@ const path = require('path');
 
 let puppeteer;
 try { puppeteer = require('puppeteer-core'); }
-catch (e) { console.error("[!] run `npm install` in the scripts/ dir first (needs puppeteer-core)"); process.exit(1); }
+catch (e) { console.error("[!] puppeteer-core not found. Docker image preinstalls it globally; otherwise run `npm install` in the task OUTDIR (not the skill dir)."); process.exit(1); }
 
 function loadCfg(p) {
   const c = JSON.parse(fs.readFileSync(p, 'utf8'));
   c.baseUrl || (() => { throw new Error("config.baseUrl required"); })();
-  c.chromium = c.chromium || process.env.CHROMIUM || '/usr/bin/chromium';
+  c.chromium = c.chromium || process.env.CHROMIUM || process.env.RECON_CHROMIUM || '/usr/local/bin/chromium';
   c.neutralize = c.neutralize || { fields: ['response_code', 'code', 'errno', 'ret', 'status'], success: 0, flags: { success: true } };
   c.forward = c.forward !== false;
   c.apiPattern = new RegExp(c.apiPattern || '/api/|/rest/|/service/|/graphql|/gateway/');

@@ -321,7 +321,10 @@ coverage 每轮导出：`__API_RECON_LOG__`、`__API_RECON_DETAIL__`、`__API_RE
 验证：`window.__API_RECON_PRELOAD__` 存在；业务 path 不回 `/login`。
 
 ```bash
-cd recon && npm install
+cd recon
+# Docker 镜像已全局预装 puppeteer-core（NODE_PATH 可解析）与 Chromium，无需在 skills 目录安装；
+# 若当前环境缺失，只在任务 OUTDIR（此处 recon/）执行 npm install。
+node -e "require('puppeteer-core')" || npm install --no-audit --no-fund
 node runtime_harvest.js config.json
 ```
 

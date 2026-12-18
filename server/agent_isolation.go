@@ -382,7 +382,8 @@ func hardenAgentCmd(cmd *exec.Cmd) {
 			{"HOME", taskHome},
 			{"XDG_CACHE_HOME", filepath.Join(taskHome, ".cache")},
 			{"XDG_CONFIG_HOME", filepath.Join(taskHome, ".config")},
-			{"TMPDIR", filepath.Join(taskHome, "tmp")},
+			// prepareTaskIdentityOnce 在 taskDir 下创建 tmp（home 本身只放 .cache/.config）。
+			{"TMPDIR", filepath.Join(filepath.Dir(taskHome), "tmp")},
 		})
 	}
 	// Unique per-command marker so killGroup can find setsid/double-forked

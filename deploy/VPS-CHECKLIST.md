@@ -25,14 +25,14 @@
 |---|---|
 | BLADE | Release 里的 `blade-<ver>-linux-amd64.zip`（静态二进制） |
 | PostgreSQL | 16（Docker `postgres:16-alpine` 即可），**只绑 `127.0.0.1:5432`** |
-| Docker + compose | 可选：用来跑 PG（`install.sh` 可自动安装）；用系统 PG 则不需要 |
+| Docker + compose | 可选：用来跑 PG（`install.sh` 可自动安装）；或直接使用 Docker Compose 全栈部署（见 §2.5）；用系统 PG 则不需要 |
 | 基础命令 | `curl`（健康检查/初始化）、`unzip`（解包）、`openssl`（生成密码/证书排查）、`ca-certificates`、`tzdata` |
 | 访问层 | cloudflared（推荐）或 Tailscale / SSH 隧道 |
 | 系统 | systemd、bash/coreutils（系统自带，agent 的 Bash 依赖 `/bin/sh`） |
 
 ### 2.2 Agent 工具链（按打法安装）
 
-平台不打包渗透工具：agent 通过 Bash 调用，**缺什么只会在运行时失败**。
+**裸机 Release 不打包渗透工具**：agent 通过 Bash 调用，**缺什么只会在运行时失败**；Docker 镜像已预装常用工具与 Chromium（见 §2.5），下面仅适用于裸机部署。
 
 **基础件**（几乎每个任务都会用到）：
 
@@ -74,6 +74,28 @@ systemd unit 增加 `Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`。
 | ufw / fail2ban / unattended-upgrades | `deploy/vps-hardening.sh` 自动安装并配置 |
 | jq / rsync / lsof / htop | API/JSON 排查、备份、连接与资源查看 |
 
+### 2.5 Docker Compose 部署（可选，全新机器推荐拉取镜像）
+
+全新机器没有 Go/npm 时可直接拉取发布镜像（镜像已含侦察/扫描/后渗透工具、Chromium/Playwright、nuclei 模板等）：
+
+```bash
+cp .env.example .env
+# 必填：POSTGRES_PASSWORD、POSTGRES_APP_PASSWORD；可填 ANTHROPIC_API_KEY/OPENAI_API_KEY 或稍后在 UI 配置
+# 拉取模式：在 .env 设置 BLADE_IMAGE=linya9527/blade:0.9.53-dev
+docker compose pull blade
+docker compose up -d --no-build   # 必须全栈启动（含 postgres、searxng）；只起 blade 会导致 web_search 不可用
+```
+
+- 本地构建模式（需要 Go 1.26+、npm、rsync）：不设 `BLADE_IMAGE`，执行 `./build.sh --docker && docker compose up -d --build`；`./install.sh` 在无 Go/npm 或设置 `BLADE_IMAGE` 时会自动走拉取模式。
+- 镜像默认降权 `BLADE_AGENT_USER=blade-worker`；每个任务使用独立可写 `data/tasks/<id>/home`，`skills/` 只读，运行期不要假设能修改 skill 目录或全局 npm/pip。
+- 浏览器位于 `/ms-playwright`，无 `DISPLAY` 时 browser MCP 自动使用 `--headless --no-sandbox`；compose 已配置 `shm_size: 1gb`。`/app/skills`、`/app/data` 为 bind mount。
+- 容器内 `127.0.0.1` 是容器自身：本地 LLM/靶场/MCP 使用 `host.docker.internal`（compose 已默认加入 `extra_hosts`）；Android 真机需取消 `ADB_SERVER_SOCKET` 注释、按需挂载 `/dev/bus/usb` 并在宿主机运行 `adb -a -P 5037 nodaemon server`；iOS 需挂载 usbmuxd socket。
+- 外部字典（SecLists/rockyou）可挂载到 `/opt/wordlists` 并确保 worker 可读；镜像预装工具见 `deploy/README.md`，`nxc`/`netexec`、`impacket`、`objection`、`dirsearch` 等已包含，Metasploit/Ghidra/BloodHound、`nikto`、`feroxbuster`、`gdb`、`pwsh`、`wedecode`/`hermes-dec` 等超重型或低频工具不预装，按 SKILL.md 在任务工作区安装或使用替代工具。
+- 容器 seccomp 拒绝 `ptrace`/`unshare`/`mount` 等：本地 gdb/r2 调试、strace、本地 frida attach 不可用；`masscan`/`nmap -sS` 需要 `CAP_NET_RAW`，默认 `cap_drop: ALL` 下使用 `nmap -sT` 或独立执行节点。
+- SearXNG `data/searxng/settings.yml` 为 root-only `0600`（含 `secret_key`，worker 不可读）；`ahmia`/`torch` 无 Tor 代理禁用与 `limiter.toml` 缺失属已知告警，不影响 `/search`；出口 IP 被搜索引擎 403 时配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY`。
+- 更新：拉取模式执行 `docker compose pull blade && docker compose up -d --no-build`；本地构建模式执行 `./build.sh --docker && docker compose up -d --build`。`0.9.x-dev`/dirty 构建会禁用页面一键更新，Docker 部署优先用 compose 更新。
+- 备份：`docker exec blade-postgres-1 pg_dump ...`（或 `pg_dump` 连数据库）+ 备份 `./data`、`./skills`、`.env`；`.env` 含数据库口令，不要提交到仓库。
+
 ### 2.4 不需要安装
 
 - Go、Node/npm 构建链（浏览器自动化除外）
@@ -111,10 +133,10 @@ sudo chown -R blade:blade /opt/blade
 | 5 | 初始化 | **开公网入口之前**：`curl -X POST 127.0.0.1:9898/api/auth/init -H 'Content-Type: application/json' -d '{"password":"<强密码>"}'` | `/api/auth/init` 免认证，暴露后再初始化 = 接管窗口 |
 | 6 | 防火墙 | `sudo deploy/vps-hardening.sh --hostname srv-01` + 云厂商安全组 | ufw 管 v4/v6；两层都要配 |
 | 7 | 访问层 | Cloudflare Tunnel + Zero Trust Access（邮箱 OTP / Service Token），或 Tailscale `--ssh --shields-up` | 域名会进 CT 日志，Access 才是那道门 |
-| 8 | LLM | 登录后在 UI 配 LLM Profile（Anthropic / OpenAI-compatible） | key 存库，不落环境变量；确认能出站访问 |
-| 9 | 工具 | 按 §2.2 安装实际要用的扫描器、浏览器与字典/templates | agent 通过 Bash 调用，缺工具只会在运行时失败 |
+| 8 | LLM | 登录后在 UI 配 LLM Profile（Anthropic / OpenAI-compatible），Docker 也可在 `.env` 填 `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` | 未配置时日志提示 `no LLM provider configured — engine idle`；key 存库或 `.env`，确认能出站访问 |
+| 9 | 工具 | 裸机按 §2.2 安装实际要用的扫描器、浏览器与字典/templates；Docker 镜像已预装常用工具（见 §2.5） | agent 通过 Bash 调用，缺工具只会在运行时失败；外部字典仍需挂载/准备 |
 | 10 | 授权边界 | 设置 `intercept_scope_mode`（建议 `ask`/`deny`）；按需配拦截规则、凭据预算 | 默认 `ask` 才会真正拦范围外目标 |
-| 11 | 可选降权 | `useradd --system --create-home --home-dir /var/lib/blade-worker blade-worker`；unit 改 `User=root` + `Environment=BLADE_AGENT_USER=blade-worker` | 降权要求 root 启动，与默认 unit 的 `User=blade` 冲突；`data/` 属主启动时自动交给 worker |
+| 11 | 可选降权 | 裸机：`useradd --system --create-home --home-dir /var/lib/blade-worker blade-worker`；unit 改 `User=root` + `Environment=BLADE_AGENT_USER=blade-worker`。Docker：compose 默认已设 `BLADE_AGENT_USER=blade-worker` | 降权要求 root 启动，与裸机默认 unit 的 `User=blade` 冲突；`data/` 属主启动时自动交给 worker，任务使用独立 `data/tasks/<id>/home` |
 | 12 | 主机标识 | 中性主机名；PTR 用厂商默认/中性值，**不要**写成 console 域名 | 别把 IP 和业务域名绑在一起 |
 
 ## 5. 零入站的两个例外
@@ -126,7 +148,7 @@ sudo chown -R blade:blade /opt/blade
 
 - **备份**：`pg_dump`（含 JWT 签名密钥与全部业务数据）+ `/opt/blade/data` + `config.json` + `skills/`
 - **磁盘**：`data/` 里的抓包与产物持续增长；用平台的存储清理或外部监控，别等磁盘满
-- **更新**：页面一键更新（`start.sh` 退出码 75）或替换二进制后 `systemctl restart blade`；启动即幂等迁移，升级前先备份
+- **更新**：裸机用页面一键更新（`start.sh` 退出码 75）或替换二进制后 `systemctl restart blade`；Docker 用 `docker compose pull blade && docker compose up -d --no-build`（或本地重建后 `up -d --build`）；启动即幂等迁移，升级前先备份
 
 ## 7. 上线验收（过了才算完成）
 
