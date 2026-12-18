@@ -588,9 +588,16 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// Stable across a session's turns and distinct across sessions — exactly what
 	// a session-keyed prompt cache wants. Skipped when no session id is present.
 	if t.sessionHeaderKey != "" {
-		if sid := transcript.SessionIDFrom(req.Context()); sid != "" {
-			req.Header.Set(t.sessionHeaderKey, sid)
+		sid := transcript.SessionIDFrom(req.Context())
+		if sid == "" {
+			// One-shot callers (playbook summarize/import, vision probe, etc.) do not
+			// go through an agent session loop, so no session id is attached to ctx.
+			// Gateways such as opencode still require the header on every request
+			// (otherwise 400 MissingSessionID), so synthesize a per-call fallback
+			// instead of silently omitting it.
+			sid = "oneshot-" + transcript.NewSessionID()
 		}
+		req.Header.Set(t.sessionHeaderKey, sid)
 	}
 	// When LLM recording is on, the Recorder puts a Capture on the context so the
 	// raw wire bodies can be persisted. This is the only layer that still sees

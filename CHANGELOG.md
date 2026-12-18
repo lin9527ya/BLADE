@@ -32,6 +32,12 @@
 - **子进程清理与临时目录**：新增 Linux subreaper + 按 PPID/进程组/会话/每命令唯一环境标记的后代清理，取消/超时/退出时一并删除 `setsid`/双 fork 脱离进程组的子孙；每个任务使用独立 `TMPDIR/TEMP/TMP`。
 - **Docker 与数据库最小权限**：`docker-compose.yml` 新增一次性 `postgres-roles` 初始化服务，创建非超级用户 `blade_app`、预创建 `pg_trgm` 并把对象属主转给它，控制面只拿应用 DSN；固定 Postgres/SearXNG 镜像摘要或版本，增加 pids/mem 限额与 nofile ulimit；启动时自动收紧 `jwt.key`/`config.json`/`.env`/`.blade-tls` 权限。
 
+## [Unreleased]
+
+### 修复
+
+- **漏洞沉淀打法库缺少会话头**：一次性的全局模型调用（漏洞沉淀打法、Markdown 打法导入、视觉探测等）不经过会话循环，ctx 上没有 session id，导致配置了 `session_header_key`（如 opencode 的 `x-opencode-session`）的网关返回 `MissingSessionID`；provider 传输层在缺少 session id 时生成 `oneshot-*` 回退会话头，并补充回归测试。
+
 ## [0.9.52] - 2026-12-17
 
 ### 情报源多账号
