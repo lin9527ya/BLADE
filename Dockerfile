@@ -19,9 +19,36 @@ RUN git clone --depth 1 --branch ${KILLWXAPKG_VERSION} https://github.com/Ackite
     && cd /tmp/killwxapkg \
     && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /tmp/killwxapkg_bin .
 
+# 预编译渗透/侦察常用 Go 工具（按 TARGETARCH 交叉编译，运行时镜像无需 Go）。
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS tools-builder
+ARG TARGETARCH
+ARG FFUF_VERSION=v2.3.0
+ARG NUCLEI_VERSION=v3.11.1
+ARG HTTPX_VERSION=v1.12.0
+ARG SUBFINDER_VERSION=v2.17.0
+ARG KATANA_VERSION=v1.8.0
+ARG NAABU_VERSION=v2.8.0
+ARG DNSX_VERSION=v1.3.1
+ARG CHISEL_VERSION=v1.13.0
+ARG GOBUSTER_VERSION=v3.8.2
+RUN set -eux; \
+    mkdir -p /out; \
+    export CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOPROXY=https://proxy.golang.org,direct; \
+    GOBIN=/out go install github.com/ffuf/ffuf/v2@${FFUF_VERSION}; \
+    GOBIN=/out go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@${NUCLEI_VERSION}; \
+    GOBIN=/out go install github.com/projectdiscovery/httpx/cmd/httpx@${HTTPX_VERSION}; \
+    GOBIN=/out go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@${SUBFINDER_VERSION}; \
+    GOBIN=/out go install github.com/projectdiscovery/katana/cmd/katana@${KATANA_VERSION}; \
+    GOBIN=/out go install github.com/projectdiscovery/naabu/v2/cmd/naabu@${NAABU_VERSION}; \
+    GOBIN=/out go install github.com/projectdiscovery/dnsx/cmd/dnsx@${DNSX_VERSION}; \
+    GOBIN=/out go install github.com/jpillora/chisel@${CHISEL_VERSION}; \
+    GOBIN=/out go install github.com/OJ/gobuster/v3@${GOBUSTER_VERSION}; \
+    ls -la /out
+
 FROM python:3.12-slim-bookworm@sha256:e697c81897302a4c4333bade000d98038fbb21eb064f8ee1fd42d02ebcd9d337
 COPY --from=killwxapkg-builder /tmp/killwxapkg_bin /usr/local/bin/killwxapkg
 COPY --from=killwxapkg-builder /tmp/killwxapkg/LICENSE /usr/share/licenses/KillWxapkg/LICENSE
+COPY --from=tools-builder /out/ /usr/local/bin/
 ARG TARGETARCH
 # Pin the browser toolchain: :latest made image contents non-reproducible and a
 # routine rebuild could silently change the agent's browser/MCP behavior.
@@ -54,7 +81,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       adb apksigner aapt zipalign libimobiledevice-utils openjdk-17-jre-headless \
+      openssh-client sshpass smbclient default-mysql-client proxychains4 \
+      libusbmuxd-tools ruby php-cli file xxd patch binutils zip postgresql-client \
+      procps iproute2 lsof tcpdump sqlmap hydra whatweb masscan yara binwalk john hashcat \
     && pip install --no-cache-dir frida==${FRIDA_VERSION} frida-tools==${FRIDA_TOOLS_VERSION} \
+      requests beautifulsoup4 lxml PyYAML cryptography impacket objection dirsearch \
+    && for n in GetUserSPNs GetNPUsers secretsdump wmiexec psexec smbexec findDelegation getST GetADUsers; do \
+         [ -f "/usr/local/bin/${n}.py" ] && ln -sf "/usr/local/bin/${n}.py" "/usr/local/bin/impacket-${n}"; \
+       done \
     && rm -rf /var/lib/apt/lists/*
 # radare2 已从 Debian bookworm 主仓库移除，改从上游固定版本 .deb 安装并校验写死 sha256。
 ARG RADARE2_VERSION=6.2.6
@@ -104,19 +138,36 @@ RUN set -eux; \
     chmod +x /usr/local/bin/apktool; \
     jadx --version; apktool --version; adb version
 # 预装 Playwright MCP 与 CLI（全局），运行时不再 npx 联网下载。
-# @playwright/mcp：browser MCP 直接 `npx @playwright/mcp`（已全局装好，无需 -y/@latest）。
-# @playwright/cli：提供 playwright-cli，装完顺带 --help 验证可执行。
-# 再装 playwright（提供浏览器管理），装完用 --with-deps 预置 chromium 及其系统依赖，
-# 这样容器内 MCP/CLI 首次启动即可用，不再联网下载浏览器。
-RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} @playwright/cli@${PLAYWRIGHT_CLI_VERSION} playwright@${PLAYWRIGHT_VERSION} \
+# 浏览器装到所有 agent 用户（含降权后的 blade-worker / per-task UID）可读的共享目录；
+# 不要把浏览器留在 /root/.cache（/root 为 0700，worker 无法读取）。
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    NODE_PATH=/usr/local/lib/node_modules \
+    RECON_PLAYWRIGHT=/usr/local/lib/node_modules/playwright \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
+RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} @playwright/cli@${PLAYWRIGHT_CLI_VERSION} \
+      playwright@${PLAYWRIGHT_VERSION} puppeteer-core wscat @electron/asar \
     && playwright-cli --help \
     && playwright install --with-deps chromium \
+    && chmod -R a+rX /ms-playwright \
+    && chrome="$(find /ms-playwright -path '*/chrome-linux*/chrome' -type f | head -n 1)" \
+    && test -n "$chrome" \
+    && printf '#!/bin/sh\nexec "%s" "$@"\n' "$chrome" > /usr/local/bin/chromium \
+    && chmod 0755 /usr/local/bin/chromium \
+    && ln -sf /usr/local/bin/chromium /usr/local/bin/google-chrome \
+    && chromium --version \
     && rm -rf /var/lib/apt/lists/*
+# nuclei-templates 固定版本，供 worker 直接使用（默认路径在 root 家目录会不可读）。
+ARG NUCLEI_TEMPLATES_VERSION=v10.5.4
+ENV NUCLEI_TEMPLATES=/opt/nuclei-templates
+RUN git clone --depth 1 --branch ${NUCLEI_TEMPLATES_VERSION} https://github.com/projectdiscovery/nuclei-templates.git /opt/nuclei-templates \
+    && rm -rf /opt/nuclei-templates/.git \
+    && chmod -R a+rX /opt/nuclei-templates
 # 默认 agent 降权用户：docker-compose 默认设置 BLADE_AGENT_USER=blade-worker。
 # 服务端仍以 root 启动（setuid 降权需要），agent 的 Bash/长任务/自定义工具/MCP stdio
 # 以该用户执行，读不到 /app/data 下的 jwt.key/config.json 与 root 家目录密钥。
 RUN groupadd --system blade-worker \
-    && useradd --system --gid blade-worker --create-home --home-dir /var/lib/blade-worker --shell /usr/sbin/nologin blade-worker
+    && useradd --system --gid blade-worker --create-home --home-dir /var/lib/blade-worker --shell /usr/sbin/nologin blade-worker \
+    && ln -sfn /opt/nuclei-templates /var/lib/blade-worker/nuclei-templates
 
 WORKDIR /app
 # 预编译好的对应架构二进制（dist/amd64/blade 或 dist/arm64/blade）

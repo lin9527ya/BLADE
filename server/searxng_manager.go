@@ -453,11 +453,12 @@ func (sx *searxngService) writeManagedSettingsFile(cfg SearxngManagedConfig, com
 	port := cfg.Port
 	perm := os.FileMode(0o600)
 	if compose {
-		// Compose 容器内 SearXNG 监听容器网卡 8080，宿主由 docker-compose 仅发布到 127.0.0.1；
-		// 容器通常降权到 UID 977 读取挂载配置，因此文件使用 0644 保证可读。
+		// Compose 容器内 SearXNG 监听容器网卡 8080，宿主由 docker-compose 仅发布到 127.0.0.1。
+		// settings.yml 内含 secret_key：必须保持 root-only 0600，避免 blade-worker 通过
+		// Bash 读到；compose 中 searxng 容器以 root 运行（DAC_OVERRIDE 已保留）可读。
 		bindAddr = "0.0.0.0"
 		port = 8080
-		perm = 0o644
+		perm = 0o600
 	}
 	proxy := sx.resolveEffectiveProxy(cfg)
 	content := renderSearxngSettingsYAML(secretKey, bindAddr, port, proxy, cfg.EnginesPreset)

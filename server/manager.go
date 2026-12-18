@@ -1523,7 +1523,7 @@ func ensureBrowserStealthProfile(dataDir string) (initScriptPath, configPath str
 	}
 
 	cfgPath := filepath.Join(profDir, "mcp-config.json")
-	const cfgJSON = "{\n  \"browser\": {\n    \"launchOptions\": {\n      \"args\": [\n        \"--disable-blink-features=AutomationControlled\"\n      ]\n    }\n  }\n}\n"
+	const cfgJSON = "{\n  \"browser\": {\n    \"launchOptions\": {\n      \"args\": [\n        \"--disable-blink-features=AutomationControlled\",\n        \"--disable-dev-shm-usage\"\n      ]\n    }\n  }\n}\n"
 	if cur, err := os.ReadFile(cfgPath); err != nil || string(cur) != cfgJSON {
 		if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o644); err != nil {
 			cfgPath = ""
@@ -1647,6 +1647,16 @@ func reconcileBrowserMCPArgsEnv(kind, dataDir, proxy, cert string, rawArgs, rawE
 		initPath, cfgPath := ensureBrowserStealthProfile(dataDir)
 		args = applyManagedFileFlag(args, "--init-script", initPath)
 		args = applyManagedFileFlag(args, "--config", cfgPath)
+		// 无 DISPLAY 的服务器/容器默认无头运行；容器 seccomp 禁止 unshare，
+		// Chromium 的 user-namespace sandbox 无法使用，需要 --no-sandbox（容器级隔离仍在）。
+		if os.Getenv("DISPLAY") == "" {
+			if !hasMCPFlag(args, "--headless") {
+				args = append(args, "--headless")
+			}
+			if !hasMCPFlag(args, "--no-sandbox") {
+				args = append(args, "--no-sandbox")
+			}
+		}
 	}
 
 	if proxy != "" {

@@ -432,17 +432,18 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 
 **镜像来源（二选一）**
 
-- **拉取发布镜像（推荐）**：在 `.env` 设置 `BLADE_IMAGE=linya9527/blade:0.9.53-dev`，然后执行：
+- **拉取发布镜像（推荐，全新机器无需 Go/npm）**：先 `cp .env.example .env` 并填写 `POSTGRES_PASSWORD`、`POSTGRES_APP_PASSWORD`，在 `.env` 设置 `BLADE_IMAGE=linya9527/blade:0.9.53-dev`，然后执行：
   ```bash
   docker compose pull blade
-  docker compose up -d --no-build blade
+  docker compose up -d --no-build   # 全栈启动（含 postgres、searxng）；只起 blade 会导致 web_search 不可用
   ```
 - **本地构建**：不设置 `BLADE_IMAGE`，先产出本机架构二进制，再构建：
   ```bash
   ./build.sh --docker
-  docker compose up -d --build blade
+  docker compose up -d --build
   ```
-  默认镜像名为 `blade:${BLADE_TAG:-local}`（`BLADE_TAG` 可覆盖本地 tag）。
+  默认镜像名为 `blade:${BLADE_TAG:-local}`（`BLADE_TAG` 可覆盖本地 tag）。本地构建需要 Go 1.26+、npm、rsync；`./install.sh` 在无 Go/npm 时自动改为拉取远程镜像。
+- `.env` 是任何 compose 命令的前置条件（未创建时 compose 的必填变量插值会直接报错）。
 
 **默认端口**
 
@@ -466,13 +467,18 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 
 **Docker 启动后受影响的功能/使用约束**
 
-- 容器内 `127.0.0.1` 是容器自身而非宿主机：本地 LLM（如 `127.0.0.1:11434`）、宿主机本地靶场、宿主机 MCP/SearXNG 等需改用宿主机 IP 或启用 `host.docker.internal`（compose 中已注释 `extra_hosts`，按需取消注释）。
-- Android 真机/模拟器需按 compose 注释启用 `ADB_SERVER_SOCKET`、`extra_hosts` 与 `/dev/bus/usb` 挂载，并在宿主机运行 adb server；默认容器内无法访问宿主 USB 设备。
-- 容器内 Playwright/Chromium 可用但无宿主显示器/GPU；需要 headful 浏览器时确认 Xvfb/display；移动端 GPU 与部分宿主设备不可用。
+- 容器内 `127.0.0.1` 是容器自身而非宿主机：本地 LLM（如 `127.0.0.1:11434`）、宿主机本地靶场、宿主机 MCP/SearXNG 等需改用宿主机 IP 或 `host.docker.internal`（compose 已默认加入 `extra_hosts: host.docker.internal:host-gateway`，宿主服务需监听可达地址）。
+- 首次启动必须在页面或 `.env` 配置 LLM（`ANTHROPIC_API_KEY`/`OPENAI_API_KEY` 或 `BLADE_LLM_*`）；未配置时日志提示 `no LLM provider configured — engine idle`，任务/Agent 不会运行。
+- Android 真机/模拟器需取消 compose 中 `ADB_SERVER_SOCKET: tcp:host.docker.internal:5037` 注释、按需挂载 `/dev/bus/usb`，并在宿主机运行 `adb -a -P 5037 nodaemon server`；默认容器内无法访问宿主 USB 设备。iOS 需额外挂载 usbmuxd socket，镜像已含 `idevice_id`/`ideviceinfo`/`iproxy`（`libusbmuxd-tools`）。
+- 容器内 Playwright/Chromium 位于 `/ms-playwright`，默认 `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright` 对 worker 可读；无 DISPLAY 时 browser MCP 自动使用 `--headless --no-sandbox`（容器 seccomp 禁止 user namespace，容器级隔离仍生效）。需要 headful 浏览器时需自行配置 Xvfb/display。
+- 容器内 seccomp 拒绝 `ptrace`/`unshare`/`mount` 等：本地 gdb/r2 调试、strace、本地 frida attach、依赖 user namespace 的子工具不可用；frida 连接远端 Android 设备仍可用。`masscan`/`nmap -sS` 需要 `CAP_NET_RAW`，容器默认 `cap_drop: ALL` 不提供，请使用 `nmap -sT` 或放到独立执行节点。
+- 镜像预装常用工具（含 ffuf/nuclei+模板/httpx/subfinder/katana/naabu/dnsx/gobuster/sqlmap/hydra/whatweb/masscan/yara/binwalk/john/hashcat/ssh/sshpass/scp/smbclient/mysql/proxychains4/chisel/objection/impacket/dirsearch 等），但 Metasploit/Ghidra/BloodHound 等超重型工具不在基础镜像；`nxc`/`netexec`、`nikto`、`feroxbuster`、`gdb`、`pwsh`、`wedecode`/`hermes-dec` 等未预装项请按 SKILL.md 在任务工作区自行安装或使用替代工具。外部字典（SecLists/rockyou）可挂载到 `/opt/wordlists` 并确保 worker 可读。
+- 拉取模式使用远程镜像 tag；修改 Dockerfile/工具链后需重新构建并推送 `linya9527/blade:<tag>`（或使用本地构建模式 `./build.sh --docker && docker compose up -d --build`），否则全新机器拉到的旧镜像仍缺少新修复。
 - 录制代理 `9899` 不发布到宿主机，宿主浏览器或外部设备不能直接借它抓包；手机抓包需 `adb reverse`/显式代理或额外端口映射。
 - 宿主机 `deploy/backup.sh` 等若直连 `127.0.0.1:5432` 会连不上（compose 未发布 postgres 端口），请通过 `docker exec`/compose 容器内备份，或仅在可信环境临时映射端口。
-- `./data`、`./skills` 为宿主 bind mount：容器 root 会按需要 chown/收紧密钥与 searxng 配置，宿主机普通用户直接编辑可能权限不足；备份/恢复请使用 root 或容器卷。
-- 容器内 `/proc`、磁盘与 CPU 指标反映容器/cgroup 限额而非宿主机全量；在线更新镜像后需同步 compose 环境变量与数据卷。
+- `./data`、`./skills` 为宿主 bind mount：容器 root 会按需要 chown/收紧密钥与 searxng 配置（`data/searxng/settings.yml` 为 root-only `0600`），宿主机普通用户直接编辑可能权限不足；备份/恢复请使用 root 或容器卷。每个任务使用独立可写 `data/tasks/<id>/home` 作为 HOME/缓存/临时目录，skills 目录保持只读。
+- SearXNG 日志中 `ahmia`/`torch` 为无 Tor 代理时被禁用的洋葱引擎，`limiter.toml` 缺失在 `limiter: false` 下不影响搜索；Google/DuckDuckGo 等 403 需配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY` 或调整引擎。
+- 容器内 `/proc`、磁盘与 CPU 指标反映容器/cgroup 限额而非宿主机全量；页面一键更新依赖可比较版本号，`0.9.53-dev`/本地 dirty 构建会禁用它，Docker 部署建议用 `docker compose pull` 更新镜像并同步 compose 环境变量与数据卷。
 
 ## 十、一致备份与恢复
 

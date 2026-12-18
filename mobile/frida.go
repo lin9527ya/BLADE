@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	actool "github.com/lin9527ya/Norma/tool"
 )
 
 // FridaCatalog returns the standardized library of defensive security-testing Frida modules.
@@ -723,6 +725,9 @@ func (m *Manager) StartFridaSession(ctx context.Context, taskID int64, serial, p
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
+	// 与其他 agent 子进程一致：降权/环境凭据清洗统一走 ExecHook，避免 Python
+	// bridge 在启用 BLADE_AGENT_USER 时仍以服务端身份与环境运行。
+	actool.ApplyExecHook(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("launch frida bridge: %w", err)

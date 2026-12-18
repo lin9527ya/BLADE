@@ -23,16 +23,30 @@ rand(){ head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
 
 # ── docker 环境检测 / 自动安装 ───────────────────
 ensure_docker(){
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     ok "已检测到 docker 与 docker compose"; return
+  fi
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    warn "已检测到 docker，但当前用户无权访问 Docker daemon"
+    die "请重新登录（或执行 newgrp docker）后重跑本脚本；或使用 sudo 运行"
   fi
   warn "未检测到 docker / docker compose"
   case "$(uname -s)" in
     Linux)
       if [ "$(ask '自动安装 Docker? (y/n)' y)" = y ]; then
-        curl -fsSL https://get.docker.com | sh
-        sudo usermod -aG docker "$USER" || true
-        ok "Docker 安装完成（用户组变更需重新登录后免 sudo）"
+        if [ "$(id -u)" -eq 0 ]; then
+          curl -fsSL https://get.docker.com | sh
+        else
+          command -v curl >/dev/null 2>&1 || die "缺少 curl，无法自动安装 Docker"
+          curl -fsSL https://get.docker.com | sudo sh
+          sudo usermod -aG docker "$USER" || true
+        fi
+        if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+          ok "Docker 安装完成"
+        else
+          warn "Docker 已安装，但当前会话还不能访问 Docker daemon"
+          die "请重新登录（或执行 newgrp docker）后重跑本脚本"
+        fi
       else
         die "请自行安装 docker 后重试"
       fi ;;
@@ -67,17 +81,40 @@ install_docker(){
       rm -f .env.bak
     fi
   fi
-  if command -v go >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
-    info "构建本地 Docker 镜像（前端 + Go 单二进制）…"
-    ./build.sh --docker
+  arch="$(go env GOARCH 2>/dev/null || uname -m)"
+  case "$arch" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; esac
+  env_image="$(grep -E '^BLADE_IMAGE=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+  use_pull=0
+  if [ -n "${BLADE_IMAGE:-}" ] || [ -n "${env_image}" ]; then
+    use_pull=1
+  elif command -v go >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+    use_pull=0
+  elif [ -f "dist/${arch}/blade" ]; then
+    use_pull=0
   else
-    arch="$(go env GOARCH 2>/dev/null || uname -m)"
-    case "$arch" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; esac
-    [ -f "dist/${arch}/blade" ] || die "本机没有 Go/npm，且未找到 dist/${arch}/blade；请先运行 ./build.sh --docker 或安装 Go/npm"
-    info "复用已存在的 dist/${arch}/blade"
+    use_pull=1
   fi
-  info "构建并启动容器…"
-  docker compose up -d --build
+  if [ "$use_pull" -eq 1 ]; then
+    image="${BLADE_IMAGE:-${env_image:-linya9527/blade:0.9.53-dev}}"
+    if grep -qE '^BLADE_IMAGE=' .env 2>/dev/null; then
+      sed -i.bak "s|^BLADE_IMAGE=.*|BLADE_IMAGE=${image}|" .env
+    else
+      printf '\nBLADE_IMAGE=%s\n' "${image}" >> .env
+    fi
+    rm -f .env.bak
+    info "拉取远程镜像 ${image} 并启动容器（不进行本地构建）…"
+    docker compose pull blade
+    docker compose up -d --no-build
+  else
+    if command -v go >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+      info "构建本地 Docker 镜像（前端 + Go 单二进制）…"
+      ./build.sh --docker
+    else
+      info "复用已存在的 dist/${arch}/blade"
+    fi
+    info "构建并启动容器…"
+    docker compose up -d --build
+  fi
   ok "启动完成 → http://localhost:19898"
   info "查看日志：docker compose logs -f blade"
 }

@@ -103,19 +103,22 @@ docker compose up -d --build  # 本地构建镜像 + postgres
 # → http://localhost:19898
 ```
 
-也可以直接拉取 Docker Hub 镜像运行：在 `.env` 中设置
+也可以直接拉取 Docker Hub 镜像运行（全新机器无需 Go/npm，推荐）：先 `cp .env.example .env` 并填写
+`POSTGRES_PASSWORD`、`POSTGRES_APP_PASSWORD`，在 `.env` 中设置
 `BLADE_IMAGE=linya9527/blade:0.9.53-dev`，然后执行：
 
 ```bash
 docker compose pull blade
-docker compose up -d --no-build blade
+docker compose up -d --no-build   # 全栈启动（含 postgres、searxng；不要只启动 blade，否则 web_search 不可用）
 ```
 
-不设置 `BLADE_IMAGE` 时保持本地 `build: .` 构建模式（镜像名 `blade:${BLADE_TAG:-local}`）。
+不设置 `BLADE_IMAGE` 时保持本地 `build: .` 构建模式（镜像名 `blade:${BLADE_TAG:-local}`），需要先执行
+`./build.sh --docker` 产出 `dist/<arch>/blade`（或机器上有 Go 1.26+、npm、rsync 时由 `./install.sh` 自动构建）。
+`./install.sh` 在无 Go/npm 或设置 `BLADE_IMAGE` 时会自动走远程镜像拉取模式。
 
-镜像已含常用工具（ripgrep/curl/vim/npm/nmap…，以及移动端用的 adb/jadx/apktool —— 版本与校验值在 Dockerfile 固定）；
-`./skills` 与 `./data` 以绑定挂载持久化。本地编译部署不带这些系统工具，需要时自行安装。
-默认 Compose 使用本仓 `build: .` 本地构建；设置 `BLADE_IMAGE` 后可改为直接拉取发布镜像。Playwright/MCP 版本在 Dockerfile 中固定。
+镜像已预装常用工具（ripgrep/curl/vim/npm/nmap、移动端 adb/jadx/apktool/frida、后渗透 ssh/sshpass/smbclient/mysql、侦察 nuclei/ffuf/httpx/subfinder/katana/naabu/dnsx、sqlmap/hydra/proxychains4/chisel、Chromium/Playwright 等；版本在 Dockerfile 固定）；
+`./skills` 与 `./data` 以绑定挂载持久化。容器内 Playwright 浏览器使用共享路径 `/ms-playwright`，worker 降权后可正常启动；浏览器自动化默认无头（无 DISPLAY 时自动补 `--headless`/`--no-sandbox`）。
+首次启动需在页面或 `.env` 配置 LLM（未配置时日志会提示 `no LLM provider configured — engine idle`）。Android/iOS 真机、宿主本地 LLM/MCP、外部字典与容器内 ptrace/masscan 限制见 `deploy/README.md`。
 
 远程 MCP 可在系统设置中选择 `http`（Streamable HTTP）或 `sse`（旧版 SSE）。
 旧版 SSE 服务通常使用 `GET /sse` 建立事件流，再通过服务返回的

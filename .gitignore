@@ -63,3 +63,7 @@ Thumbs.db
 /Dockerfile.bench
 /Dockerfile.bench.v2
 /.blade-tls/
+
+# 本地 compose 覆盖（可能含本机绝对路径/数据目录，不提交）
+/docker-compose.override.yml
+/docker-compose.local.yml

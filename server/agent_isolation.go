@@ -358,12 +358,14 @@ func hardenServerOnlyTree(root string, uid, gid int) error {
 // Norma 的 ExecHook 与 BLADE 自己的两个 spawn 点（run_execution、自定义工具）共用它；
 // 隔离未启用时是 no-op。
 func hardenAgentCmd(cmd *exec.Cmd) {
+	taskHome := ""
 	if agentIso.enabled {
 		uid, gid := agentIso.uid, agentIso.gid
 		if tid, ok := taskIDFromCmdDir(cmd.Dir); ok {
 			if tuid, tgid, tok := taskIdentityForID(tid); tok {
 				prepareTaskIdentityOnce(tid, agentIso.dataDir, tuid, tgid)
 				uid, gid = tuid, tgid
+				taskHome = taskHomeDir(agentIso.dataDir, tid)
 			}
 		}
 		applyAgentCredentialAs(cmd, uid, gid)
@@ -373,6 +375,16 @@ func hardenAgentCmd(cmd *exec.Cmd) {
 	// 不应继承 LLM key、BLADE_PG_DSN 等平台秘密。HOME/USER 的改写只在降权时做，
 	// 否则会破坏依赖本用户缓存的工具（Playwright 浏览器等）。
 	cmd.Env = scrubAgentEnv(cmd.Env)
+	if taskHome != "" {
+		// per-task UID 与 blade-worker 不是同一个用户，不能共用 /var/lib/blade-worker
+		// 作为 HOME（不可写）；每个任务使用自己的可写 home/.cache/.config/tmp。
+		cmd.Env = setEnvOverrides(cmd.Env, [][2]string{
+			{"HOME", taskHome},
+			{"XDG_CACHE_HOME", filepath.Join(taskHome, ".cache")},
+			{"XDG_CONFIG_HOME", filepath.Join(taskHome, ".config")},
+			{"TMPDIR", filepath.Join(taskHome, "tmp")},
+		})
+	}
 	// Unique per-command marker so killGroup can find setsid/double-forked
 	// descendants even after they leave the process group and are reparented
 	// to the subreaper. Kept out of BLADE_ prefix so it survives scrub rules.
@@ -701,6 +713,33 @@ func taskIDFromCmdDir(dir string) (int64, bool) {
 
 var taskIdentityPrepared sync.Map
 
+func taskHomeDir(dataDir string, taskID int64) string {
+	if dataDir == "" || taskID <= 0 {
+		return ""
+	}
+	return filepath.Join(dataDir, "tasks", strconv.FormatInt(taskID, 10), "home")
+}
+
+// setEnvOverrides 去掉同名旧值再追加覆盖值，避免 libc getenv 取到旧 HOME。
+func setEnvOverrides(env []string, overrides [][2]string) []string {
+	drop := make(map[string]bool, len(overrides))
+	for _, kv := range overrides {
+		drop[kv[0]] = true
+	}
+	out := make([]string, 0, len(env)+len(overrides))
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && drop[k] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, kv := range overrides {
+		out = append(out, kv[0]+"="+kv[1])
+	}
+	return out
+}
+
 func prepareTaskIdentityOnce(taskID int64, dataDir string, uid, gid uint32) {
 	if taskID <= 0 || dataDir == "" {
 		return
@@ -744,4 +783,34 @@ func prepareTaskIdentityOnce(taskID int64, dataDir string, uid, gid uint32) {
 		_ = os.Lchown(p, int(uid), int(gid))
 		return nil
 	})
+	// 为 per-task UID 准备独立可写 HOME/缓存/临时目录（见 hardenAgentCmd）。
+	// 注意 taskDir 本身必须保持 root:per-task-gid + setgid/sticky，不能被 chown 给
+	// 任务 UID（否则可替换 executions/cve 等受保护子目录）；只创建/属主化其下子目录。
+	if _, statErr := os.Stat(taskDir); statErr != nil {
+		_ = os.MkdirAll(taskDir, 0o775)
+		_ = os.Chown(taskDir, srvUID, int(gid))
+		_ = os.Chmod(taskDir, os.FileMode(0o775)|os.ModeSetgid|os.ModeSticky)
+	}
+	home := taskHomeDir(dataDir, taskID)
+	for _, dir := range []string{
+		home,
+		filepath.Join(home, ".cache"),
+		filepath.Join(home, ".config"),
+		filepath.Join(taskDir, "tmp"),
+	} {
+		if dir == "" {
+			continue
+		}
+		_ = os.MkdirAll(dir, 0o700)
+		_ = os.Chown(dir, int(uid), int(gid))
+		_ = os.Chmod(dir, 0o700)
+	}
+	// nuclei 默认读取 $HOME/nuclei-templates；镜像把模板放在共享只读路径，
+	// per-task HOME 需要同样的软链，否则 worker 找不到模板。
+	if _, err := os.Stat("/opt/nuclei-templates"); err == nil {
+		link := filepath.Join(home, "nuclei-templates")
+		if _, lerr := os.Lstat(link); os.IsNotExist(lerr) {
+			_ = os.Symlink("/opt/nuclei-templates", link)
+		}
+	}
 }

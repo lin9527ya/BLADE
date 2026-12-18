@@ -473,8 +473,20 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
 VALUES ('browser', 'stdio', 'npx', $1, '{}', false)
 ON CONFLICT (name) DO NOTHING`,
-		`["@playwright/mcp"]`); err != nil {
+		`["--no-install","@playwright/mcp"]`); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
+	}
+	// 旧库种子是 `npx @playwright/mcp`：运行时 npx 会访问 npm registry 元数据，
+	// 离线/registry 不可达会失败。只给仍是种子形态的 args 补 --no-install，
+	// 不覆盖用户自定义的 args/命令/开关。
+	if _, err := d.Exec(`
+UPDATE mcp_servers
+SET args = jsonb_insert(args, '{0}', '"--no-install"'::jsonb, true)
+WHERE name = 'browser'
+  AND command = 'npx'
+  AND args @> '["@playwright/mcp"]'::jsonb
+  AND NOT (args @> '["--no-install"]'::jsonb)`); err != nil {
+		return fmt.Errorf("migrate browser mcp args: %w", err)
 	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
