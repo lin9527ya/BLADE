@@ -159,9 +159,9 @@ func parseVersion(s string) ([3]int, bool) {
 	return out, true
 }
 
-// InDocker 报告进程是否跑在容器里。Docker 下换装写的是容器可写层，
-// `docker compose up -d` 重建容器会退回镜像自带的版本——这是预期行为
-// （那时用户本来就在拉新镜像），但前端要能据此把话说清楚。
+// InDocker 报告进程是否跑在容器里。Docker 部署配合 compose 的 blade_runtime
+// 命名卷时，换装写入持久化运行卷：同镜像重建容器仍保留已更新程序；拉取/重建新镜像后
+// start.sh 会按镜像二进制摘要重置为镜像版本（工具链也随镜像更新）。前端据此提示差异。
 func InDocker() bool {
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return true

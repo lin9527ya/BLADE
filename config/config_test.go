@@ -40,3 +40,11 @@ func TestPostgresDSNPrecedence(t *testing.T) {
 		t.Fatalf("file dsn verbatim, got %q err %v", got, err)
 	}
 }
+
+func TestBaseDirEnvOverride(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BLADE_BASE_DIR", dir)
+	if got := BaseDir(); got != dir {
+		t.Fatalf("BaseDir()=%q, want %q", got, dir)
+	}
+}

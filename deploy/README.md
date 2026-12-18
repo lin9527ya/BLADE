@@ -493,7 +493,7 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 - 宿主机 `deploy/backup.sh` 等若直连 `127.0.0.1:5432` 会连不上（compose 未发布 postgres 端口），请通过 `docker exec`/compose 容器内备份，或仅在可信环境临时映射端口。
 - `./data`、`./skills` 为宿主 bind mount：容器 root 会按需要 chown/收紧密钥与 searxng 配置（`data/searxng/settings.yml` 为 root-only `0600`），宿主机普通用户直接编辑可能权限不足；备份/恢复请使用 root 或容器卷。每个任务使用独立可写 `data/tasks/<id>/home` 作为 HOME/缓存/临时目录，skills 目录保持只读。
 - SearXNG 启动配置会显式将 `ahmia`/`torch` 标为 `inactive`（无 Tor 代理时跳过加载），并生成 managed `limiter.toml`；Google/DuckDuckGo 等出口 403/超时及无反向代理时的 `X-Forwarded-For` 提示属于网络/部署环境因素，可配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY` 或反代头消除。
-- 容器内 `/proc`、磁盘与 CPU 指标反映容器/cgroup 限额而非宿主机全量；页面一键更新依赖可比较版本号，`0.9.53-dev`/本地 dirty 构建会禁用它，Docker 部署建议用 `docker compose pull` 更新镜像并同步 compose 环境变量与数据卷。
+- 容器内 `/proc`、磁盘与 CPU 指标反映容器/cgroup 限额而非宿主机全量；页面一键更新依赖可比较版本号，`0.9.53-dev`/本地 dirty 构建会禁用它。Docker 部署下自更新写入 `blade_runtime` 命名卷（同镜像重建保留，镜像更新时自动重置为镜像版本）；正式升级建议用 `docker compose pull blade && docker compose up -d --no-build` 更新镜像并同步 compose 环境变量与数据卷。
 
 ## 十、一致备份与恢复
 

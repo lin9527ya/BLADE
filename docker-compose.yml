@@ -126,6 +126,9 @@ services:
       # 把数据目录（含 jwt.key、SQLite 等）绑定到项目根目录的 data/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。
       - console_tls:/app/.blade-tls
+      # 容器内页面自更新的持久化运行目录：start.sh 首次启动把 /app/blade 复制进来；
+      # 同镜像重建容器保留已更新程序，镜像更新时由 start.sh 按镜像二进制摘要重置为新镜像版本。
+      - blade_runtime:/app/runtime
       - ./data:/app/data
       # 把项目根目录的 skills 挂进容器（覆盖镜像内置的 /app/skills）；
       # 改 skill 无需重建镜像，容器读的就是宿主机这份。
@@ -176,3 +179,4 @@ services:
 volumes:
   console_tls:
   pgdata:
+  blade_runtime:

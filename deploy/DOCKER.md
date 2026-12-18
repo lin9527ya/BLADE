@@ -132,7 +132,7 @@ docker compose logs --tail=100 blade
 
 持久化位置：
 
-- 命名卷：`pgdata`（PostgreSQL）、`console_tls`（`/app/.blade-tls`）。
+- 命名卷：`pgdata`（PostgreSQL）、`console_tls`（`/app/.blade-tls`）、`blade_runtime`（`/app/runtime`，容器内页面自更新的持久化运行目录）。
 - 宿主 bind mount：`./data` → `/app/data`、`./skills` → `/app/skills`、`./data/searxng` → `/etc/searxng`。
 - `.env` 位于仓库根目录；`data/searxng/settings.yml`、`limiter.toml` 由 BLADE 生成为 `0600`，`blade-worker` 不可读。
 - JWT 签名密钥以数据库为权威（重启/重建后可继续登录）；备份数据库 + `./data` + `./skills` + `.env` 即可迁移。
@@ -223,7 +223,8 @@ docker compose up -d --build
 ```
 
 - 页面「一键更新」对 `0.9.53-dev` / 本地 dirty 构建禁用；Docker 部署请用 `docker compose pull` 或重新构建。
-- 拉取模式升级不会改变 `./data`、`./skills`、`.env` 和 `pgdata`；变更前先备份数据库。
+- **Docker 内页面一键更新（正式版本可用）**：新 `blade` 由 `start.sh` 放入 `blade_runtime` 命名卷的 `/app/runtime/blade`。同镜像重建容器会保留已更新程序；执行 `docker compose pull` / 本地重建镜像后，`start.sh` 检测镜像内 `/app/blade` 摘要变化，会把运行卷重置回新镜像的版本，因此**拉取新镜像始终以镜像为准**。容器内更新不会更新 Playwright/nmap 等镜像工具链，正式升级仍优先用镜像更新。
+- 拉取模式升级不会改变 `./data`、`./skills`、`.env`、`pgdata` 和 `blade_runtime`；变更前先备份数据库。
 - 如更换 `.env` 中镜像 tag，先确认新 tag 的架构/内容；升级后看 `docker compose ps` 与日志。
 
 ### 7.2 备份
@@ -243,7 +244,8 @@ sudo tar -czf "backup/blade-data-$(date +%Y%m%d-%H%M%S).tar.gz" data skills .env
 
 - 备份文件含密钥/业务数据，权限保持 `600` 并异地保存。
 - `pgdata` 命名卷不需要在运行中直接复制；用 `pg_dump` 得到一致快照。若使用自定义 `console_tls` 卷，可按需用临时容器打包该卷。
-- `docker compose down` 默认保留命名卷与 bind 目录；`docker compose down -v` 会删除 `pgdata`/`console_tls` 命名卷（**不可恢复**），但不会删除 `./data`、`./skills`。
+- `blade_runtime` 只需在“不准备拉新镜像、但要保留容器内自更新后的程序”时额外备份；正常情况下拉取/重建镜像即可恢复。
+- `docker compose down` 默认保留命名卷与 bind 目录；`docker compose down -v` 会删除 `pgdata`/`console_tls`/`blade_runtime` 命名卷（**不可恢复**），但不会删除 `./data`、`./skills`。
 
 ### 7.3 恢复
 
@@ -281,6 +283,7 @@ curl -fsS http://127.0.0.1:${BLADE_DOCKER_PORT:-19898}/api/health
 | agent 里 `ssh` 报 `No user exists for uid ...` | 动态 per-task UID 会写 `blade-task-<id>` 到 `/etc/passwd`；确认容器以 root 启动且 `/etc/passwd` 可写（不可用只读 rootfs 替代默认 compose） |
 | skill 里 `npm install` / `pip install` 失败 | `skills/` 只读；使用镜像预装依赖，或复制脚本到任务 OUTDIR 安装；不要把依赖装进 `skills/` |
 | 字典不存在 | 外部字典不内置；把 SecLists/rockyou 挂载到 `/opt/wordlists` 并确认 worker 可读，或使用 `skills/src-wordlist/wordlists/` |
+| 页面一键更新后重建容器版本变化 | `blade_runtime` 卷按镜像二进制摘要自动同步：同镜像重建保留更新、镜像更新重置为新镜像版本；若需要完全以镜像为准可删除 `blade_runtime` 卷后 `docker compose up -d --no-build`（会丢弃容器内更新） |
 | 容器 OOM / 浏览器崩溃 | 调高 `BLADE_MEM_LIMIT`（默认 `8g`）/`POSTGRES_MEM_LIMIT`/`SEARXNG_MEM_LIMIT`，确认宿主有足够内存；保持 `shm_size: 1gb` |
 | 想清理旧镜像 | `docker image prune -f`；不要用 `docker system prune -a --volumes` 误删数据库卷 |
 

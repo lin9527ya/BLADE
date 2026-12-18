@@ -95,7 +95,7 @@ docker compose up -d --no-build   # 必须全栈启动（含 postgres、searxng�
 - 镜像预装工具见 `deploy/README.md`，`nxc`/`netexec`、`impacket`、`objection`、`dirsearch`、`wscat` 等已包含；Metasploit/Ghidra/BloodHound、`nikto`、`feroxbuster`、`arjun`、`graphw00f`、`graphql-voyager`、`gdb`、`pwsh`、`wedecode`/`unveilr`、`hermes-dec`/`hbctool`、`uv`/`uvx`、`kiterunner`、`wsrepl` 等不预装：优先用 `whatweb`/`nuclei`/`ffuf`/`gobuster`/`radare2`/`wscat` 等已有工具替代，确需时只在任务工作区（勿改只读 `skills/`）或独立执行节点安装，替代清单见 `deploy/README.md`。外部字典（SecLists/rockyou）不内置，可挂载到 `/opt/wordlists` 并确保 worker 可读，`skills/src-wordlist/wordlists/` 自带小字典可直接用。
 - 容器 seccomp 拒绝 `ptrace`/`unshare`/`mount` 等：本地 gdb/r2 调试、strace、本地 frida attach 不可用；`masscan`/`nmap -sS` 需要 `CAP_NET_RAW`，默认 `cap_drop: ALL` 下使用 `nmap -sT` 或独立执行节点。
 - SearXNG `data/searxng/settings.yml` 与 `limiter.toml` 为 root-only `0600`（`settings.yml` 含 `secret_key`，worker 不可读）；启动配置已显式将 `ahmia`/`torch` 标为 `inactive` 并生成 `limiter.toml`；出口 IP 被搜索引擎 403/超时或缺少反代头时仍需按网络环境配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY`/反代头。
-- 更新：拉取模式执行 `docker compose pull blade && docker compose up -d --no-build`；本地构建模式执行 `./build.sh --docker && docker compose up -d --build`。`0.9.x-dev`/dirty 构建会禁用页面一键更新，Docker 部署优先用 compose 更新。
+- 更新：拉取模式执行 `docker compose pull blade && docker compose up -d --no-build`；本地构建模式执行 `./build.sh --docker && docker compose up -d --build`。`0.9.x-dev`/dirty 构建会禁用页面一键更新；正式版本页面自更新写入 `blade_runtime` 命名卷（同镜像重建保留，镜像更新后自动重置为镜像版本，工具链仍来自镜像），Docker 部署优先用 compose 更新。
 - 备份：`docker exec blade-postgres-1 pg_dump ...`（或 `pg_dump` 连数据库）+ 备份 `./data`、`./skills`、`.env`；`.env` 含数据库口令，不要提交到仓库。
 
 ### 2.4 不需要安装

@@ -42,6 +42,15 @@ type Config struct {
 // current working directory so dev artifacts (data/, transcripts) and config
 // resolve against the project dir, not the throwaway binary's location.
 func BaseDir() string {
+	// Docker 持久化自更新让进程从 /app/runtime/blade 运行，但 app 根目录仍是 /app
+	// （/app/data、/app/skills、/app/.blade-tls 都是 bind/命名卷挂载点）；用
+	// BLADE_BASE_DIR 显式锚定，避免 data/skills/密钥路径跟着可执行文件漂移到运行卷。
+	if v := strings.TrimSpace(os.Getenv("BLADE_BASE_DIR")); v != "" {
+		if abs, err := filepath.Abs(v); err == nil {
+			return abs
+		}
+		return v
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "."

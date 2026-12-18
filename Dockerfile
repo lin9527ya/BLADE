@@ -192,7 +192,9 @@ COPY dist/${TARGETARCH}/blade /app/blade
 # 它同时负责把 SIGTERM 转发给 blade —— docker stop 只把信号发给 PID 1，
 # 不转发的话 blade 收不到、做不了优雅关闭，10 秒后被 SIGKILL 硬杀。
 COPY start.sh /app/start.sh
-RUN chmod +x /app/blade /app/start.sh
+ENV BLADE_RUNTIME_DIR=/app/runtime \
+    BLADE_BASE_DIR=/app
+RUN chmod +x /app/blade /app/start.sh && mkdir -p /app/runtime
 COPY skills/ /app/skills/
 # data/（SQLite + jwt.key）持久化点
 VOLUME ["/app/data"]
