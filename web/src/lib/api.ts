@@ -89,6 +89,8 @@ import type {
   FindingComment,
   FindingDeepenResponse,
   FindingGroupsPage,
+  FindingPlaybookDraft,
+  FindingPlaybookPromoteResult,
   FindingQuery,
   FindingRetest,
   FindingSrcCheck,
@@ -1102,6 +1104,22 @@ export const api = {
     findingId: number | string,
     input: { company_id: number; kind?: string; summary?: string; detail?: string; confidence?: string },
   ) => post<CompanyKnowledge>(`/findings/${findingId}/promote-knowledge`, input),
+  findingPlaybookDraft: (findingId: number | string) =>
+    get<FindingPlaybookDraft>(`/findings/${findingId}/playbook-draft`),
+  promoteFindingPlaybook: (
+    findingId: number | string,
+    input: {
+      title: string;
+      summary?: string;
+      steps: string;
+      evidence: string;
+      confidence?: string;
+      card_kind?: string;
+      barriers?: string[];
+      technique_key?: string;
+      fingerprint: PlaybookFingerprint;
+    },
+  ) => post<FindingPlaybookPromoteResult>(`/findings/${findingId}/promote-playbook`, input),
 
   // ---- P22 计划任务 ----
   taskSchedules: () => get<{ schedules: TaskSchedule[] | null }>(`/task-schedules`).then((r) => arr(r.schedules)),

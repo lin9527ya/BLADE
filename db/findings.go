@@ -102,6 +102,16 @@ func FindingPromotableForKnowledge(status string) error {
 	return nil
 }
 
+// FindingPromotableForPlaybook 判断一条发现的 triage 状态是否允许沉淀为打法卡。
+// 与公司知识同款纪律：被推翻/排除/重复的结论不能当成可复用打法。
+func FindingPromotableForPlaybook(status string) error {
+	switch status {
+	case FindingFalsePositive, FindingRetracted, FindingRuledOut, FindingDuplicate:
+		return fmt.Errorf("发现当前状态是 %s（误报/已撤回/已排除/重复）：被推翻/排除的结论不能沉淀为打法", status)
+	}
+	return nil
+}
+
 // FindingTriageByNodeID 返回某个 finding 节点对应的最新 findings 行状态与严重度（"" = 无对应行）。
 func (s *ExplorationStore) FindingTriageByNodeID(nodeID int64) (status, severity string, err error) {
 	err = s.db.QueryRow(`SELECT COALESCE(status,''), COALESCE(severity,'') FROM findings WHERE node_id=$1 ORDER BY id DESC LIMIT 1`, nodeID).Scan(&status, &severity)

@@ -152,6 +152,7 @@ GET /api/exploration/main-sessions	server.(*Server).mainSessions-fm
 GET /api/exploration/nodes	server.(*Server).explorationNodes-fm
 GET /api/exploration/nodes/{nid}	server.(*Server).explorationNodeDetail-fm
 GET /api/exploration/tokens	server.(*Server).tokenStats-fm
+GET /api/findings/{id}/playbook-draft	server.(*Server).findingPlaybookDraft-fm
 GET /api/findings/{id}/src-report	server.(*Server).getFindingSrcReport-fm
 GET /api/findings/{id}/src-report.docx	server.(*Server).getFindingSrcReportDocx-fm
 GET /api/findings/{id}/src-report/check	server.(*Server).getFindingSrcReportCheck-fm
@@ -398,6 +399,7 @@ POST /api/exploration/findings/{id}/retests	server.(*Server).startFindingRetest-
 POST /api/exploration/findings/{id}/traffic	server.(*Server).bindFindingTraffic-fm
 POST /api/exploration/main-session/new	server.(*Server).newMainSession-fm
 POST /api/findings/{id}/promote-knowledge	server.(*Server).promoteFindingKnowledge-fm
+POST /api/findings/{id}/promote-playbook	server.(*Server).promoteFindingPlaybook-fm
 POST /api/footholds/{id}/check-intent	server.(*Server).footholdCheckIntent-fm
 POST /api/footholds/{id}/lost	server.(*Server).markFootholdLost-fm
 POST /api/im/connections	server.(*Server).imCreateConnection-fm

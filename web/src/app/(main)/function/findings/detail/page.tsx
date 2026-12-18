@@ -16,6 +16,7 @@ import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { useFindingTriage } from "@/components/finding-triage-dialog";
 import { Markdown } from "@/components/markdown";
 import { PromoteKnowledgeDialog } from "@/components/promote-knowledge-dialog";
+import { PromotePlaybookDialog } from "@/components/promote-playbook-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -191,6 +192,7 @@ function FindingDetailInner() {
             <Badge variant="outline">来源任务 #{finding.source_task_id} · 只读</Badge>
           )}
           <div className="ml-auto flex items-center gap-1.5">
+            <PromotePlaybookDialog finding={finding} />
             <PromoteKnowledgeDialog finding={finding} />
             <Button
               size="sm"
