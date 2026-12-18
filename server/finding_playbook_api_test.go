@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/lin9527ya/Norma/llm"
 	"github.com/lin9527ya/blade/db"
 )
 
@@ -15,11 +17,35 @@ type playbookPromoteResponse struct {
 	Playbook db.Playbook `json:"playbook"`
 	Inserted bool        `json:"inserted"`
 	Redacted bool        `json:"redacted"`
+	Warnings []string    `json:"warnings"`
 }
 
-// TestFindingPlaybookPromoteAPI 覆盖发现详情页手工沉淀打法库的完整链路：
-// 草稿预填资产指纹、表单可改指纹、来源敏感词自动脱敏、同（指纹+手法）更新已有卡、
-// 技巧卡障碍校验、被推翻的发现拒绝沉淀。与 Agent record_playbook 共用写入路径。
+type promoteFindingProvider struct {
+	request llm.CompletionRequest
+	reply   string
+	err     error
+}
+
+func (p *promoteFindingProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	p.request = req
+	return func(yield func(llm.StreamEvent, error) bool) {
+		if p.err != nil {
+			yield(llm.StreamEvent{}, p.err)
+			return
+		}
+		if p.reply != "" {
+			yield(llm.StreamEvent{Type: llm.SETextDelta, Text: p.reply}, nil)
+		}
+	}
+}
+
+func (p *promoteFindingProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, p.Stream, req)
+}
+
+// TestFindingPlaybookPromoteAPI 覆盖发现详情页一键沉淀打法库：
+// 确认后由 LLM 总结、资产指纹优先落库、来源敏感信息自动脱敏、同（指纹+手法）更新已有卡、
+// 模型拒绝/坏输出错误映射、被推翻的发现拒绝沉淀。
 func TestFindingPlaybookPromoteAPI(t *testing.T) {
 	s, base, request := trafficEvidenceServer(t)
 	pg := s.m.pg
@@ -67,71 +93,28 @@ func TestFindingPlaybookPromoteAPI(t *testing.T) {
 		_, _ = pg.Exec(`DELETE FROM findings WHERE id=$1`, finding.FindingID)
 	})
 
-	// 草稿应带上资产真实指纹与 finding 的标题/摘要/证据。
-	w := request("GET", fmt.Sprintf("/api/findings/%d/playbook-draft", finding.FindingID), "")
-	if w.Code != 200 {
-		t.Fatalf("draft: %d %s", w.Code, w.Body)
-	}
-	var draft struct {
-		Title       string                 `json:"title"`
-		Summary     string                 `json:"summary"`
-		Steps       string                 `json:"steps"`
-		Evidence    string                 `json:"evidence"`
-		Confidence  string                 `json:"confidence"`
-		CardKind    string                 `json:"card_kind"`
-		Fingerprint db.PlaybookFingerprint `json:"fingerprint"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &draft); err != nil {
-		t.Fatal(err)
-	}
-	if draft.Title != "WordPress 反序列化 RCE" || draft.Confidence != db.ConfidenceHigh || draft.CardKind != db.PlaybookCardExploit {
-		t.Fatalf("draft base fields: %+v", draft)
-	}
-	if !strings.Contains(draft.Steps, "wp-json/demo") || !strings.Contains(draft.Summary, "反序列化 RCE") {
-		t.Fatalf("draft content: %+v", draft)
-	}
-	if len(draft.Fingerprint.Technologies) != 2 || draft.Fingerprint.FaviconMMH3 != "-424242" ||
-		draft.Fingerprint.ServiceName != "https" || draft.Fingerprint.Port != 8443 ||
-		draft.Fingerprint.PageTitle != "Secret Portal" {
-		t.Fatalf("draft fingerprint should come from bound asset: %+v", draft.Fingerprint)
-	}
+	p := &promoteFindingProvider{}
+	s.llm.mu.Lock()
+	s.llm.direct = p
+	s.llm.mu.Unlock()
+	t.Cleanup(func() {
+		s.llm.mu.Lock()
+		s.llm.direct = nil
+		s.llm.mu.Unlock()
+	})
 
-	// 技巧卡缺 barriers 必须拒绝；confidence 非法拒绝。
-	bad := map[string]any{
-		"title": "缺障碍的技巧卡", "steps": "步骤", "evidence": "证据",
-		"card_kind": db.PlaybookCardTechnique, "technique_key": "tech-no-barrier",
-		"fingerprint": map[string]any{"technologies": []string{"wordpress", "php"}},
-	}
-	body, _ := json.Marshal(bad)
-	if w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), string(body)); w.Code != 400 || !strings.Contains(w.Body.String(), "障碍标签") {
-		t.Fatalf("technique without barriers should 400: %d %s", w.Code, w.Body)
-	}
-	bad["card_kind"] = db.PlaybookCardExploit
-	bad["confidence"] = "certain"
-	body, _ = json.Marshal(bad)
-	if w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), string(body)); w.Code != 400 || !strings.Contains(w.Body.String(), "confidence") {
-		t.Fatalf("invalid confidence should 400: %d %s", w.Code, w.Body)
-	}
-
-	// 正常沉淀 exploit 卡：来源域名与 Cookie 必须自动脱敏；来源 task/node 落库。
-	good := map[string]any{
-		"title":         "WordPress 插件反序列化 RCE",
-		"summary":       "portal.customer-secret.test 的 WordPress 插件可被反序列化利用",
-		"steps":         "1. 访问 https://portal.customer-secret.test:8443/login 识别插件\n2. 构造反序列化 payload 打 /wp-json/demo",
-		"evidence":      "curl -H 'Cookie: session=topsecret' https://portal.customer-secret.test:8443/wp-json/demo",
-		"confidence":    "high",
-		"card_kind":     "exploit",
-		"technique_key": "wordpress-plugin-deserialization",
-		"fingerprint": map[string]any{
-			"technologies": []string{"wordpress", "php"},
-			"favicon_mmh3": "-424242",
-			"service_name": "https",
-			"port":         8443,
-			"page_title":   "Secret Portal",
-		},
-	}
-	body, _ = json.Marshal(good)
-	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), string(body))
+	// 模型总结结果：故意带上客户域名/Cookie 与错误指纹，验证落库前脱敏与资产指纹优先。
+	exploitReply := `{"playbook":{
+		"title":"WordPress 插件反序列化 RCE",
+		"summary":"portal.customer-secret.test 的 WordPress 插件可被反序列化利用",
+		"card_kind":"exploit",
+		"technique_key":"wordpress-plugin-deserialization",
+		"steps":"1. 访问 https://portal.customer-secret.test:8443/login 识别插件\n2. 构造 payload 打 /wp-json/demo",
+		"evidence":"curl -H 'Cookie: session=topsecret' https://portal.customer-secret.test:8443/wp-json/demo",
+		"fingerprint":{"technologies":["fake-from-model"],"port":9999}
+	},"warnings":["步骤缺少版本号"]}`
+	p.reply = exploitReply
+	w := request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), `{}`)
 	if w.Code != 200 {
 		t.Fatalf("promote exploit: %d %s", w.Code, w.Body)
 	}
@@ -142,11 +125,25 @@ func TestFindingPlaybookPromoteAPI(t *testing.T) {
 	if !first.Inserted || !first.Redacted || first.Playbook.ID <= 0 {
 		t.Fatalf("first promote: %+v", first)
 	}
+	if len(first.Warnings) != 1 || !strings.Contains(first.Warnings[0], "版本号") {
+		t.Fatalf("model warnings lost: %+v", first.Warnings)
+	}
 	if first.Playbook.SourceTaskID != fmt.Sprint(taskID) || first.Playbook.TechniqueKey != "wordpress-plugin-deserialization" {
 		t.Fatalf("source/technique: %+v", first.Playbook)
 	}
 	if finding.NodeID != 0 && first.Playbook.SourceNodeID != finding.NodeID {
 		t.Fatalf("source node=%d want %d", first.Playbook.SourceNodeID, finding.NodeID)
+	}
+	// 资产真实指纹优先，模型乱填的指纹不覆盖。
+	if len(first.Playbook.Fingerprint.Technologies) != 2 || first.Playbook.Fingerprint.Technologies[0] != "php" ||
+		first.Playbook.Fingerprint.Technologies[1] != "wordpress" ||
+		first.Playbook.Fingerprint.FaviconMMH3 != "-424242" ||
+		first.Playbook.Fingerprint.ServiceName != "https" || first.Playbook.Fingerprint.Port != 8443 ||
+		first.Playbook.Fingerprint.PageTitle != "Secret Portal" {
+		t.Fatalf("asset fingerprint should win: %+v", first.Playbook.Fingerprint)
+	}
+	if first.Playbook.Confidence != db.ConfidenceHigh {
+		t.Fatalf("confidence should follow finding: %+v", first.Playbook)
 	}
 	for _, field := range []string{first.Playbook.Title, first.Playbook.Summary, first.Playbook.Steps, first.Playbook.Evidence} {
 		if strings.Contains(field, "customer-secret.test") || strings.Contains(field, "topsecret") {
@@ -156,12 +153,19 @@ func TestFindingPlaybookPromoteAPI(t *testing.T) {
 	if !strings.Contains(first.Playbook.Summary, "<REDACTED>") || !strings.Contains(first.Playbook.Evidence, "<REDACTED>") {
 		t.Fatalf("expected redaction markers: summary=%q evidence=%q", first.Playbook.Summary, first.Playbook.Evidence)
 	}
+	// 提示词里带上漏洞内容与资产指纹；system 声明输入不可信并要求脱敏。
+	if len(p.request.System) != 1 || !strings.Contains(p.request.System[0], "不可信数据") || !strings.Contains(p.request.System[0], "脱敏是硬要求") {
+		t.Fatalf("system prompt: %+v", p.request.System)
+	}
+	userPrompt := p.request.Messages[0].Content[0].Text
+	if !strings.Contains(userPrompt, "WordPress 反序列化 RCE") || !strings.Contains(userPrompt, "-424242") ||
+		!strings.Contains(userPrompt, "wp-json/demo") {
+		t.Fatalf("finding/asset context missing from prompt: %s", userPrompt)
+	}
 
 	// 同（指纹 + 手法）再次沉淀是更新同一张卡，inserted=false 且 revision 递增。
-	good["title"] = "WordPress 插件反序列化 RCE（人工修订）"
-	good["steps"] = "1. 先识别插件版本\n2. 再打 /wp-json/demo"
-	body, _ = json.Marshal(good)
-	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), string(body))
+	p.reply = strings.Replace(exploitReply, `"title":"WordPress 插件反序列化 RCE"`, `"title":"WordPress 插件反序列化 RCE（模型修订）"`, 1)
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), `{}`)
 	if w.Code != 200 {
 		t.Fatalf("update promote: %d %s", w.Code, w.Body)
 	}
@@ -172,7 +176,7 @@ func TestFindingPlaybookPromoteAPI(t *testing.T) {
 	if second.Inserted || second.Playbook.ID != first.Playbook.ID || second.Playbook.Revision <= first.Playbook.Revision {
 		t.Fatalf("second promote should update same card: first=%+v second=%+v", first.Playbook, second.Playbook)
 	}
-	if second.Playbook.Title != "WordPress 插件反序列化 RCE（人工修订）" {
+	if second.Playbook.Title != "WordPress 插件反序列化 RCE（模型修订）" {
 		t.Fatalf("title not updated: %+v", second.Playbook)
 	}
 	var count int
@@ -181,17 +185,11 @@ func TestFindingPlaybookPromoteAPI(t *testing.T) {
 		t.Fatalf("dedup count=%d err=%v", count, err)
 	}
 
-	// 表单显式指纹优先：资产有 wordpress/php/favicon，但人工改成 nginx/http 时不能偷偷合并回去。
-	override := map[string]any{
-		"title": "显式指纹覆盖测试", "steps": "步骤", "evidence": "证据",
-		"card_kind": db.PlaybookCardTechnique, "barriers": []string{"waf", " 429 "},
-		"technique_key": "explicit-fingerprint-override",
-		"fingerprint":   map[string]any{"technologies": []string{"Nginx"}, "service_name": "HTTP", "port": 80},
-	}
-	body, _ = json.Marshal(override)
-	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), string(body))
+	// 技巧卡：barriers 归一化，保留任务上的置信度。
+	p.reply = `{"playbook":{"title":"Cloudflare 拦截绕过","summary":"换编码绕过 WAF","card_kind":"technique","barriers":["waf"," 429 "],"technique_key":"cloudflare-encoding-bypass","steps":"先发原始请求 403，再换编码得到 200","evidence":"403 -> 200"}}`
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), `{}`)
 	if w.Code != 200 {
-		t.Fatalf("override promote: %d %s", w.Code, w.Body)
+		t.Fatalf("promote technique: %d %s", w.Code, w.Body)
 	}
 	var third playbookPromoteResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &third); err != nil {
@@ -201,44 +199,70 @@ func TestFindingPlaybookPromoteAPI(t *testing.T) {
 		third.Playbook.Barriers[0] != "rate_limit" || third.Playbook.Barriers[1] != "waf" {
 		t.Fatalf("technique fields: %+v", third.Playbook)
 	}
-	if len(third.Playbook.Fingerprint.Technologies) != 1 || third.Playbook.Fingerprint.Technologies[0] != "nginx" ||
-		third.Playbook.Fingerprint.FaviconMMH3 != "" || third.Playbook.Fingerprint.ServiceName != "http" ||
-		third.Playbook.Fingerprint.Port != 80 {
-		t.Fatalf("explicit fingerprint should win over asset: %+v", third.Playbook.Fingerprint)
-	}
 
-	// 没有资产、也没有手填指纹：拒绝，避免产生无法匹配的卡片。
+	// 模型判断证据不足（返回 playbook:null）：422 且不落库。
+	p.reply = `{"playbook":null,"reason":"只有结论，没有可复现证据"}`
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), `{}`)
+	if w.Code != 422 || !strings.Contains(w.Body.String(), "没有可复现证据") {
+		t.Fatalf("null playbook should 422: %d %s", w.Code, w.Body)
+	}
+	p.reply = `not json`
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), `{}`)
+	if w.Code != 502 {
+		t.Fatalf("bad model JSON should 502: %d %s", w.Code, w.Body)
+	}
+	p.err = fmt.Errorf("gateway down")
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), `{}`)
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "模型总结失败") {
+		t.Fatalf("provider error should 502: %d %s", w.Code, w.Body)
+	}
+	p.err = nil
+
+	// 没有绑定资产的漏洞：允许模型识别指纹兜底；模型也识别不出则 422。
 	bare, err := s.evidenceStore().Record(context.Background(), db.RecordFindingInput{
 		TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "test",
-		VulnClass: "XSS", Name: "bare finding", Severity: "low", Summary: "s", Evidence: "e", Confidence: db.ConfidenceLow,
+		VulnClass: "XSS", Name: "裸漏洞", Severity: "low", Summary: "反射型 XSS", Evidence: "参数原样回显",
+		Confidence: db.ConfidenceLow,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM findings WHERE id=$1`, bare.FindingID) })
-	body, _ = json.Marshal(map[string]any{
-		"title": "无指纹", "steps": "步骤", "evidence": "证据",
-		"card_kind": db.PlaybookCardExploit, "technique_key": "no-fingerprint",
-		"fingerprint": map[string]any{},
-	})
-	if w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", bare.FindingID), string(body)); w.Code != 400 || !strings.Contains(w.Body.String(), "指纹为空") {
-		t.Fatalf("empty fingerprint should 400: %d %s", w.Code, w.Body)
+	p.reply = `{"playbook":{"title":"反射型 XSS 验证","card_kind":"technique","technique_key":"reflected-xss-probe","steps":"发送 <script> 看是否原样回显","evidence":"参数原样回显","fingerprint":{"technologies":["nginx"]}}}`
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", bare.FindingID), `{}`)
+	if w.Code != 200 {
+		t.Fatalf("fallback fingerprint promote: %d %s", w.Code, w.Body)
+	}
+	var fourth playbookPromoteResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &fourth); err != nil {
+		t.Fatal(err)
+	}
+	if len(fourth.Playbook.Fingerprint.Technologies) != 1 || fourth.Playbook.Fingerprint.Technologies[0] != "nginx" ||
+		fourth.Playbook.CardKind != db.PlaybookCardTechnique || len(fourth.Playbook.Barriers) != 1 ||
+		fourth.Playbook.Barriers[0] != "other" || fourth.Playbook.Confidence != db.ConfidenceLow {
+		t.Fatalf("fallback card fields: %+v", fourth.Playbook)
+	}
+	p.reply = `{"playbook":{"title":"无指纹卡","technique_key":"no-fingerprint-card","steps":"步骤","evidence":"证据","fingerprint":{}}}`
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", bare.FindingID), `{}`)
+	if w.Code != 422 || !strings.Contains(w.Body.String(), "未关联带") {
+		t.Fatalf("no fingerprint should 422: %d %s", w.Code, w.Body)
 	}
 
 	// 被撤回/误报/已排除/重复的结论不能沉淀为打法（与公司知识同款纪律）。
 	if _, err := pg.SetFindingStatus(finding.FindingID, db.FindingRetracted); err != nil {
 		t.Fatal(err)
 	}
-	body, _ = json.Marshal(good)
-	if w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), string(body)); w.Code != 400 || !strings.Contains(w.Body.String(), "不能沉淀为打法") {
+	p.reply = exploitReply
+	w = request("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), `{}`)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "不能沉淀为打法") {
 		t.Fatalf("retracted finding should 400: %d %s", w.Code, w.Body)
 	}
 
 	// 未认证不可达（路由挂在 requireAuth 下）。
-	r := httptest.NewRequest("GET", fmt.Sprintf("/api/findings/%d/playbook-draft", finding.FindingID), nil)
+	r := httptest.NewRequest("POST", fmt.Sprintf("/api/findings/%d/promote-playbook", finding.FindingID), strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, r)
 	if rec.Code != 401 {
-		t.Fatalf("unauthenticated draft should 401, got %d", rec.Code)
+		t.Fatalf("unauthenticated promote should 401, got %d", rec.Code)
 	}
 }

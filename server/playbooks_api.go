@@ -29,7 +29,6 @@ func (s *Server) registerPlaybookRoutes(mux routeRegistrar) {
 	mux.HandleFunc("PATCH /api/playbooks/{id}", s.patchPlaybook)
 	mux.HandleFunc("PUT /api/playbooks/{id}", s.updatePlaybook)
 	mux.HandleFunc("POST /api/tasks/{id}/distill-playbook", s.distillTaskPlaybook) // 手动让打法沉淀 agent 复盘本任务
-	mux.HandleFunc("GET /api/findings/{id}/playbook-draft", s.findingPlaybookDraft)
 	mux.HandleFunc("POST /api/findings/{id}/promote-playbook", s.promoteFindingPlaybook)
 }
 

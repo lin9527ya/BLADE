@@ -1278,23 +1278,12 @@ export interface Playbook {
   updated_at: string;
 }
 
-/** 发现详情页「沉淀到打法库」草稿（后端根据 discovering 字段与绑定资产预填）。 */
-export interface FindingPlaybookDraft {
-  title: string;
-  summary: string;
-  steps: string;
-  evidence: string;
-  confidence: "high" | "medium" | "low" | "";
-  card_kind: "exploit" | "technique";
-  barriers?: string[];
-  technique_key?: string;
-  fingerprint: PlaybookFingerprint;
-}
-
+/** 发现详情页「沉淀到打法库」确认后，由大模型总结并写入的结果。 */
 export interface FindingPlaybookPromoteResult {
   playbook: Playbook;
   inserted: boolean;
   redacted?: boolean;
+  warnings?: string[];
 }
 
 /** 被覆盖前的打法卡快照；恢复时会先把当前内容也归档，因此恢复本身可撤销。 */

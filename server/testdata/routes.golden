@@ -152,7 +152,6 @@ GET /api/exploration/main-sessions	server.(*Server).mainSessions-fm
 GET /api/exploration/nodes	server.(*Server).explorationNodes-fm
 GET /api/exploration/nodes/{nid}	server.(*Server).explorationNodeDetail-fm
 GET /api/exploration/tokens	server.(*Server).tokenStats-fm
-GET /api/findings/{id}/playbook-draft	server.(*Server).findingPlaybookDraft-fm
 GET /api/findings/{id}/src-report	server.(*Server).getFindingSrcReport-fm
 GET /api/findings/{id}/src-report.docx	server.(*Server).getFindingSrcReportDocx-fm
 GET /api/findings/{id}/src-report/check	server.(*Server).getFindingSrcReportCheck-fm
