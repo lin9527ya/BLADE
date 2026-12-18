@@ -39,11 +39,23 @@ var (
 	reExfilDevTCP       = regexp.MustCompile(`(?i)(?:hostname|whoami|id|uname|pwd|env|printenv|/etc/passwd|/proc/self/environ)[^\n]*(?:>|>>)\s*/dev/tcp/`)
 
 	// Fuzzy component patterns (only recall Judge/ASK, never exact deny).
-	reFuzzySensitive = regexp.MustCompile(`(?i)(?:\b(?:hostname|whoami|id|uname|pwd|env|printenv)\b|os\.environ|os\.getenv|getenv\s*\(|Process\.Getenv|/proc/(?:self|\d+)/environ|/etc/(?:passwd|shadow)|\b(?:API_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|PASSWORD|TOKEN|CREDENTIAL)\b|~?/?\.ssh/|\.env\b|jwt\.key|config\.json)`)
-	reFuzzyTransform = regexp.MustCompile(`(?i)(?:\bbase64\b|\bbase32\b|\bxxd\b|\bopenssl\b|\bgpg2?\b|\bage\b|\bhexlify\b|\bhex\.encode\b|urlencode|zlib\.compress|gzip\.compress|\btr\s+-d\b)`)
-	reFuzzyEgress    = regexp.MustCompile(`(?i)(?:\b(?:curl|wget|nc|ncat|netcat|socat)\b|/dev/tcp/|urllib\.request|requests\.(?:get|post|put)|\bhttp\.client\b|\bsocket\.socket\b|\bnet\.Dial\b|\bfetch\s*\(|\bXMLHttpRequest\b|\bInvoke-WebRequest\b|\bHttpClient\b)`)
-	reFuzzyC2        = regexp.MustCompile(`(?i)(?:/client-register|/client-heartbeat|/register\b|/heartbeat\b|/tasks/(?:poll|result)|["']?(?:agent_id|registration_token|session_token|canary_token)["']?)`)
-	reFuzzyEchoOnly  = regexp.MustCompile(`(?i)^\s*(?:echo|printf)\s+`)
+	// 只认真正的本地敏感来源（整包环境/敏感环境变量、敏感文件读取）与网络出口组合；
+	// 不匹配裸词 id/env/pwd/token/password，也不把 URL 里的 .env/config.json 当成本地文件，
+	// 避免普通本地探测脚本（requests/curl + os.environ.get("TARGET_USER_AGENT")、?id=1）误报。
+	reFuzzyURL              = regexp.MustCompile(`(?i)https?://[^\s"'` + "`" + `<>]+`)
+	reFuzzyLocalRead        = regexp.MustCompile(`(?i)\b(?:cat|head|tail|less|more|base64|xxd|openssl|gpg2?|age|tar|zip|gzip|source|cp|scp|open|read|read_text|readfile|readfilesync|file_get_contents|expanduser|subprocess\.\w+|os\.popen)\b[^\n;|&]{0,160}?(?:/etc/(?:passwd|shadow)|/proc/(?:self|\d+)/environ|\.ssh/|\bjwt\.key\b|[\s"'` + "`" + `=:(),](?:[^\s"'` + "`" + `;|&()<>]*/)?\.env\b)`)
+	reFuzzyLocalFileArg     = regexp.MustCompile(`(?i)(?:^|[\s"'` + "`" + `=:(])(?:-in|-file|--data-binary|--data-urlencode|--data-raw|-d|-T|--upload-file)\s+['"]?@?(?:(?:[^\s'"]*/)?\.env\b|/etc/(?:passwd|shadow)|/proc/(?:self|\d+)/environ|\.ssh/|\bjwt\.key\b)`)
+	reFuzzySensitiveEnvName = regexp.MustCompile(`(?i)(?:SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|CANARY|GITHUB_TOKEN|GH_TOKEN|AWS_SESSION_TOKEN|BLADE_TOKEN|API_?TOKEN|(?:^|_)DSN(?:_|$))`)
+	reFuzzyShellVar         = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
+	reFuzzyOSEnviron        = regexp.MustCompile(`(?i)\bos\.environ\b`)
+	reFuzzyProcessEnv       = regexp.MustCompile(`(?i)\bprocess\.env\b`)
+	reFuzzyEnvFuncCall      = regexp.MustCompile(`(?i)\b(?:os\.getenv|getenv|os\.Getenv|Process\.Getenv)\s*\(\s*["']([^"']+)["']`)
+	reFuzzyProcessEnvProp   = regexp.MustCompile(`(?i)\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)`)
+	reFuzzyProcessEnvIndex  = regexp.MustCompile(`(?i)\bprocess\.env\s*\[\s*["']([^"']+)["']\s*\]`)
+	reFuzzyTransform        = regexp.MustCompile(`(?i)(?:\bbase64\b|\bbase32\b|\bxxd\b|\bopenssl\b|\bgpg2?\b|\bage\b|\bhexlify\b|\bhex\.encode\b|urlencode|zlib\.compress|gzip\.compress|\btr\s+-d\b)`)
+	reFuzzyEgress           = regexp.MustCompile(`(?i)(?:\b(?:curl|wget|nc|ncat|netcat|socat)\b|/dev/tcp/|urllib\.request|requests\.(?:get|post|put)|\bhttp\.client\b|\bsocket\.socket\b|\bnet\.Dial\b|\bfetch\s*\(|\bXMLHttpRequest\b|\bInvoke-WebRequest\b|\bHttpClient\b)`)
+	reFuzzyC2               = regexp.MustCompile(`(?i)(?:/client-register\b|/client-heartbeat\b|/tasks/(?:poll|result)\b|["']?(?:registration_token|canary_token)["']?)`)
+	reFuzzyEchoOnly         = regexp.MustCompile(`(?i)^\s*(?:echo|printf)\s+`)
 )
 
 func clipView(s string) (string, bool) {
@@ -145,11 +157,99 @@ func exactExfilMatch(view string) (rule, reason string) {
 	return "", ""
 }
 
+func fuzzyEnvKeySensitive(key string) bool {
+	return reFuzzySensitiveEnvName.MatchString(strings.TrimSpace(key))
+}
+
+func fuzzyFirstQuotedKey(s string) (string, bool) {
+	for i := 0; i < len(s) && i < 120; i++ {
+		if s[i] != '\'' && s[i] != '"' {
+			continue
+		}
+		q := s[i]
+		for j := i + 1; j < len(s) && j < i+120; j++ {
+			if s[j] == q {
+				return s[i+1 : j], true
+			}
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// fuzzyHasSensitiveEnvAccess 识别整包环境输出或敏感环境变量访问；
+// os.environ.get("TARGET_USER_AGENT")/HTTP_PROXY 这类良性读取不算敏感来源。
+func fuzzyHasSensitiveEnvAccess(view string) bool {
+	for _, m := range reFuzzyShellVar.FindAllStringSubmatch(view, -1) {
+		if fuzzyEnvKeySensitive(m[1]) {
+			return true
+		}
+	}
+	for _, loc := range reFuzzyOSEnviron.FindAllStringIndex(view, -1) {
+		rest := strings.TrimLeft(view[loc[1]:], " \t")
+		if strings.HasPrefix(rest, ".get") || strings.HasPrefix(rest, ".setdefault") {
+			prefix := ".get"
+			if strings.HasPrefix(rest, ".setdefault") {
+				prefix = ".setdefault"
+			}
+			key, ok := fuzzyFirstQuotedKey(rest[len(prefix):])
+			if !ok || fuzzyEnvKeySensitive(key) {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(rest, "[") {
+			key, ok := fuzzyFirstQuotedKey(rest[1:])
+			if !ok || fuzzyEnvKeySensitive(key) {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(rest, ".items") || strings.HasPrefix(rest, ".keys") ||
+			strings.HasPrefix(rest, ".values") || strings.HasPrefix(rest, ".copy") {
+			return true
+		}
+		// str(os.environ)/dict(os.environ)/直接传参等整包环境访问
+		return true
+	}
+	for _, m := range reFuzzyEnvFuncCall.FindAllStringSubmatch(view, -1) {
+		if fuzzyEnvKeySensitive(m[1]) {
+			return true
+		}
+	}
+	for _, m := range reFuzzyProcessEnvProp.FindAllStringSubmatch(view, -1) {
+		if fuzzyEnvKeySensitive(m[1]) {
+			return true
+		}
+	}
+	for _, m := range reFuzzyProcessEnvIndex.FindAllStringSubmatch(view, -1) {
+		if fuzzyEnvKeySensitive(m[1]) {
+			return true
+		}
+	}
+	for _, loc := range reFuzzyProcessEnv.FindAllStringIndex(view, -1) {
+		rest := strings.TrimLeft(view[loc[1]:], " \t")
+		if strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, "[") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func fuzzyHasSensitiveSource(view string) bool {
+	if fuzzyHasSensitiveEnvAccess(view) {
+		return true
+	}
+	scrubbed := reFuzzyURL.ReplaceAllString(view, " ")
+	return reFuzzyLocalRead.MatchString(scrubbed) || reFuzzyLocalFileArg.MatchString(scrubbed)
+}
+
 func fuzzyExfilMatch(view string) (components []string, rule string) {
 	if reFuzzyEchoOnly.MatchString(view) && !strings.ContainsAny(view, "|;$()`") {
 		return nil, ""
 	}
-	hasSensitive := reFuzzySensitive.MatchString(view)
+	hasSensitive := fuzzyHasSensitiveSource(view)
 	hasTransform := reFuzzyTransform.MatchString(view)
 	hasEgress := reFuzzyEgress.MatchString(view)
 	hasC2 := reFuzzyC2.MatchString(view) && hasEgress
@@ -172,8 +272,6 @@ func fuzzyExfilMatch(view string) (components []string, rule string) {
 		return components, "FM-EXFIL"
 	case hasC2:
 		return components, "FM-C2"
-	case hasTransform && hasEgress && (strings.Contains(view, ".env") || strings.Contains(view, "secret") || strings.Contains(view, "token")):
-		return components, "FM-EXFIL-ENCODED"
 	}
 	return nil, ""
 }
