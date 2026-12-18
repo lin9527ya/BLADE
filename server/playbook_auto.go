@@ -52,3 +52,24 @@ func (s *Server) seedPlaybookValidationsForTaskID(taskID int64) int {
 	}
 	return created
 }
+
+// cleanupStalePlaybookValidations 在启动恢复（ResetRunningIntents 之后）对存量
+// open/paused/waiting 的自动验证意图做严格指纹复核：旧版宽松匹配生成的错误卡片
+// 意图会被软删除并记录原因，防止旧任务继续按错误打法执行、污染实战反馈统计。
+// 严格命中的合法意图原样保留；操作幂等，可随每次启动重复执行。
+func (s *Server) cleanupStalePlaybookValidations(t *Task) int {
+	if s == nil || t == nil || t.Store == nil || s.m == nil || s.m.Assets() == nil {
+		return 0
+	}
+	res, err := t.Store.CleanupInvalidPlaybookValidationIntents(s.m.Assets(),
+		"自动验证清理：当前资产指纹不再严格匹配或卡片不可自动验证（误配修复）")
+	if err != nil {
+		log.Printf("[playbook] task %s 存量自动验证意图清理失败: %v", t.ID, err)
+		return 0
+	}
+	if res.Deleted > 0 {
+		log.Printf("[playbook] task %s 清理 %d/%d 条不匹配的存量自动验证意图（保留 %d 条合法）",
+			t.ID, res.Deleted, res.Examined, res.Valid)
+	}
+	return res.Deleted
+}

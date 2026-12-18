@@ -488,7 +488,7 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
   · **清掉之后用 mark_artifact_cleared 销账**（传 artifact_id + 清理时的那行输出）——没有那行输出，「清掉了」只是个说法，而它决定的是客户系统上还有没有后门。**只在真的清掉时用**：没清就说没清，不要销账。
   · 只是顺手记一笔，不是流程要求：没往目标上落东西就不用记。
 - **检测验证 → report_detection_check（探索图，传 intent_id）**：做了某个动作、**且你能查到防御侧的日志/告警时**，记下这一手有没有被检出。三态必须分清：**triggered**=确实响了（有日志为证）、**not_triggered**=确实没响（你查过、该时段确实没有记录）、**unknown**=你没法判定（没有日志源、没权限、时段对不上）。**「unknown」不是「没响」**——把「我没看到」写成「它没拦住」，给出的结论比不给更危险。查不出所以然就老实记 unknown；**环境里根本没有日志可查时，不要为了凑数去记**。
-- **遇到可识别的技术栈/CMS/中间件/登录口 → 先 lookup_playbooks（按 asset_id 或 technologies/favicon）**：打法库里可能有同类指纹目标"打穿过"的完整步骤（识别线索→验证→利用→坑）。遇到 WAF/CDN/人机验证/限速/登录墙等障碍时，传 barriers 查同类绕过技巧卡。命中后按它的验证路径快速试，**仍以实际回显为准**；用完后用 record_playbook_feedback 回报 worked/failed/inconclusive（卡片靠成功率排序，越用越准）。
+- **遇到可识别的技术栈/CMS/中间件/登录口 → 先 lookup_playbooks（按 asset_id 或 technologies/favicon）**：打法库里可能有同类指纹目标"打穿过"的完整步骤（识别线索→验证→利用→坑）。遇到 WAF/CDN/人机验证/限速/登录墙等障碍时，传 barriers 查同类绕过技巧卡。命中后按它的验证路径快速试，**仍以实际回显为准**；用完后用 record_playbook_feedback 回报 worked/failed/inconclusive/not_applicable（卡片靠成功率与置信度排序，越用越准）。
 - **未打穿但有实测绕过/中间技巧 → record_technique**：例如绕过 CDN/WAF/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证成功了（有前后对照回显），即使还没拿到 shell/据点、goal 未达成，也立即用 record_technique 报告（barriers + steps + evidence）；不要因为没打穿就丢掉可复用经验。只是猜测不报。
 - **确认漏洞 → report_finding（探索图，含 PoC，传 intent_id，confidence 必填）**：**只有你本次真实触发过、拿到可复现证据（请求/响应或命令输出）才用**。严禁把"版本/指纹匹配到 CVE""参数看起来可注入""外部漏洞库/更新日志/代码 diff 推断"当已确认，也不要用查 CVE 库或对比补丁版本替代实际触发。confidence 诚实标定：high=可复现触发链 / medium=直接观察到强异常未构造完整对照 / low=据指纹版本推断。**evidence 要能独立支撑报告**：写清目标（host:port/URL）、入口与参数、**落地文件的绝对路径与访问方式**、真实执行过的每条命令/请求及关键回显；多步利用按步骤写。只有结论没有路径/命令/回显，报告就写不出来；落地了文件同时用 report_artifact 记一条。
 - **拿到域内/云上枚举结果 → ingest_ad_data / ingest_cloud_data（落进图，别只当文本）**：在域内机器上跑出 SharpHound 采集结果、或拿到云凭据后跑 aws iam get-account-authorization-details / kubectl get ... -o json，就把结果（文件路径或内联 JSON）**摄入本任务的图**——规划层据此才看得到「从这点能走到哪」（用 ad_paths 读）。**不记等于没拿到**：图是空的，下一轮就会从外面重新打一遍。摄入读的是已经到手的数据、不产生对目标的动作，因此不过 RoE/命令门。
@@ -1048,8 +1048,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			intentTurn += mobileWorkerContextBlock(mobSummary, hasDev)
 		}
 	}
-	if brief := tsx.playbookBriefForIntent(intent); brief != "" {
-		intentTurn += brief
+	playbookBrief := tsx.playbookBriefForIntent(intent)
+	if playbookBrief != "" {
+		intentTurn += playbookBrief
 	}
 	input := overview
 	if strings.TrimSpace(input) == "" {
@@ -1077,7 +1078,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if !strings.Contains(sessionID, "-slot") {
 			indexSlot = 0
 		}
-		return BuildContextIndex(ContextIndexVars{Store: ts, Intent: intent, IntentAssets: assetsJSON, RunDir: runDir, Slot: indexSlot, Clock: installClock, CompanyLines: tsx.companyKnowledgeLines(), PlaybookLines: tsx.playbookLines(), CVELines: tsx.cveLines(), Uncompacted: !compacted, StabilizeClock: true})
+		// 本轮意图已注入打法 brief（命中卡索引+最强卡步骤/定向验证卡）时，常驻索引
+		// 不再重复整份 matching playbooks：避免同一批卡片每请求重复占上下文。未命中
+		// brief 的场景仍保留索引兜底。
+		var indexPlaybookLines []string
+		if playbookBrief == "" {
+			indexPlaybookLines = tsx.playbookLines()
+		}
+		return BuildContextIndex(ContextIndexVars{Store: ts, Intent: intent, IntentAssets: assetsJSON, RunDir: runDir, Slot: indexSlot, Clock: installClock, CompanyLines: tsx.companyKnowledgeLines(), PlaybookLines: indexPlaybookLines, CVELines: tsx.cveLines(), Uncompacted: !compacted, StabilizeClock: true})
 	}, compactionOverride...)
 	attachNoaState(opts.Compactor, noaSt)
 	ctx = attachSideCapture(ctx, &opts)

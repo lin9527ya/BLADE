@@ -2084,6 +2084,24 @@ type IntentDispatch struct {
 	Waiting   int // 休眠等前置（HoloCell 孢子）：不可领、不占槽位，唤醒后转 open
 	Claimable int
 	Blocked   int
+	// 平台按指纹自动创建的 playbook_validation 是独立辅助队列：它不占用
+	// Planner 的自主探索 hard/soft cap，也不能因为队列里只有它可领就跳过首轮规划
+	// 或阻塞 deferred unpark。以下字段把总计数拆成探索/自动验证两部分。
+	ValidationRunning   int
+	ValidationClaimable int
+	ValidationOpen      int
+	ExploreRunning      int
+	ExploreClaimable    int
+	ExploreOpen         int
+}
+
+// ExploreWorkCounts 返回普通自主探索意图的 running/claimable 计数。对只填了
+// 总计数的零值构造（旧测试/外部快照）退化为总数，不把无验证场景误判成空闲。
+func (d IntentDispatch) ExploreWorkCounts() (running, claimable int) {
+	if d.ValidationRunning == 0 && d.ValidationClaimable == 0 {
+		return d.Running, d.Claimable
+	}
+	return d.ExploreRunning, d.ExploreClaimable
 }
 
 // IntentDispatchSnapshot 用一条聚合查询给出队列快照，供首轮 kick、goalless 分支和态势
@@ -2092,14 +2110,31 @@ func (s *ExplorationStore) IntentDispatchSnapshot() (IntentDispatch, error) {
 	var out IntentDispatch
 	err := s.db.QueryRow(`SELECT
   COUNT(*) FILTER (WHERE n.state='open'),
+  COUNT(*) FILTER (WHERE n.state='open' AND COALESCE(n.payload->>'intent_kind','')=$2),
   COUNT(*) FILTER (WHERE n.state='running'),
   COUNT(*) FILTER (WHERE n.state='paused'),
   COUNT(*) FILTER (WHERE n.state='waiting'),
-  COUNT(*) FILTER (WHERE n.state='open' AND `+intentClaimableSQL+`)
+  COUNT(*) FILTER (WHERE n.state='open' AND `+intentClaimableSQL+`),
+  COUNT(*) FILTER (WHERE n.state='running' AND COALESCE(n.payload->>'intent_kind','')=$2),
+  COUNT(*) FILTER (WHERE n.state='open' AND `+intentClaimableSQL+` AND COALESCE(n.payload->>'intent_kind','')=$2)
 FROM exploration_nodes n
-WHERE n.exploration_id=$1 AND n.kind='intent'`, s.expID).Scan(&out.Open, &out.Running, &out.Paused, &out.Waiting, &out.Claimable)
+WHERE n.exploration_id=$1 AND n.kind='intent'`, s.expID, IntentKindPlaybookValidation).Scan(
+		&out.Open, &out.ValidationOpen, &out.Running, &out.Paused, &out.Waiting, &out.Claimable,
+		&out.ValidationRunning, &out.ValidationClaimable)
 	if err != nil {
 		return out, err
+	}
+	out.ExploreRunning = out.Running - out.ValidationRunning
+	if out.ExploreRunning < 0 {
+		out.ExploreRunning = 0
+	}
+	out.ExploreClaimable = out.Claimable - out.ValidationClaimable
+	if out.ExploreClaimable < 0 {
+		out.ExploreClaimable = 0
+	}
+	out.ExploreOpen = out.Open - out.ValidationOpen
+	if out.ExploreOpen < 0 {
+		out.ExploreOpen = 0
 	}
 	out.Blocked = out.Open - out.Claimable
 	if out.Blocked < 0 {
@@ -2907,6 +2942,13 @@ LIMIT $2`, s.expID, limit)
 
 // Frontier returns open intents ordered by priority desc then id (FIFO tiebreak).
 func (s *ExplorationStore) Frontier(limit int) ([]*Node, error) {
+	return s.frontierFiltered(limit, false)
+}
+
+// frontierFiltered 是 Frontier 的内部实现；excludeValidation=true 时排除自动
+// 打法验证意图，供验证并发配额已满的派发器继续在探索意图里选活，避免大量
+// 验证意图占满候选窗口把普通探索饿死。
+func (s *ExplorationStore) frontierFiltered(limit int, excludeValidation bool) ([]*Node, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -2914,9 +2956,13 @@ func (s *ExplorationStore) Frontier(limit int) ([]*Node, error) {
 	// default; only an intent explicitly marked strict waits for a live prerequisite
 	// (open/running/paused). Dead prerequisites fail open so a failed upstream step
 	// can never permanently starve the downstream chain.
+	excludeSQL := ""
+	if excludeValidation {
+		excludeSQL = " AND COALESCE(n.payload->>'intent_kind','') <> '" + IntentKindPlaybookValidation + "'"
+	}
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes n
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
-  AND `+intentClaimableSQL+`
+  AND `+intentClaimableSQL+excludeSQL+`
 ORDER BY (COALESCE(n.payload->>'resume_after_restart','false')='true') DESC, n.priority DESC, n.id ASC LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
@@ -2935,10 +2981,21 @@ func (s *ExplorationStore) FrontierForSlot(slot string, pool []string, limit int
 // a dominant route already occupies maxPerRoute slots while other qualifying routes
 // are ready, reserves breadth capacity by promoting the best divergent candidate first.
 func (s *ExplorationStore) FrontierForConcurrency(limit, workers int) ([]*Node, error) {
+	return s.frontierForConcurrency(limit, workers, false)
+}
+
+// FrontierForConcurrencyExcludingValidation 与 FrontierForConcurrency 同排序，
+// 但候选窗口排除 playbook_validation：自动验证并发配额已满时，worker 派发器
+// 用它继续挑选普通探索意图，保证自主探索不被验证队列饿死。
+func (s *ExplorationStore) FrontierForConcurrencyExcludingValidation(limit, workers int) ([]*Node, error) {
+	return s.frontierForConcurrency(limit, workers, true)
+}
+
+func (s *ExplorationStore) frontierForConcurrency(limit, workers int, excludeValidation bool) ([]*Node, error) {
 	if limit <= 0 {
 		limit = DispatchBatchSize
 	}
-	ranked, routes, signals, err := s.rankedFrontierWithSignals(limit, time.Now())
+	ranked, routes, signals, err := s.rankedFrontierWithSignalsFiltered(limit, time.Now(), excludeValidation)
 	if err != nil {
 		return nil, err
 	}
@@ -2952,7 +3009,7 @@ func (s *ExplorationStore) FrontierForConcurrency(limit, workers int) ([]*Node, 
 // frontierDivergentTail fetches up to limit claimable intents not already present
 // in existing, prioritizing at least one earliest high-priority item per uncovered
 // route so high-volume queues on one chain cannot hide unrelated exploration routes.
-func (s *ExplorationStore) frontierDivergentTail(existing []*Node, limit int) ([]*Node, error) {
+func (s *ExplorationStore) frontierDivergentTail(existing []*Node, limit int, excludeValidation bool) ([]*Node, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -2961,6 +3018,10 @@ func (s *ExplorationStore) frontierDivergentTail(existing []*Node, limit int) ([
 		if n != nil {
 			exclude = append(exclude, n.ID)
 		}
+	}
+	excludeSQL := ""
+	if excludeValidation {
+		excludeSQL = " AND COALESCE(n.payload->>'intent_kind','') <> '" + IntentKindPlaybookValidation + "'"
 	}
 	rows, err := s.db.Query(`WITH parents AS (
   SELECT dst_id, MIN(src_id) AS parent_id FROM exploration_edges
@@ -2980,7 +3041,7 @@ tail AS (
   FROM exploration_nodes n
   LEFT JOIN parents p ON p.dst_id=n.id
   WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
-    AND `+intentClaimableSQL+`
+    AND `+intentClaimableSQL+excludeSQL+`
     AND NOT (n.id = ANY($2::bigint[]))
 )
 SELECT id, kind, payload, priority, state, origin, owner, blocked_reason, delete_reason, semantic_outcome, semantic_note, created_at, logical_session_id, execution_generation, content_version

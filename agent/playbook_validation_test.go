@@ -255,3 +255,97 @@ func TestInsertAssetsAutoSeedsValidation(t *testing.T) {
 		t.Fatalf("insert_assets 后没有自动生成打法验证意图：%+v", nodes)
 	}
 }
+
+// TestSeedPlaybookValidationIntentsRejectsMismatchAndLowConfidence：真实误配回归。
+// 目标只有 IIS/ASP.NET 时，nopCommerce/F5/reCAPTCHA 卡片绝不自动建验证意图；
+// 低置信卡片即使指纹严格命中也不自动抢占槽位；高置信同产品卡片仍正常触发。
+func TestSeedPlaybookValidationIntentsRejectsMismatchAndLowConfidence(t *testing.T) {
+	domain := "pb-mismatch.example"
+	d := testDB(t)
+	as := d.Assets()
+	task, err := d.CreateTaskWithOptions("playbook strict mismatch", "auto verify", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM attack_playbooks WHERE title LIKE 'test-playbook-auto%'`)
+		_, _ = d.Exec(`DELETE FROM assets WHERE domain LIKE $1 OR url LIKE $1`, "%"+domain+"%")
+		_ = d.DeleteTask(task.ID)
+		d.Close()
+	})
+	if _, err := as.AddAgentScope(task.ID, "root_domain", domain, "test scope", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+		URL: "https://iis." + domain + "/", Technologies: []string{"IIS 10", "ASP.NET"},
+		PageTitle: "IIS Windows Server", TaskID: task.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+		URL: "https://shop." + domain + "/", Technologies: []string{"Magento", "IIS 10"}, TaskID: task.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(title string, techs []string, confidence string) int64 {
+		p, _, err := as.UpsertPlaybook(db.Playbook{
+			Fingerprint:  db.PlaybookFingerprint{Technologies: techs, ServiceName: "https", Port: 443},
+			TechniqueKey: "strict-" + title, Title: "test-playbook-auto " + title,
+			Steps: "## 验证\nstep", Evidence: "curl / -> 200", Confidence: confidence,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ID
+	}
+	badIDs := map[int64]bool{
+		mk("nopcommerce", []string{"nopcommerce", "asp.net"}, db.ConfidenceHigh):  true,
+		mk("f5", []string{"f5 big-ip asm", "iis"}, db.ConfidenceHigh):             true,
+		mk("recaptcha", []string{"recaptcha", "iis", "https"}, db.ConfidenceHigh): true,
+	}
+	lowID := mk("low-magento", []string{"magento", "iis"}, db.ConfidenceLow)
+	highID := mk("high-magento", []string{"magento", "iis"}, db.ConfidenceHigh)
+
+	seeded, err := SeedPlaybookValidationIntents(d.Exploration(task.ExplorationID), as, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := map[int64]int{}
+	for _, s := range seeded {
+		if s.Created {
+			created[s.PlaybookID]++
+		}
+		if badIDs[s.PlaybookID] {
+			t.Fatalf("IIS/ASP.NET 目标误创建错误卡片验证意图：%+v", s)
+		}
+		if s.PlaybookID == lowID {
+			t.Fatalf("低置信卡片不应自动抢占验证槽位：%+v", s)
+		}
+	}
+	if created[highID] != 1 || len(created) != 1 {
+		t.Fatalf("只应自动触发高置信同产品卡片 #%d：created=%v seeded=%+v", highID, created, seeded)
+	}
+}
+
+// TestSeedPlaybookValidationIntentsRespectsGlobalSwitch：全局开关关闭时不再自动
+// 创建验证意图（含重复调用），但已有资产/卡片仍可手动 lookup。
+func TestSeedPlaybookValidationIntentsRespectsGlobalSwitch(t *testing.T) {
+	_, as, taskID, st, _, _ := autoPlaybookFixture(t, "pb-switch-off.example", "pbookswitchoff")
+	prev := PlaybookAutoValidationEnabled
+	PlaybookAutoValidationEnabled = func() bool { return false }
+	t.Cleanup(func() { PlaybookAutoValidationEnabled = prev })
+	seeded, err := SeedPlaybookValidationIntents(st, as, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seeded) != 0 {
+		t.Fatalf("关闭开关后不应自动创建验证意图：%+v", seeded)
+	}
+	states, err := st.PlaybookValidationIntentStates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 0 {
+		t.Fatalf("关闭开关后不应有验证意图节点：%+v", states)
+	}
+}

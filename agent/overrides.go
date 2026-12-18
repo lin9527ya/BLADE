@@ -54,6 +54,9 @@ type Overrides struct {
 	Mobile MobileBridge
 	// TaskMobileInfo returns condensed mobile sample/device context for planner/worker/mainagent prompts.
 	TaskMobileInfo func(taskID int64) (summary string, hasApp bool, hasDevice bool)
+	// PlaybookAutoValidationEnabled 是自动打法指纹验证全局开关（默认开启）；关闭后
+	// 不再自动创建/派发验证意图，仍可手动 lookup_playbooks 与回报反馈。
+	PlaybookAutoValidationEnabled func() bool
 }
 
 // SetOverrides 用 o **整体替换**当前这套 hook；nil 字段表示把那一项关掉。
@@ -80,6 +83,7 @@ func SetOverrides(o Overrides) {
 	EvidenceVerifyModeFn = o.EvidenceVerifyModeFn
 	Mobile = o.Mobile
 	TaskMobileInfo = o.TaskMobileInfo
+	PlaybookAutoValidationEnabled = o.PlaybookAutoValidationEnabled
 }
 
 // CurrentOverrides 返回当前生效的一整套 hook（读取 / 保存 / 恢复用）。
@@ -103,6 +107,7 @@ func CurrentOverrides() Overrides {
 		EvidenceVerifyModeFn:           EvidenceVerifyModeFn,
 		Mobile:                         Mobile,
 		TaskMobileInfo:                 TaskMobileInfo,
+		PlaybookAutoValidationEnabled:  PlaybookAutoValidationEnabled,
 	}
 }
 

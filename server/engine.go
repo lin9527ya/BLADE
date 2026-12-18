@@ -1682,8 +1682,8 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	if snapErr == nil {
 		if shouldKickPlanner(snap) {
 			t.Notify() // kick the first planning round (acted on once LLM is ready)
-		} else if snap.Running == 0 && snap.Claimable < limit && !t.HasPendingPlannerEvents() {
-			t.NotifyCapacityFill(limit - snap.Claimable)
+		} else if exploreRunning, exploreClaimable := snap.ExploreWorkCounts(); exploreRunning == 0 && exploreClaimable < limit && !t.HasPendingPlannerEvents() {
+			t.NotifyCapacityFill(limit - exploreClaimable)
 		}
 	} else if has, herr := t.Store.HasActiveIntent(); herr == nil && !has {
 		t.Notify() // 快照失败时退回旧判定，避免启动时静默
@@ -1701,7 +1701,11 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 // function so the regression (blocked-only task silently waiting for heartbeat)
 // can be tested without starting goroutines.
 func shouldKickPlanner(d db.IntentDispatch) bool {
-	return d.Running == 0 && d.Claimable == 0
+	// 自动打法验证是辅助队列：即使有可领的 playbook_validation，也不能跳过
+	// 首轮/空闲规划；否则 Planner 永远没机会补充自主探索方向，验证卡反倒成了
+	// 主流程。用探索口径判断，普通 running/claimable 仍按原语义阻塞 kick。
+	running, claimable := d.ExploreWorkCounts()
+	return running == 0 && claimable == 0
 }
 
 // plannerHeartbeatInterval 解析任务的 planner 心跳间隔。db.CreateTask 已归一
@@ -2804,8 +2808,10 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 			e.decInflight(t.ID)
 			t.NotifyWorkers()
 			if t.Store != nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID) && !e.IsDeleting(t.ID) {
-				if snap, err := t.Store.IntentDispatchSnapshot(); err == nil && snap.Running == 0 && t.HasPendingPlannerEvents() {
-					t.FlushPendingOnIdle()
+				if snap, err := t.Store.IntentDispatchSnapshot(); err == nil {
+					if exploreRunning, _ := snap.ExploreWorkCounts(); exploreRunning == 0 && t.HasPendingPlannerEvents() {
+						t.FlushPendingOnIdle()
+					}
 				}
 			}
 		}()
@@ -3058,7 +3064,8 @@ func (e *Engine) tryUnparkDeferredForFocusAt(t *Task, limit int, now time.Time) 
 		limit = 1
 	}
 	snap, err := t.Store.IntentDispatchSnapshot()
-	if err != nil || snap.Claimable > 0 || snap.Running >= limit {
+	exploreRunning, exploreClaimable := snap.ExploreWorkCounts()
+	if err != nil || exploreClaimable > 0 || exploreRunning >= limit {
 		t.deepenIdleSince.Store(0)
 		return false
 	}
@@ -3081,7 +3088,7 @@ func (e *Engine) tryUnparkDeferredForFocusAt(t *Task, limit int, now time.Time) 
 			return false
 		}
 		t.deepenIdleSince.Store(0)
-		if snap.Running == 0 {
+		if exploreRunning == 0 {
 			_ = t.Store.SetExplorationFocus(db.ExplorationFocus{
 				Mode:   db.ExploreModeExplore,
 				Reason: "焦点路径持续无可执行工作，切回探索模式",
@@ -3100,6 +3107,22 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		return nil
 	}
 	var fr []*db.Node
+	limit := e.taskConcurrencyLimit(t)
+	validationCap := db.PlaybookValidationConcurrencyCap(limit)
+	validationRunning := 0
+	validationCapKnown := false
+	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlaybookAutoValidation, true) {
+		// 全局开关关闭：不再派发任何自动验证意图（cap=0 会让候选窗口排除验证并跳过
+		// 领取）；手动 lookup/反馈和历史结果仍保留。
+		validationCap = 0
+		validationCapKnown = true
+	}
+	if !e.isSettling(t.ID) {
+		if snap, serr := t.Store.IntentDispatchSnapshot(); serr == nil {
+			validationRunning = snap.ValidationRunning
+			validationCapKnown = true
+		}
+	}
 	if e.isSettling(t.ID) {
 		ids := e.goalDrainIDs(t.ID)
 		if len(ids) == 0 {
@@ -3108,12 +3131,21 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		// Only requeued work that was already running may continue to collect its
 		// long-task output; fresh branches never enter this subset.
 		fr, _ = t.Store.FrontierForIDs(ids)
+	} else if validationCapKnown && validationRunning >= validationCap {
+		// 验证配额已满：候选窗口直接排除 playbook_validation，避免大量验证意图
+		// 占满 top-N 把普通探索意图饿死在窗口外。
+		fr, _ = t.Store.FrontierForConcurrencyExcludingValidation(db.DispatchBatchSize, limit)
+		t.UpdateQueueWatermark(len(fr), limit)
 	} else {
-		limit := e.taskConcurrencyLimit(t)
 		fr, _ = t.Store.FrontierForConcurrency(db.DispatchBatchSize, limit)
 		t.UpdateQueueWatermark(len(fr), limit)
 	}
 	for _, in := range fr {
+		// 自动验证只占独立小配额（max(1, workers/3)），命中卡再多也不能占满
+		// worker 槽位挤压普通探索；超过配额的验证意图留在队列里下一轮再派。
+		if validationCapKnown && db.IntentIsPlaybookValidation(in) && validationRunning >= validationCap {
+			continue
+		}
 		workerName := fmt.Sprintf("worker#%d", in.ID)
 		if node, err := t.Store.ClaimNode(context.Background(), in.ID, workerName, "open", db.IntentLeaseTTL, nil, false, in.Schedule); err == nil && node != nil {
 			return node

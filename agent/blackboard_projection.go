@@ -821,7 +821,11 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 		totals["intents"] = states
 	}
 	if snap, err := t.ts.IntentDispatchSnapshot(); err == nil {
-		out["claimable_intents"] = snap.Claimable
+		_, exploreClaimable := snap.ExploreWorkCounts()
+		out["claimable_intents"] = exploreClaimable
+		out["validation_open_intents"] = snap.ValidationOpen
+		out["validation_claimable_intents"] = snap.ValidationClaimable
+		out["validation_running_intents"] = snap.ValidationRunning
 		out["blocked_open_intents"] = snap.Blocked
 		out["strict_blocked_intents"] = snap.Blocked
 		if snap.Blocked > 0 {
@@ -829,14 +833,14 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 				out["blocked_intents"] = blocked
 			}
 		}
-		out["frontier_open"] = snap.Open
+		out["frontier_open"] = snap.ExploreOpen
 		// waiting_intents 是休眠等前置的方向：不可领、不占槽位，但也不是已覆盖。
 		// 计数必须出现，否则 planner 看见 frontier 空了会以为"没方向了"而重派
 		// 一条一模一样的意图（它会再次进入 waiting，纯浪费一轮）。
 		out["waiting_intents"] = snap.Waiting
 		totals["waiting_intents"] = snap.Waiting
-		totals["open_intents"] = snap.Open
-		totals["claimable"] = snap.Claimable
+		totals["open_intents"] = snap.ExploreOpen
+		totals["claimable"] = exploreClaimable
 	}
 	if dt, err := t.ts.CountFinishedIntents(); err == nil {
 		out["done_intents_total"] = dt

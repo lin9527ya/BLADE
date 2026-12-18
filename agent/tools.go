@@ -78,6 +78,16 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64, kindMa
 		} else if n.Priority > 0 {
 			m["priority"] = n.Priority
 		}
+		if ik, _ := p["intent_kind"].(string); strings.TrimSpace(ik) != "" {
+			m["intent_kind"] = ik
+			if ik == db.IntentKindPlaybookValidation {
+				for _, key := range []string{"playbook_id", "playbook_title", "playbook_card_kind", "technique_key", "goal_unlinked_reason"} {
+					if v, ok := p[key]; ok && v != nil {
+						m[key] = v
+					}
+				}
+			}
+		}
 		if parkReason, _ := p["park_reason"].(string); strings.TrimSpace(parkReason) != "" {
 			m["park_reason"] = parkReason
 		}
@@ -1318,7 +1328,10 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	}
 	var openIntents []*db.Node
 	for _, n := range all {
-		if n.State == "open" {
+		// 自动打法验证是独立辅助队列（priority 6，可能成百张）；不塞进 open_intents
+		// 展示窗口，避免 #500 张验证卡把普通探索方向挤出前 30 行。数量在
+		// validation_*_intents 字段单独给出，worker 仍会按配额消化。
+		if n.State == "open" && !db.IntentIsPlaybookValidation(n) {
 			openIntents = append(openIntents, n)
 		}
 	}
@@ -1351,6 +1364,9 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 			if hidden(n.ID) {
 				continue // in a cold_digest and still cold — shown via cold_digests (§6.2)
 			}
+			if db.IntentIsPlaybookValidation(n) {
+				continue // 自动验证回执不占 planner 的 recent_done 窗口
+			}
 			recentDone = append(recentDone, n) // 最新在前（all 按 id 降序）；折叠的已剔除，输出时截最新 N
 		}
 	}
@@ -1370,7 +1386,12 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	// frontier_open 是 open 总数；claimable_intents 是真正能派的数。
 	// blocked_open_intents 只在 strict 活跃前置/环/暂停时非零，是显性的"有 open 但领不了"信号。
 	if snap, err := t.ts.IntentDispatchSnapshot(); err == nil {
-		out["claimable_intents"] = snap.Claimable
+		_, exploreClaimable := snap.ExploreWorkCounts()
+		out["claimable_intents"] = exploreClaimable
+		out["frontier_open"] = snap.ExploreOpen
+		out["validation_open_intents"] = snap.ValidationOpen
+		out["validation_claimable_intents"] = snap.ValidationClaimable
+		out["validation_running_intents"] = snap.ValidationRunning
 		out["waiting_intents"] = snap.Waiting // 休眠等前置：不可领但未结束，明细见 waiting_intent_list
 		out["blocked_open_intents"] = snap.Blocked
 		out["strict_blocked_intents"] = snap.Blocked
@@ -1388,10 +1409,16 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	if dt, err := t.ts.CountFinishedIntents(); err == nil {
 		out["done_intents_total"] = dt
 	}
-	// frontier_open：开放意图真实总数（open_intents 只是其中优先级最高的前 N 条截断视图）。
-	if fo, err := t.ts.CountOpenIntents(); err == nil {
-		out["frontier_open"] = fo
-	} else {
+	// frontier_open：普通探索开放意图真实总数（不含自动打法验证队列；open_intents
+	// 只是其中优先级最高的前 N 条截断视图）。快照失败时退回计数。
+	if _, ok := out["frontier_open"]; !ok {
+		if fo, err := t.ts.CountOpenIntents(); err == nil {
+			out["frontier_open"] = fo
+		} else {
+			out["frontier_open"] = len(fr)
+		}
+	}
+	if fo, ok := out["frontier_open"].(int); ok && fo < 0 {
 		out["frontier_open"] = len(fr)
 	}
 	// findings (confirmed vulns) and facts (worker exploration results) are
@@ -3170,7 +3197,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		claimable := claimableOverride
 		if claimable < 0 {
 			if snap, serr := t.ts.IntentDispatchSnapshot(); serr == nil {
-				claimable = snap.Claimable
+				_, claimable = snap.ExploreWorkCounts() // 自动验证不占自主探索的 hard/soft cap
 			}
 		}
 		routeLive := 0

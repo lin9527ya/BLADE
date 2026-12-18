@@ -2428,6 +2428,8 @@ export interface Settings {
   agent_auto_retest: boolean; // 自动复测：每条新漏洞启动一次独立复测会话，默认关闭（有 LLM 开销）
   /** 新 high/critical finding 后给 planner 的非强制「评估下一跳」提醒，默认开。 */
   attack_chain_continuation?: boolean;
+  /** 自动打法指纹验证全局开关（默认开）：关闭后不再自动创建/派发验证意图。 */
+  playbook_auto_validation_enabled?: boolean;
   /** 已确认但无详细报告的 finding 由 reporter 补写，默认关（有 LLM 开销）。 */
   empty_report_patrol?: boolean;
   /** 压缩摘要使用的独立 LLM 配置 id；0/未设为跟随任务链/角色绑定。 */
@@ -3555,8 +3557,16 @@ export interface Stats {
   exploration?: Record<string, number>;
   /** 带 task 时的意图分状态精确计数。 */
   intent_states?: Record<string, number>;
-  /** 当前可被 worker 领取（前置已满足）的意图数。 */
+  /** 当前可被 worker 领取（前置已满足）的意图数（含自动打法验证）。 */
   claimable_intents?: number;
+  /** 其中普通探索意图可领数（不含自动打法验证，用于 frontier 展示）。 */
+  explore_claimable_intents?: number;
+  /** 自动打法验证独立队列：待验证可领数 / 当前运行数 / 并发上限。 */
+  validation_claimable_intents?: number;
+  validation_running_intents?: number;
+  validation_concurrency_cap?: number;
+  /** 自动打法验证意图按状态计数（open/running/paused/done/...）。 */
+  playbook_validation_intent_states?: Record<string, number>;
   /** 休眠等前置（waiting）的意图数：不可领取、不占槽位，前置满足后自动唤醒。 */
   waiting_intents?: number;
   /** open 但被 strict 活跃前置挡住的意图数；与 state=blocked 不同。 */

@@ -181,21 +181,22 @@ func (s *Server) settingsPayload() map[string]any {
 		oastNuclei = strings.TrimSpace(v)
 	}
 	return map[string]any{
-		"traffic_capture":         s.m.TrafficEnabled(),
-		"agent_traffic_binding":   s.m.pg.GetBool(settingAgentTrafficBinding, false),
-		"agent_loot_exec":         s.m.pg.GetBool(settingLootExec, false),
-		"oast_enabled":            s.m.pg.GetBool(settingOASTEnabled, false),
-		"oast_token_set":          strings.TrimSpace(oastToken) != "", // 只回"是否已配"，绝不回显 token
-		"oast_domain":             oastDomain,
-		"oast_nuclei_server":      oastNuclei,
-		"opsec_noise_level":       noiseLevel(s.m.pg),
-		"finding_evidence_verify": evidenceVerifySetting(s.m.pg).String(),
-		"agent_auto_retest":       s.m.pg.GetBool(settingAutoRetest, false),
-		"task_token_budget":       s.taskTokenBudget(),
-		"task_token_budget_pause": s.m.pg.GetBool(settingTokenBudgetPause, false),
-		"llm_monthly_budget_usd":  func() float64 { b, _ := llmBudgetSettings(s.m.pg); return b }(),
-		"llm_budget_alert_pct":    func() int { _, a := llmBudgetSettings(s.m.pg); return a }(),
-		"planner_bounded_view":    s.plannerBoundedView(),
+		"traffic_capture":                  s.m.TrafficEnabled(),
+		"agent_traffic_binding":            s.m.pg.GetBool(settingAgentTrafficBinding, false),
+		"agent_loot_exec":                  s.m.pg.GetBool(settingLootExec, false),
+		"oast_enabled":                     s.m.pg.GetBool(settingOASTEnabled, false),
+		"oast_token_set":                   strings.TrimSpace(oastToken) != "", // 只回"是否已配"，绝不回显 token
+		"oast_domain":                      oastDomain,
+		"oast_nuclei_server":               oastNuclei,
+		"opsec_noise_level":                noiseLevel(s.m.pg),
+		"finding_evidence_verify":          evidenceVerifySetting(s.m.pg).String(),
+		"agent_auto_retest":                s.m.pg.GetBool(settingAutoRetest, false),
+		"playbook_auto_validation_enabled": s.m.pg.GetBool(settingPlaybookAutoValidation, true),
+		"task_token_budget":                s.taskTokenBudget(),
+		"task_token_budget_pause":          s.m.pg.GetBool(settingTokenBudgetPause, false),
+		"llm_monthly_budget_usd":           func() float64 { b, _ := llmBudgetSettings(s.m.pg); return b }(),
+		"llm_budget_alert_pct":             func() int { _, a := llmBudgetSettings(s.m.pg); return a }(),
+		"planner_bounded_view":             s.plannerBoundedView(),
 		// 压缩摘要独立模型（0 = 跟随任务链/角色绑定）。
 		"compactor_llm_profile_id": s.compactorLLMProfileID(),
 		// 新 high/critical finding 后提示 planner 评估下一跳（非强制意图）。
@@ -376,6 +377,7 @@ type settingsRequest struct {
 	OpsecNoise              *string  `json:"opsec_noise_level"`
 	EvidenceVerify          *string  `json:"finding_evidence_verify"`
 	AgentAutoRetest         *bool    `json:"agent_auto_retest"`
+	PlaybookAutoValidation  *bool    `json:"playbook_auto_validation_enabled"`
 	TaskTokenBudget         *int64   `json:"task_token_budget"`
 	TaskTokenBudgetPause    *bool    `json:"task_token_budget_pause"`
 	LLMMonthlyBudgetUSD     *float64 `json:"llm_monthly_budget_usd"`   // 0 = 不设预算
@@ -819,6 +821,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AgentAutoRetest != nil {
 		pending[settingAutoRetest] = strconv.FormatBool(*req.AgentAutoRetest)
+	}
+	if req.PlaybookAutoValidation != nil {
+		pending[settingPlaybookAutoValidation] = strconv.FormatBool(*req.PlaybookAutoValidation)
 	}
 	if req.TaskTokenBudget != nil {
 		v := *req.TaskTokenBudget

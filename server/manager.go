@@ -492,6 +492,9 @@ const (
 	settingTokenBudget         = "task_token_budget"
 	settingTokenBudgetPause    = "task_token_budget_pause" // 预算耗尽时是否暂停；默认 false=仅告警
 	settingPlannerBoundedView  = "planner_bounded_view"
+	// 自动打法指纹验证全局开关（默认开）：关闭后不再自动播种/派发验证意图，
+	// 手动 lookup_playbooks 与反馈回报不受影响。
+	settingPlaybookAutoValidation = "playbook_auto_validation_enabled"
 	// 压缩摘要独立模型（0/空 = 跟随任务链/角色绑定）。只在任务 run 的压缩摘要调用上生效。
 	settingCompactorLLMProfile = "compactor_llm_profile_id"
 	// 新 high/critical finding 后给 planner 的「评估下一跳」提醒（非强制意图）。

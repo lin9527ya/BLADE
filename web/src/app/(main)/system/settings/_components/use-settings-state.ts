@@ -108,6 +108,13 @@ export function useSettingsState(initialSection?: SectionId) {
     true,
   );
   const [savingAttackChain, setSavingAttackChain] = React.useState(false);
+  const [playbookAutoValidation, setPlaybookAutoValidation] = useSettingsField(
+    drafts,
+    "playbookAutoValidation",
+    ["playbook_auto_validation_enabled"],
+    true,
+  );
+  const [savingPlaybookAutoValidation, setSavingPlaybookAutoValidation] = React.useState(false);
   const [emptyReportPatrol, setEmptyReportPatrol] = useSettingsField(
     drafts,
     "emptyReportPatrol",
@@ -400,6 +407,7 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("agentLootExec", !!s.agent_loot_exec, ticket);
       drafts.applyField("agentAutoRetest", !!s.agent_auto_retest, ticket);
       drafts.applyField("attackChainContinuation", s.attack_chain_continuation !== false, ticket);
+      drafts.applyField("playbookAutoValidation", s.playbook_auto_validation_enabled !== false, ticket);
       drafts.applyField("emptyReportPatrol", !!s.empty_report_patrol, ticket);
       drafts.applyField("credentialPlaintext", s.credential_plaintext_fidelity !== false, ticket);
       drafts.applyField("compactorProfileID", String(s.compactor_llm_profile_id ?? 0), ticket);
@@ -966,6 +974,20 @@ export function useSettingsState(initialSection?: SectionId) {
       .finally(() => setSavingAttackChain(false));
   };
 
+  const togglePlaybookAutoValidation = (v: boolean) => {
+    setPlaybookAutoValidation(v); // optimistic
+    setSavingPlaybookAutoValidation(true);
+    saveSettings({ playbook_auto_validation_enabled: v })
+      .then(() => {
+        toast.success(v ? "已开启自动打法验证" : "已关闭自动打法验证（手动 lookup 仍可用）");
+      })
+      .catch((e) => {
+        setPlaybookAutoValidation(!v);
+        toast.error(`保存失败：${(e as Error).message}`);
+      })
+      .finally(() => setSavingPlaybookAutoValidation(false));
+  };
+
   const toggleEmptyReportPatrol = (v: boolean) => {
     setEmptyReportPatrol(v); // optimistic
     setSavingEmptyReportPatrol(true);
@@ -1517,6 +1539,10 @@ export function useSettingsState(initialSection?: SectionId) {
     setAttackChainContinuation,
     savingAttackChain,
     toggleAttackChainContinuation,
+    playbookAutoValidation,
+    setPlaybookAutoValidation,
+    savingPlaybookAutoValidation,
+    togglePlaybookAutoValidation,
     emptyReportPatrol,
     setEmptyReportPatrol,
     savingEmptyReportPatrol,

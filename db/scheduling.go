@@ -108,6 +108,10 @@ func (s *ExplorationStore) rankedFrontier(limit int, now time.Time) ([]*Node, er
 }
 
 func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) ([]*Node, map[int64]string, IntentDispatchSignals, error) {
+	return s.rankedFrontierWithSignalsFiltered(limit, now, false)
+}
+
+func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time.Time, excludeValidation bool) ([]*Node, map[int64]string, IntentDispatchSignals, error) {
 	candidateLimit := limit * 6
 	if candidateLimit < 120 {
 		candidateLimit = 120
@@ -115,7 +119,7 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 	if candidateLimit > 500 {
 		candidateLimit = 500
 	}
-	candidates, err := s.Frontier(candidateLimit)
+	candidates, err := s.frontierFiltered(candidateLimit, excludeValidation)
 	if err != nil {
 		return nil, nil, IntentDispatchSignals{}, err
 	}
@@ -123,10 +127,19 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 	// Pull its linked intents into the candidate set explicitly instead of
 	// letting the +100 gap bonus land on nobody.
 	if extras, gerr := s.goalGapCandidateExtension(candidates); gerr == nil && len(extras) > 0 {
+		if excludeValidation {
+			filtered := extras[:0]
+			for _, n := range extras {
+				if n != nil && !IntentIsPlaybookValidation(n) {
+					filtered = append(filtered, n)
+				}
+			}
+			extras = filtered
+		}
 		candidates = append(candidates, extras...)
 	}
 	if len(candidates) >= candidateLimit {
-		extra, err := s.frontierDivergentTail(candidates, limit)
+		extra, err := s.frontierDivergentTail(candidates, limit, excludeValidation)
 		if err != nil {
 			return nil, nil, IntentDispatchSignals{}, err
 		}

@@ -3357,6 +3357,7 @@ export const settings: Settings = {
   agent_traffic_binding: false,
   agent_loot_exec: false,
   agent_auto_retest: false,
+  playbook_auto_validation_enabled: true,
   oast_enabled: false,
   oast_token_set: false,
   oast_domain: "requestrepo.com",

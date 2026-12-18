@@ -20,6 +20,9 @@ func TestShouldKickPlanner(t *testing.T) {
 		{"claimable", db.IntentDispatch{Open: 3, Claimable: 2}, false},
 		{"blocked-only", db.IntentDispatch{Open: 3, Claimable: 0, Blocked: 3}, true},
 		{"empty", db.IntentDispatch{}, true},
+		{"validation-only", db.IntentDispatch{Open: 2, Claimable: 2, ValidationClaimable: 2, ExploreClaimable: 0}, true},
+		{"validation-running-only", db.IntentDispatch{Running: 1, ValidationRunning: 1, ExploreRunning: 0}, true},
+		{"validation-plus-explore-running", db.IntentDispatch{Running: 2, ValidationRunning: 1, ExploreRunning: 1, Claimable: 1, ValidationClaimable: 1, ExploreClaimable: 0}, false},
 	}
 	for _, c := range cases {
 		if got := shouldKickPlanner(c.in); got != c.want {

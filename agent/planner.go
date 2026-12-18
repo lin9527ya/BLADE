@@ -756,7 +756,7 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if detail == "" {
 				detail = "平台已按已确认的目标指纹创建命中打法验证意图"
 			}
-			eb.WriteString("\n- 【自动触发命中打法验证】" + detail + "。这些意图已按资产指纹自动写入队列（每张命中卡一条），请让 worker 按卡片步骤验证，不要重复 add_intent；worker 验证后必须用 record_playbook_feedback 回报 worked/failed/inconclusive。")
+			eb.WriteString("\n- 【自动触发命中打法验证】" + detail + "。这些意图已按资产指纹自动写入队列（每张命中卡一条），请让 worker 按卡片步骤验证，不要重复 add_intent；worker 验证后必须用 record_playbook_feedback 回报 worked/failed/inconclusive/not_applicable（不同族记 not_applicable，不污染失败率）。")
 		case "requeued":
 			// 退回 open ≠ 完成：它仍会被 worker 领取续跑。旧版在这里也发 "done"，
 			// planner 会去取一个并不存在的输出结论，误以为这条已经做完。
@@ -1336,7 +1336,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	wireToolSet(tsx)
 	// 指纹一旦在任务范围内确认（新资产/更新指纹后的任意 Planner 唤醒），就把当前
 	// 所有命中的活跃打法逐卡转成高优先验证意图；不设「只取前 2 张」的小窗口，去重由
-	// EnsurePlaybookValidationIntent 按 (task, playbook) 保证。创建后本轮就能在态势
+	// EnsurePlaybookValidationIntent 按 (task, playbook) 保证。受全局开关控制（关闭时
+	// Seed 返回空）。创建后本轮就能在态势
 	// 里看到并直接放行给 worker，同时给模型一条明确的自动触发说明避免重复派单。
 	if seeded, serr := SeedPlaybookValidationIntents(ts, as, taskID); serr != nil {
 		log.Printf("[planner] task %d 自动创建打法验证意图失败: %v", taskID, serr)

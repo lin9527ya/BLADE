@@ -594,6 +594,9 @@ func (s *Server) RestoreTaskRuntimes() {
 		} else if n > 0 {
 			log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
 		}
+		// 误配修复：按新的严格指纹规则复核存量自动打法验证意图，删除不再匹配的待执行项
+		// （必须在 ResetRunningIntents 之后，才能覆盖重启前残留 running 的旧意图）。
+		s.cleanupStalePlaybookValidations(t)
 		// 存量意图补 goal_link_verified：否则检查上线前创建的意图永远按"已验证"处理，
 		// 继续白嫖 GoalTier=+2。幂等，已带标记的行跳过。
 		if n, gerr := t.Store.BackfillGoalLinkVerified(s.ctx); gerr != nil {

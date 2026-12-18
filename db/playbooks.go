@@ -122,7 +122,7 @@ const (
 )
 
 // PlaybookOutcomes 是 feedback 的封闭词表。
-var PlaybookOutcomes = []string{"worked", "failed", "inconclusive"}
+var PlaybookOutcomes = []string{"worked", "failed", "inconclusive", "not_applicable"}
 
 const (
 	PlaybookCardExploit   = "exploit"   // 完整利用链 / 已验证打法
@@ -649,10 +649,12 @@ func (s *AssetStore) TouchPlaybookUses(ids []int64) {
 	_, _ = s.db.Exec(`UPDATE attack_playbooks SET uses=uses+1, last_used_at=now() WHERE id = ANY($1)`, ids)
 }
 
-// RecordPlaybookFeedback 记录一次实战反馈。outcome 只认 worked/failed/inconclusive：
-//   - worked：成功率 +1，并刷新 last_verified_at（"最近验证"排序靠它）；
-//   - failed：失败 +1（打法可能过期/不适用）；
-//   - inconclusive：只留痕，不计入成功率（没试成不等于打法错）。
+// RecordPlaybookFeedback 记录一次实战反馈。outcome 只认 worked/failed/inconclusive/not_applicable：
+//   - worked：成功次数 +1，并刷新 last_verified_at（"最近验证"排序靠它）；
+//   - failed：失败次数 +1（同族目标上验证失败/被拦，说明打法可能过期或需修正）；
+//   - inconclusive：只留痕，不计入成功率（没试成/环境阻塞，无法判断打法对错）；
+//   - not_applicable：只留痕，不计入成功率（目标产品/版本/入口等前置与卡片不同族，
+//     避免把"这题不是这道打法"误记成打法失败，污染后续排序）。
 func (s *AssetStore) RecordPlaybookFeedback(id int64, outcome, note string) (*Playbook, error) {
 	outcome = strings.ToLower(strings.TrimSpace(outcome))
 	valid := false
@@ -663,24 +665,34 @@ func (s *AssetStore) RecordPlaybookFeedback(id int64, outcome, note string) (*Pl
 		}
 	}
 	if !valid {
-		return nil, fmt.Errorf("outcome 必须是 worked | failed | inconclusive")
+		return nil, fmt.Errorf("outcome 必须是 worked | failed | inconclusive | not_applicable")
 	}
+	note = strings.TrimSpace(note)
 	var err error
 	switch outcome {
 	case "worked":
 		_, err = s.db.Exec(`UPDATE attack_playbooks SET successes=successes+1, last_outcome=$2,
-			last_note=$3, last_used_at=now(), last_verified_at=now() WHERE id=$1`, id, outcome, strings.TrimSpace(note))
+			last_note=$3, last_used_at=now(), last_verified_at=now() WHERE id=$1`, id, outcome, note)
 	case "failed":
 		_, err = s.db.Exec(`UPDATE attack_playbooks SET failures=failures+1, last_outcome=$2,
-			last_note=$3, last_used_at=now() WHERE id=$1`, id, outcome, strings.TrimSpace(note))
+			last_note=$3, last_used_at=now() WHERE id=$1`, id, outcome, note)
 	default:
 		_, err = s.db.Exec(`UPDATE attack_playbooks SET last_outcome=$2, last_note=$3,
-			last_used_at=now() WHERE id=$1`, id, outcome, strings.TrimSpace(note))
+			last_used_at=now() WHERE id=$1`, id, outcome, note)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return s.GetPlaybook(id)
+}
+
+// PlaybookAutoValidationEligible 判断一张卡片是否允许被自动验证意图抢占槽位：
+// 只针对活跃、置信度不是 low 的卡片；low 置信导入卡仍可被人工 lookup 查询与手动验证。
+func PlaybookAutoValidationEligible(p *Playbook) bool {
+	if p == nil || p.Status != PlaybookStatusActive {
+		return false
+	}
+	return NormalizeConfidence(p.Confidence) != ConfidenceLow
 }
 
 // TaskFingerprint 聚合本任务范围内 service 资产的指纹信号。
@@ -779,18 +791,72 @@ func capSorted(set map[string]bool, max int) []string {
 	return out
 }
 
-// genericTechnologies 是"到处都是"的技术标签：它们只做弱加分，**不能单独构成匹配**。
-// 否则每个 nginx+php 的站点都会命中所有 nginx+php 的打法——那等于没有匹配。
+// genericTechnologies 是"到处都是"的通用平台/运行时标签（canonical 匹配键）。
+// 它们只做弱加分，不能单独构成指纹身份，也不会被拿去填补卡片的关键产品缺口。
+// 否则每个 IIS+ASP.NET 或 nginx+php 的站点都会命中所有同栈打法——那等于没有匹配。
 var genericTechnologies = map[string]bool{
 	"nginx": true, "apache": true, "httpd": true, "iis": true, "tomcat": true,
 	"php": true, "mysql": true, "mariadb": true, "postgresql": true, "redis": true,
 	"http": true, "https": true, "openssl": true, "openssh": true, "cloudflare": true,
 	"jquery": true, "bootstrap": true, "react": true, "vue": true, "angular": true,
-	"node.js": true, "express": true, "hsts": true, "google-analytics": true,
+	"node.js": true, "express": true, "hsts": true, "google analytics": true,
+	// 平台 / 运行时 / 泛 Web 基础设施：不能当作某个产品的身份标签。
+	"asp.net": true, "asp.net core": true, "windows": true, "httpapi": true,
+	"akamai": true, "google tag manager": true,
+}
+
+var techKeySeparators = strings.NewReplacer("/", " ", "\\", " ", "_", " ", "-", " ", "\t", " ")
+
+// matchTechKey 是匹配专用的技术标签归一（不改已存指纹和 Fingerprint.Key() 去重键）：
+// 小写、统一分隔符、去掉尾部版本号并归并常见别名，使 "IIS 10"/"Microsoft-IIS/10.0"
+// 与 "iis"、"nopcommerce 4.70" 与 "nopcommerce" 可比较。
+func matchTechKey(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	s = techKeySeparators.Replace(s)
+	fields := strings.Fields(s)
+	for len(fields) > 0 && isTechVersionToken(fields[len(fields)-1]) {
+		fields = fields[:len(fields)-1]
+	}
+	key := strings.Join(fields, " ")
+	switch key {
+	case "microsoft iis":
+		return "iis"
+	case "microsoft httpapi":
+		return "httpapi"
+	case "microsoft sql server":
+		return "sql server"
+	}
+	return key
+}
+
+func isTechVersionToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	if tok[0] == 'v' && len(tok) > 1 {
+		tok = tok[1:]
+	}
+	if tok == "" {
+		return false
+	}
+	for _, r := range tok {
+		if (r >= '0' && r <= '9') || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isGenericTechKey(key string) bool {
+	return genericTechnologies[key]
 }
 
 type playbookSignals struct {
-	techs        map[string]bool
+	techKeys     map[string]bool
 	favicons     map[string]bool
 	services     map[string]bool
 	servicePorts map[string]bool
@@ -800,11 +866,13 @@ type playbookSignals struct {
 func signalsFromFingerprint(fp PlaybookFingerprint) playbookSignals {
 	fp = fp.Normalize()
 	s := playbookSignals{
-		techs: map[string]bool{}, favicons: map[string]bool{}, services: map[string]bool{},
+		techKeys: map[string]bool{}, favicons: map[string]bool{}, services: map[string]bool{},
 		servicePorts: map[string]bool{}, titles: map[string]bool{},
 	}
 	for _, t := range fp.Technologies {
-		s.techs[t] = true
+		if key := matchTechKey(t); key != "" {
+			s.techKeys[key] = true
+		}
 	}
 	if fp.FaviconMMH3 != "" {
 		s.favicons[fp.FaviconMMH3] = true
@@ -821,9 +889,16 @@ func signalsFromFingerprint(fp PlaybookFingerprint) playbookSignals {
 	return s
 }
 
-// scorePlaybook 返回匹配分；0 = 不匹配。规则见包注释与计划：
-// favicon 命中 100（强信号）；非通用技术每项 30（上限 90）、通用技术每项 10（上限 20）；
-// service+port 15 / 仅 service 5；标题完全相同 10。门槛 40 且必须有一个强信号。
+// scorePlaybook 返回匹配分；0 = 不匹配。
+//
+// 严格指纹规则（修复自动验证把同栈平台误当同产品的问题）：
+//   - 卡片声明了 favicon：目标必须命中同一 favicon，否则 0（favicon 是强身份）；
+//   - 未命中 favicon：卡片的所有非通用（鉴别性）技术必须全部被目标覆盖，缺任何
+//     一项即为 0；只含通用平台标签（IIS/ASP.NET/nginx/php…）的卡片不能自动命中；
+//   - service/port/标题最多做加分与排序，不能把缺失关键技术的卡片抬过门槛。
+//
+// 打分仅决定排序：favicon 100；命中的鉴别性技术 30/项（上限 90）；通用标签
+// 10/项（上限 20）；service+port 15 / 仅 service 5；标题完全相同 10。
 func scorePlaybook(p *Playbook, s playbookSignals) int {
 	if p == nil {
 		return 0
@@ -832,31 +907,59 @@ func scorePlaybook(p *Playbook, s playbookSignals) int {
 }
 
 func scorePlaybookFingerprint(fp PlaybookFingerprint, s playbookSignals) int {
+	fp = fp.Normalize()
 	score := 0
-	strong := false
-	if fp.FaviconMMH3 != "" && s.favicons[fp.FaviconMMH3] {
+	faviconMatched := false
+	if fp.FaviconMMH3 != "" {
+		if !s.favicons[fp.FaviconMMH3] {
+			return 0
+		}
+		faviconMatched = true
 		score += 100
-		strong = true
 	}
-	specific, generic := 0, 0
-	for _, t := range fp.Technologies {
-		if !s.techs[t] {
+	cardSpecific, matchedSpecific, genericMatched := 0, 0, 0
+	seen := map[string]bool{}
+	for _, raw := range fp.Technologies {
+		key := matchTechKey(raw)
+		if key == "" || seen[key] {
 			continue
 		}
-		if genericTechnologies[t] {
-			generic++
-		} else {
-			specific++
-			strong = true
+		seen[key] = true
+		if isGenericTechKey(key) {
+			if s.techKeys[key] {
+				genericMatched++
+			}
+			continue
+		}
+		cardSpecific++
+		if s.techKeys[key] {
+			matchedSpecific++
 		}
 	}
-	if specific > 3 {
-		specific = 3
+	targetHasSpecific := false
+	for key := range s.techKeys {
+		if !isGenericTechKey(key) {
+			targetHasSpecific = true
+			break
+		}
 	}
-	if generic > 2 {
-		generic = 2
+	if !faviconMatched {
+		if cardSpecific == 0 || matchedSpecific != cardSpecific {
+			return 0
+		}
+	} else if cardSpecific > 0 && targetHasSpecific && matchedSpecific != cardSpecific {
+		// favicon 命中时：目标若已经识别出具体产品/组件，卡片的鉴别性技术也必须全部
+		// 被覆盖（防止共享默认 favicon 的不同产品互相误配）；目标只有通用平台标签
+		// 时允许按 favicon 这一强身份命中。
+		return 0
 	}
-	score += specific*30 + generic*10
+	if matchedSpecific > 3 {
+		matchedSpecific = 3
+	}
+	if genericMatched > 2 {
+		genericMatched = 2
+	}
+	score += matchedSpecific*30 + genericMatched*10
 	if fp.ServiceName != "" {
 		if fp.Port > 0 && s.servicePorts[fmt.Sprintf("%s:%d", fp.ServiceName, fp.Port)] {
 			score += 15
@@ -867,18 +970,47 @@ func scorePlaybookFingerprint(fp PlaybookFingerprint, s playbookSignals) int {
 	if fp.PageTitle != "" && s.titles[fp.PageTitle] {
 		score += 10
 	}
-	if score < 40 || !strong {
-		return 0
-	}
 	return score
 }
 
-func playbookSuccessRate(p *Playbook) float64 {
-	total := p.Successes + p.Failures
-	if total == 0 {
-		return 0
+// AssetPlaybookFingerprint 把一条资产记录投影成匹配指纹（与扫描入库共用字段）。
+func AssetPlaybookFingerprint(a *Asset) PlaybookFingerprint {
+	if a == nil {
+		return PlaybookFingerprint{}
 	}
-	return float64(p.Successes) / float64(total)
+	port := 0
+	if a.Port != nil {
+		port = *a.Port
+	}
+	return PlaybookFingerprint{
+		Technologies: a.Technologies, FaviconMMH3: a.FaviconMMH3, ServiceName: a.ServiceName,
+		Port: port, PageTitle: a.PageTitle,
+	}.Normalize()
+}
+
+// StrictPlaybookMatch 是严格指纹兼容性判定（自动验证、清理校验共用）：
+// 卡片 favicon 若存在必须一致；否则必须覆盖卡片全部鉴别性技术；纯通用标签不匹配。
+func StrictPlaybookMatch(card, target PlaybookFingerprint) bool {
+	return scorePlaybookFingerprint(card.Normalize(), signalsFromFingerprint(target)) > 0
+}
+
+// playbookSmoothedSuccessRate 是带先验的平滑成功率：0 次反馈落在 0.5（未知但不算坏），
+// 1 次成功/失败也不会极端跳到 1/0；多张卡比较时比裸成功率更稳，避免"只成功过一次"
+// 压过"稳定成功 10 次"的卡。
+func playbookSmoothedSuccessRate(p *Playbook) float64 {
+	return (float64(p.Successes) + 1) / (float64(p.Successes+p.Failures) + 2)
+}
+
+func playbookConfidenceWeight(c string) int {
+	switch NormalizeConfidence(c) {
+	case ConfidenceHigh:
+		return 3
+	case ConfidenceMedium:
+		return 2
+	case ConfidenceLow:
+		return 1
+	}
+	return 2
 }
 
 func playbookMatchBefore(a, b PlaybookMatch) bool {
@@ -890,7 +1022,10 @@ func playbookMatchBefore(a, b PlaybookMatch) bool {
 	if ea != eb {
 		return ea
 	}
-	ra, rb := playbookSuccessRate(&a.Playbook), playbookSuccessRate(&b.Playbook)
+	if ca, cb := playbookConfidenceWeight(a.Confidence), playbookConfidenceWeight(b.Confidence); ca != cb {
+		return ca > cb
+	}
+	ra, rb := playbookSmoothedSuccessRate(&a.Playbook), playbookSmoothedSuccessRate(&b.Playbook)
 	if ra != rb {
 		return ra > rb
 	}
@@ -902,6 +1037,9 @@ func playbookMatchBefore(a, b PlaybookMatch) bool {
 		return true
 	case va == nil && vb != nil:
 		return false
+	}
+	if a.Revision != b.Revision {
+		return a.Revision > b.Revision
 	}
 	return a.UpdatedAt.After(b.UpdatedAt)
 }
@@ -1005,7 +1143,7 @@ func (s *AssetStore) MatchTechniquePlaybooks(barriers []string, q string, techno
 				if !wantTechs[t] {
 					continue
 				}
-				if genericTechnologies[t] {
+				if isGenericTechKey(matchTechKey(t)) {
 					score += 5
 				} else {
 					score += 15

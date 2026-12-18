@@ -65,6 +65,9 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
     attackChainContinuation,
     savingAttackChain,
     toggleAttackChainContinuation,
+    playbookAutoValidation,
+    savingPlaybookAutoValidation,
+    togglePlaybookAutoValidation,
     emptyReportPatrol,
     savingEmptyReportPatrol,
     toggleEmptyReportPatrol,
@@ -555,6 +558,33 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
               ：评估这个发现能否推进到影响面（利用、提权、横向、读取数据）。
               <br />它<strong>不会创建意图、不会设完成门、不会限制队列</strong>——派不派下一跳仍由 planner
               按黑板自由决定。已有意图覆盖或只是版本线索时，提示会明确要求不要重复探测。
+            </>
+          }
+        />
+      </SubBlock>
+
+      <SubBlock title="自动打法指纹验证（打法库复用）" icon={<RadarIcon className="size-4 text-muted-foreground" />}>
+        <SwitchRow
+          id="playbook-auto-validation"
+          describedBy="playbook-auto-validation-description"
+          label={
+            playbookAutoValidation
+              ? "已开启（默认）· 指纹严格命中后自动建验证意图，验证结果回流打法库"
+              : "已关闭 · 不自动创建/派发验证意图；手动 lookup_playbooks 与反馈仍可用"
+          }
+          checked={playbookAutoValidation}
+          disabled={!loaded || savingPlaybookAutoValidation}
+          onChange={togglePlaybookAutoValidation}
+          hint={
+            <>
+              开启后，任务内资产指纹与活跃打法卡<strong>严格匹配</strong>（卡片 favicon 必须一致；无
+              favicon 时卡片的鉴别性技术必须全部被覆盖；通用平台标签/端口/标题不能单独过线）时，平台会为每张命中卡
+              创建一条独立的 <code>playbook_validation</code> 意图，由 worker 验证并回报
+              worked / failed / inconclusive / not_applicable。
+              <br />
+              自动验证使用<strong>独立小配额</strong>（最多占 max(1, workers/3) 个运行槽位，不占自主探索
+              soft/hard cap，也不会因队列里只有验证意图而跳过首轮 Planner）；关闭后队列中未派发的验证意图不再被领取，
+              已结束结果与手动查打法库不受影响。
             </>
           }
         />

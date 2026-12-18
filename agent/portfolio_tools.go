@@ -57,6 +57,9 @@ type frontierBudgetInfo struct {
 	HardCap        int    `json:"hard_cap"`
 	Overloaded     bool   `json:"overloaded"`
 	AtHardCap      bool   `json:"at_hard_cap"`
+	// 自动打法验证单独计数：不占探索 soft/hard cap，但确实占用 worker 槽位。
+	ValidationRunning   int `json:"validation_running"`
+	ValidationClaimable int `json:"validation_claimable"`
 	// 广度状态：reserve 来自调度器同一常量；deficit=1 表示有并发容量但只有
 	// 一条活跃路线，Planner 应补一条本质不同的 route/mechanism 方向。
 	BreadthReserve       int    `json:"breadth_reserve"`
@@ -187,13 +190,16 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	if err != nil {
 		return info, err
 	}
-	info.Claimable = snap.Claimable
+	_, exploreClaimable := snap.ExploreWorkCounts()
+	info.Claimable = exploreClaimable
 	info.OpenTotal = snap.Open
 	info.Running = snap.Running
-	info.IdleWorkers = computeIdleWorkers(info.Workers, snap.Running, snap.Claimable)
-	info.StandbyDeficit = computeStandbyDeficit(info.Workers, snap.Running, snap.Claimable, info.StandbyTarget)
-	info.Overloaded = snap.Claimable >= softCap
-	info.AtHardCap = snap.Claimable >= hardCap
+	info.ValidationRunning = snap.ValidationRunning
+	info.ValidationClaimable = snap.ValidationClaimable
+	info.IdleWorkers = computeIdleWorkers(info.Workers, snap.Running, exploreClaimable)
+	info.StandbyDeficit = computeStandbyDeficit(info.Workers, snap.Running, exploreClaimable, info.StandbyTarget)
+	info.Overloaded = exploreClaimable >= softCap
+	info.AtHardCap = exploreClaimable >= hardCap
 	if parked, perr := t.ts.CountDeferredParkedIntents(); perr == nil {
 		info.PausedDeferred = parked
 	}
@@ -275,6 +281,8 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		"hard_cap":                b.HardCap,
 		"overloaded":              b.Overloaded,
 		"at_hard_cap":             b.AtHardCap,
+		"validation_running":      b.ValidationRunning,
+		"validation_claimable":    b.ValidationClaimable,
 		"breadth_reserve":         b.BreadthReserve,
 		"breadth_live_routes":     b.BreadthLiveRoutes,
 		"breadth_dominant_route":  b.BreadthDominantRoute,

@@ -160,7 +160,7 @@ func (t *ToolSet) playbookValidationBrief(playbookID int64) string {
 	}
 	total := p.Successes + p.Failures
 	label := fmt.Sprintf("[打法 #%d]", p.ID)
-	guard := "本意图由平台在目标指纹确认后自动触发。下面这张卡片是同类指纹目标上验证过的打法，**先确认确实是同一族**（同产品/同版本/同入口形态/同障碍）再按步骤实际触发；不是同一族就停止并回报 failed/inconclusive，不要硬套——套错比不套更贵，历史命中不是漏洞结论。"
+	guard := "本意图由平台在目标指纹确认后自动触发。下面这张卡片是同类指纹目标上验证过的打法，**先确认确实是同一族**（同产品/同版本/同入口形态/同障碍）再按步骤实际触发；不是同一族就停止并回报 not_applicable/inconclusive，不要硬套——套错比不套更贵，历史命中不是漏洞结论。"
 	if db.NormalizePlaybookCardKind(p.CardKind) == db.PlaybookCardTechnique {
 		label = fmt.Sprintf("[技巧 #%d]", p.ID)
 		guard = "本意图由平台在目标指纹确认后自动触发。下面这张是同类场景下的**过程技巧卡**（不是完整利用链）。先核对当前障碍/指纹/现象是否一致，再按步骤实际验证；不要把局部绕过当成已打穿的完整打法，也不要把历史命中当成当前目标必然有洞。"
@@ -175,7 +175,7 @@ func (t *ToolSet) playbookValidationBrief(playbookID int64) string {
 	}
 	return "\n\n【命中打法自动验证（代码持有守则）】\n" + guard + "\n" +
 		FenceUntrusted("打法卡片", body) +
-		fmt.Sprintf("\n本意图的验证对象就是打法 #%d。完成后**必须**调用 record_playbook_feedback(playbook_id=%d, outcome=\"worked\"|\"failed\"|\"inconclusive\", note=...)：worked=按卡片在当前资产复现/验证成功；failed=确认不适用或被拦；inconclusive=未试成/无法判断；note 写清目标差异或失败原因。若实测打出漏洞或可复用局部技巧，仍照常用 report_finding / record_technique 上报；若卡片步骤被截断，可用 lookup_playbooks(playbook_id=%d) 取完整内容。", p.ID, p.ID, p.ID)
+		fmt.Sprintf("\n本意图的验证对象就是打法 #%d。完成后**必须**调用 record_playbook_feedback(playbook_id=%d, outcome=\"worked\"|\"failed\"|\"inconclusive\"|\"not_applicable\", note=...)：worked=按卡片在当前资产验证成功；failed=同族目标上验证失败/被拦（说明打法可能过期或需修正）；inconclusive=未试成/环境阻塞无法判断；not_applicable=目标与卡片不同族（版本/入口/障碍等前置不匹配）——不要把不适用记成 failed。note 写清目标差异或失败原因。若实测打出漏洞或可复用局部技巧，仍照常用 report_finding / record_technique 上报；若卡片步骤被截断，可用 lookup_playbooks(playbook_id=%d) 取完整内容。", p.ID, p.ID, p.ID)
 }
 
 // playbookBriefForIntent 在领取意图时**主动推送**命中的同族打法。
@@ -234,7 +234,7 @@ func (t *ToolSet) playbookBriefForIntent(intent *db.Node) string {
 	body := head + "\n" + clipBlock(m.Steps, playbookBriefStepsRunes)
 	return "\n\n【同族打法（代码持有守则）】\n" + guard + "\n" + index.String() + "\n" +
 		FenceUntrusted("当前优先打法卡片", body) +
-		"\n先按上面最强的卡片验证；其余命中卡不要在当前意图里逐张硬套——系统会按命中卡片生成各自的自动验证意图，或用 lookup_playbooks 取完整步骤后再派。每验证一张都要用 record_playbook_feedback 回报 worked/failed/inconclusive（带 playbook_id），卡片靠成功率排序。"
+		"\n先按上面最强的卡片验证；其余命中卡不要在当前意图里逐张硬套——系统会按命中卡片生成各自的自动验证意图，或用 lookup_playbooks 取完整步骤后再派。每验证一张都要用 record_playbook_feedback 回报 worked/failed/inconclusive/not_applicable（带 playbook_id），卡片靠成功率与置信度排序。"
 }
 
 // lookupPlaybooks 按资产 id 或指纹检索匹配的历史打法，并可按障碍/关键词检索过程技巧卡。
@@ -379,7 +379,7 @@ func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 				"fingerprint": fp, "matches": matches, "count": len(matches),
 				"technique_matches": techniqueMatches, "technique_count": len(techniqueMatches),
 				"note": "匹配只是先验：先确认目标指纹/障碍与卡片一致，再按 steps 实际验证（完整打法 exploit 与过程技巧 technique 分开看）；" +
-					"验证后用 record_playbook_feedback 回报 worked/failed/inconclusive。空结果不代表目标安全。",
+					"验证后用 record_playbook_feedback 回报 worked/failed/inconclusive/not_applicable。空结果不代表目标安全。",
 			}
 			if len(barriers) > 0 {
 				out["barriers"] = barriers
@@ -617,12 +617,12 @@ func (t *ToolSet) recordTechnique() actool.CoreTool {
 // recordPlaybookFeedback 记录一次实战反馈。
 func (t *ToolSet) recordPlaybookFeedback() actool.CoreTool {
 	return writeTool("record_playbook_feedback",
-		"回报一条打法在本次目标上的实战结果：worked（按它打通/验证成功）、failed（不适用或被拦）、inconclusive（没试成/无法判断）。\n"+
-			"成功会刷新卡片的「最近验证」并抬升排序；失败会降低成功率——打法库靠它越用越准。note 写清目标差异或失败原因。",
+		"回报一条打法在本次目标上的实战结果：worked（按它打通/验证成功）、failed（同族目标上验证失败或被拦，说明打法可能过期/需修正）、inconclusive（没试成/环境阻塞，无法判断）、not_applicable（目标与卡片不同族，版本/入口/障碍等前置不匹配——不要记成 failed）。\n"+
+			"worked 会刷新卡片的「最近验证」并抬升排序；failed 才计入失败率；inconclusive/not_applicable 只留痕，不污染成功率。note 写清目标差异或失败原因。",
 		obj(map[string]any{
 			"playbook_id": idp("打法 id（lookup_playbooks 返回）"),
-			"outcome":     str("worked | failed | inconclusive"),
-			"note":        str("一句话：本次怎么用的、结果差异/失败原因（例如「WAF 拦了原 payload，换成编码后成功」）"),
+			"outcome":     str("worked | failed | inconclusive | not_applicable"),
+			"note":        str("一句话：本次怎么用的、结果差异/失败原因（例如「WAF 拦了原 payload，换成编码后成功」；不同族写清版本/入口差异）"),
 		}, "playbook_id", "outcome"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {

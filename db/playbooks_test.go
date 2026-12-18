@@ -186,8 +186,12 @@ func TestPlaybookFeedbackAndStatus(t *testing.T) {
 	if _, err := as.RecordPlaybookFeedback(p.ID, "failed", "WAF 拦了"); err != nil {
 		t.Fatal(err)
 	}
+	// not_applicable = 不同族/前置不匹配：只留痕，不计入失败率，避免误配污染排序。
+	if _, err := as.RecordPlaybookFeedback(p.ID, "not_applicable", "版本/入口不同族"); err != nil {
+		t.Fatal(err)
+	}
 	got, _ := as.GetPlaybook(p.ID)
-	if got.Successes != 1 || got.Failures != 1 || got.LastOutcome != "failed" || got.LastVerifiedAt == nil {
+	if got.Successes != 1 || got.Failures != 1 || got.LastOutcome != "not_applicable" || got.LastVerifiedAt == nil {
 		t.Fatalf("反馈计数不对：%+v", got)
 	}
 	if _, err := as.SetPlaybookStatus(p.ID, PlaybookStatusDeprecated, ""); err == nil {

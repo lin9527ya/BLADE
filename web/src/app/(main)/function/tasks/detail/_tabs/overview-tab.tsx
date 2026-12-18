@@ -255,8 +255,19 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
   const totalIntents = intentStates
     ? Object.entries(intentStates).reduce((n, [state, count]) => (state === "deleted" ? n : n + count), 0)
     : intents.filter((i) => i.state !== "deleted").length;
-  const totalOpen = stats?.claimable_intents ?? open.length;
+  const totalOpen = stats?.explore_claimable_intents ?? stats?.claimable_intents ?? open.length;
   const totalRunning = stats?.intent_states?.running ?? running.length;
+  const validationRunning = stats?.validation_running_intents ?? 0;
+  const validationQueued = stats?.validation_claimable_intents ?? 0;
+  const validationCap = stats?.validation_concurrency_cap ?? 0;
+  const validationStates = stats?.playbook_validation_intent_states ?? {};
+  const validationTotal = Object.entries(validationStates).reduce(
+    (n, [state, count]) => (state === "deleted" ? n : n + count),
+    0,
+  );
+  const validationDone = "done" in validationStates || "negative" in validationStates
+    ? (validationStates.done ?? 0) + (validationStates.negative ?? 0)
+    : 0;
   const totalBlocked = stats?.intent_states?.blocked ?? blocked.length;
   const totalExhausted = stats?.intent_states?.exhausted ?? intents.filter((i) => i.state === "exhausted").length;
   const totalStopped = stats?.intent_states?.stopped ?? intents.filter((i) => i.state === "stopped").length;
@@ -1313,6 +1324,16 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
               </div>
             </div>
           ) : null}
+          {validationTotal > 0 && (
+            <div className="col-span-2 border-t pt-2 text-xs sm:col-span-4">
+              <span className="text-muted-foreground">自动打法指纹验证（独立配额，不占探索上限）：</span>
+              运行中 <strong className="tabular-nums">{validationRunning}</strong>
+              {validationCap > 0 ? ` / 上限 ${validationCap}` : ""} · 待验证{" "}
+              <strong className="tabular-nums">{validationQueued}</strong> · 已结束{" "}
+              <strong className="tabular-nums">{validationDone}</strong> · 共{" "}
+              <strong className="tabular-nums">{validationTotal}</strong>
+            </div>
+          )}
         </CardContent>
       </Card>
 

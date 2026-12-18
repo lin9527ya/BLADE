@@ -70,6 +70,15 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	if snap, err := t.Store.IntentDispatchSnapshot(); err == nil {
 		out["blocked_open_intents"] = snap.Blocked
 		out["strict_blocked_intents"] = snap.Blocked
+		// 自动打法验证独立队列：与普通探索分开暴露占用槽位/待验证数量。
+		out["explore_claimable_intents"] = snap.ExploreClaimable
+		out["validation_open_intents"] = snap.ValidationOpen
+		out["validation_claimable_intents"] = snap.ValidationClaimable
+		out["validation_running_intents"] = snap.ValidationRunning
+		out["validation_concurrency_cap"] = db.PlaybookValidationConcurrencyCap(s.engine.taskConcurrencyLimit(t))
+		if states, serr := t.Store.PlaybookValidationIntentStates(); serr == nil && len(states) > 0 {
+			out["playbook_validation_intent_states"] = states
+		}
 		if snap.Blocked > 0 {
 			if blocked, berr := t.Store.ListBlockedOpenIntents(20); berr == nil {
 				out["blocked_intents"] = blocked
