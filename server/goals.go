@@ -36,6 +36,9 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
 	}
+	// 若任务创建时范围内已有带指纹的资产，立即按命中打法自动生成验证意图；
+	// 不等首轮 Planner 决定是否要「顺手」派单。
+	s.seedPlaybookValidationsForTask(t)
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s 启动失败: %v", t.ID, err)

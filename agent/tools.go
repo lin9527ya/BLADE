@@ -364,6 +364,10 @@ type WriteCounts struct {
 	Detections  int
 	Artifacts   int
 	Footprints  int
+	// PlaybookFeedback 是本轮成功写入的打法实战反馈数（record_playbook_feedback 成功）。
+	// 自动触发的打法验证意图可能只回报 worked/failed/inconclusive 而不产生事实/漏洞；
+	// 计进 Total 让它按正常完成结算，而不是被误判为 no_output 反复重派。
+	PlaybookFeedback int
 	// ValidationAssets 是本轮"验证产出"锚定到的资产 id 集合（事实/发现/战果/
 	// 检测/遗留物）。verify 意图绑定了多个资产时，引擎据此记录它实际验证了哪些，
 	// 覆盖矩阵不再把没验证过的资产算成已测。
@@ -409,13 +413,17 @@ func (w WriteCounts) ValidationTotal() int {
 // Total is every node persisted this run, regardless of kind — the
 // "explored but persisted nothing" signal (Total == 0).
 func (w WriteCounts) Total() int {
-	return w.Facts + w.Assets + w.Findings + w.Footholds + w.Credentials + w.Detections + w.Artifacts + w.Footprints
+	return w.Facts + w.Assets + w.Findings + w.Footholds + w.Credentials + w.Detections + w.Artifacts + w.Footprints + w.PlaybookFeedback
 }
 
 // String renders the per-kind breakdown for logs, e.g. "事实1 资产25 漏洞0 据点1 凭据2".
 func (w WriteCounts) String() string {
-	return fmt.Sprintf("事实%d 资产%d 漏洞%d 据点%d 凭据%d 检测%d 遗留物%d 痕迹%d",
+	s := fmt.Sprintf("事实%d 资产%d 漏洞%d 据点%d 凭据%d 检测%d 遗留物%d 痕迹%d",
 		w.Facts, w.Assets, w.Findings, w.Footholds, w.Credentials, w.Detections, w.Artifacts, w.Footprints)
+	if w.PlaybookFeedback > 0 {
+		s += fmt.Sprintf(" 打法反馈%d", w.PlaybookFeedback)
+	}
+	return s
 }
 
 // Writes reports what this run wrote back, split by node kind (so the engine can
@@ -1241,15 +1249,11 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	// 与上面公司知识的分工：那个按客户、这个是跨客户的**指纹匹配**；同样只作先验——
 	// 历史命中不等于目标有洞，动手前仍要确认指纹一致并实际触发。
 	if t.as != nil && t.taskID > 0 {
-		if matches, err := t.as.MatchPlaybooksForTask(t.taskID, 3); err == nil && len(matches) > 0 {
-			lines := make([]string, 0, len(matches))
-			for _, m := range matches {
-				lines = append(lines, renderPlaybookLine(m))
-			}
+		if lines := t.playbookLines(); len(lines) > 0 {
 			out["matching_playbooks"] = lines
-			out["matching_playbooks_note"] = "以上是历史沉淀的同类完整打法（exploit）与过程技巧（technique，标 [技巧]）卡片（全局指纹库，只读）。" +
-				"先确认目标指纹/障碍与卡片一致，再用 lookup_playbooks 取步骤快速验证（查绕过技巧可传 barriers/q）；" +
-				"历史命中不代表目标一定有洞，仍要实际触发；技巧卡不是完整利用链。用完用 record_playbook_feedback 回报 worked/failed。"
+			out["matching_playbooks_note"] = "以上是历史沉淀的同类完整打法（exploit）与过程技巧（technique，标 [技巧]）卡片索引（全局指纹库，只读；按指纹匹配强度排序，命中多少就按字符预算尽量展开，溢出时用 lookup_playbooks 取全部）。" +
+				"平台会在目标指纹确认后为每张命中卡自动创建验证意图；普通意图先按最强卡片或 lookup_playbooks 取步骤快速验证（查绕过技巧可传 barriers/q）。" +
+				"先确认目标指纹/障碍与卡片一致；历史命中不代表目标一定有洞，仍要实际触发；技巧卡不是完整利用链。验证后用 record_playbook_feedback 回报 worked/failed。"
 		}
 	}
 	// CVE 库：按本任务范围内资产的指纹/产品/版本匹配。与打法库一样是**线索**，

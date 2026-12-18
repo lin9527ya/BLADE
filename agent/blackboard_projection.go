@@ -120,15 +120,11 @@ func (t *ToolSet) populatePriorKnowledge(out map[string]any) {
 			"它们不代表本任务已测过——本任务的进度仍以本任务图为准。"
 	}
 	if t.as != nil && t.taskID > 0 {
-		if matches, err := t.as.MatchPlaybooksForTask(t.taskID, 3); err == nil && len(matches) > 0 {
-			lines := make([]string, 0, len(matches))
-			for _, m := range matches {
-				lines = append(lines, renderPlaybookLine(m))
-			}
+		if lines := t.playbookLines(); len(lines) > 0 {
 			out["matching_playbooks"] = lines
-			out["matching_playbooks_note"] = "以上是历史沉淀的同类完整打法（exploit）与过程技巧（technique，标 [技巧]）卡片（全局指纹库，只读）。" +
-				"先确认目标指纹/障碍与卡片一致，再用 lookup_playbooks 取步骤快速验证（查绕过技巧可传 barriers/q）；" +
-				"历史命中不代表目标一定有洞，仍要实际触发；技巧卡不是完整利用链。用完用 record_playbook_feedback 回报 worked/failed。"
+			out["matching_playbooks_note"] = "以上是历史沉淀的同类完整打法（exploit）与过程技巧（technique，标 [技巧]）卡片索引（全局指纹库，只读；按指纹匹配强度排序，命中多少就按字符预算尽量展开，溢出时用 lookup_playbooks 取全部）。" +
+				"平台会在目标指纹确认后为每张命中卡自动创建验证意图；普通意图先按最强卡片或 lookup_playbooks 取步骤快速验证（查绕过技巧可传 barriers/q）。" +
+				"先确认目标指纹/障碍与卡片一致；历史命中不代表目标一定有洞，仍要实际触发；技巧卡不是完整利用链。验证后用 record_playbook_feedback 回报 worked/failed。"
 		}
 		if matches, err := t.as.MatchCVEsForTask(t.taskID, 3); err == nil && len(matches) > 0 {
 			lines := make([]string, 0, len(matches))

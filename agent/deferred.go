@@ -95,7 +95,6 @@ var workerDeferredTools = []string{
 	"mark_footprint_cleaned",
 	"mark_footprint_not_found",
 	"mark_artifact_cleared",
-	"record_playbook_feedback",
 	"ad_paths",
 	"opsec_notes",
 	"list_footprints",

@@ -751,6 +751,12 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 				n = 1
 			}
 			eb.WriteString(fmt.Sprintf("\n- 初始队列算力未满（尚有 %d 个空闲 Worker 槽位）：请依据下方态势补充相互独立的平行探索方向，尽量用满全部并发 Worker。", n))
+		case "playbook_validation":
+			detail := strings.TrimSpace(ev.Detail)
+			if detail == "" {
+				detail = "平台已按已确认的目标指纹创建命中打法验证意图"
+			}
+			eb.WriteString("\n- 【自动触发命中打法验证】" + detail + "。这些意图已按资产指纹自动写入队列（每张命中卡一条），请让 worker 按卡片步骤验证，不要重复 add_intent；worker 验证后必须用 record_playbook_feedback 回报 worked/failed/inconclusive。")
 		case "requeued":
 			// 退回 open ≠ 完成：它仍会被 worker 领取续跑。旧版在这里也发 "done"，
 			// planner 会去取一个并不存在的输出结论，误以为这条已经做完。
@@ -1328,6 +1334,18 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		t.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
 	}
 	wireToolSet(tsx)
+	// 指纹一旦在任务范围内确认（新资产/更新指纹后的任意 Planner 唤醒），就把当前
+	// 所有命中的活跃打法逐卡转成高优先验证意图；不设「只取前 2 张」的小窗口，去重由
+	// EnsurePlaybookValidationIntent 按 (task, playbook) 保证。创建后本轮就能在态势
+	// 里看到并直接放行给 worker，同时给模型一条明确的自动触发说明避免重复派单。
+	if seeded, serr := SeedPlaybookValidationIntents(ts, as, taskID); serr != nil {
+		log.Printf("[planner] task %d 自动创建打法验证意图失败: %v", taskID, serr)
+	} else if detail, n := playbookValidationSeedSummary(seeded); n > 0 {
+		triggers = append(triggers, TriggerEvent{Kind: "playbook_validation", Detail: detail, Count: n})
+		if p.notifyWorkers != nil {
+			p.notifyWorkers()
+		}
+	}
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), actool.DefaultTools()...)
@@ -2022,7 +2040,7 @@ func TriggerPriority(kind string) int {
 		return 3
 	// race_won：赛马已决出，同组兄弟被取消——这是结论级事件（等同 finding 的信息量），
 	// 立即可唤醒并入档，不必等下一批。
-	case "capability_fact", "lead_fact", "proposal", "foothold", "credential", "supersede", "wake":
+	case "capability_fact", "lead_fact", "proposal", "foothold", "credential", "supersede", "wake", "playbook_validation":
 		return 2
 	// wake：休眠意图的前置刚被满足、已转回 open。比普通 fact 重要（它解锁了
 	// 一条已经写好的方向），但不必立即打断——mid 去抖即可，worker 侧另有 NotifyWorkers。

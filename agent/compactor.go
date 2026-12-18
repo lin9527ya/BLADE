@@ -915,8 +915,8 @@ func usedLootSet(ts *db.ExplorationStore, groups ...[]*db.Node) map[int64]bool {
 	return used
 }
 
-// renderPlaybookSection 渲染"本任务指纹命中的历史打法"（≤2 行）。与 graph_overview 的
-// matching_playbooks 同一份数据、更小的窗口——索引每个请求都发一次。
+// renderPlaybookSection 渲染"本任务指纹命中的历史打法"（按字符预算展开，不再固定 ≤2 行）。
+// 与 graph_overview 的 matching_playbooks 同一份数据；索引每个请求都发一次，靠预算控体积。
 func renderPlaybookSection(lines []string) string {
 	if len(lines) == 0 {
 		return ""

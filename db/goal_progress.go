@@ -731,6 +731,8 @@ func (s *ExplorationStore) CountLiveUnlinkedDeclared() (int, error) {
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes n
 WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state IN ('open','running')
   AND COALESCE(n.payload->>'goal_unlinked_reason','') <> 'cleanup'
+  -- 平台按已确认指纹自动生成的打法验证意图是独立自动队列，不占 Planner 的无目标探索配额。
+  AND COALESCE(n.payload->>'intent_kind','') <> 'playbook_validation'
   AND NOT EXISTS (
     SELECT 1 FROM exploration_edges e
     JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'

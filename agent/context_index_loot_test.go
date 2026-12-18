@@ -67,7 +67,7 @@ func TestContextIndexCredentialNeverLeaksSecret(t *testing.T) {
 	}
 }
 
-// 打法命中段：≤2 行、单行截断，并写明"先确认指纹"的定性——它是先验不是结论。
+// 打法命中段：按字符预算展开（不再固定 ≤2 行）、单行截断，并写明"先确认指纹"的定性——它是先验不是结论。
 func TestRenderPlaybookSection(t *testing.T) {
 	if renderPlaybookSection(nil) != "" {
 		t.Fatal("没有命中时不该注入空段")

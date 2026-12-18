@@ -55,6 +55,9 @@ func (s *Server) attachTaskAssets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		task.NotifyUserAsset("更新任务资产范围")
+		if s.seedPlaybookValidationsForTask(task) > 0 {
+			task.NotifyWorkers()
+		}
 		writeJSON(w, http.StatusOK, mutation)
 		return
 	}
@@ -64,6 +67,9 @@ func (s *Server) attachTaskAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task.NotifyUserAsset("关联新资产到任务")
+	if s.seedPlaybookValidationsForTask(task) > 0 {
+		task.NotifyWorkers()
+	}
 	writeJSON(w, http.StatusOK, mutation)
 }
 

@@ -340,6 +340,9 @@ func (s *Server) assetImportApply(w http.ResponseWriter, r *http.Request) {
 	if plan.ParseErr != "" {
 		resp["parse_error"] = plan.ParseErr
 	}
+	if plan.TaskID > 0 && created+merged > 0 {
+		s.seedPlaybookValidationsForTaskID(plan.TaskID)
+	}
 	writeJSON(w, 200, resp)
 }
 

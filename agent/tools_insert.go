@@ -462,6 +462,15 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			if t.notifyAsset != nil && len(results) > 0 {
 				t.notifyAsset(fmt.Sprintf("insert_assets 新登记/更新 %d 个资产", len(results)))
 			}
+			// 指纹写入即自动触发命中打法验证：不等 Planner 下一轮、也不依赖模型记得
+			// 调 lookup_playbooks。按 (task, playbook) 原子去重，重复登记不会重复派发。
+			if len(results) > 0 {
+				if seeded, serr := SeedPlaybookValidationIntents(t.ts, t.as, t.taskID); serr != nil {
+					log.Printf("[insert_assets] 自动触发打法验证失败: %v", serr)
+				} else if _, created := playbookValidationSeedSummary(seeded); created > 0 && t.notifyWorkers != nil {
+					t.notifyWorkers()
+				}
+			}
 			return jsonResult(map[string]any{
 				"results": results,
 				"errors":  errs,

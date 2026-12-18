@@ -546,5 +546,8 @@ func (s *Server) insertAssets(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, result{Index: i, ID: id, Type: a.Type})
 	}
+	if req.TaskID > 0 && len(results) > 0 {
+		s.seedPlaybookValidationsForTaskID(req.TaskID)
+	}
 	writeJSON(w, 200, map[string]any{"results": results, "errors": errs})
 }

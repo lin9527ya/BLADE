@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	actool "github.com/lin9527ya/Norma/tool"
 	"github.com/lin9527ya/blade/db"
@@ -46,19 +47,46 @@ func fingerprintFromAssets(base db.PlaybookFingerprint, assets []*db.Asset) db.P
 	return fp.Normalize()
 }
 
-// playbookLines 给常驻索引用的一行式（≤2 行；空 = 不注入）。与 graph_overview 的
-// matching_playbooks 同一份匹配，只是窗口更小——索引每次请求都可能重算（3 秒 TTL）。
+const (
+	// 常驻上下文/Worker 启动提示里的打法索引按字符预算展开，而不是只读固定 2 张卡：
+	// 打法库会随任务增长，命中多少就尽量展示多少；超出预算时由模型用 lookup_playbooks
+	// 按资产/指纹/limit 继续翻。
+	playbookIndexMaxRunes      = 6000
+	playbookBriefMaxRunes      = 3000
+	playbookBriefStepsRunes    = 6000
+	playbookBriefEvidenceRunes = 1500
+)
+
+// playbookLines 给常驻索引用的一行式（空 = 不注入）。不再固定只取 2 张：命中
+// 多少张就按渲染预算尽量展开，给规划者/worker 一个随库增长的可见索引。
 func (t *ToolSet) playbookLines() []string {
-	if t.as == nil || t.taskID <= 0 {
+	if t == nil || t.as == nil || t.taskID <= 0 {
 		return nil
 	}
-	matches, err := t.as.MatchPlaybooksForTask(t.taskID, 2)
+	matches, err := t.as.MatchPlaybooksForTask(t.taskID, 0)
 	if err != nil || len(matches) == 0 {
 		return nil
 	}
+	return renderPlaybookMatchLines(matches, playbookIndexMaxRunes)
+}
+
+// renderPlaybookMatchLines 把匹配列表压成带字符预算的紧凑行；放不下时追加一条
+// 可操作的溢出提示，而不是静默丢掉后面的卡片。
+func renderPlaybookMatchLines(matches []db.PlaybookMatch, maxRunes int) []string {
+	if len(matches) == 0 {
+		return nil
+	}
 	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		out = append(out, renderPlaybookLine(m))
+	used := 0
+	for i, m := range matches {
+		line := clipLine(renderPlaybookLine(m), 150)
+		cost := utf8.RuneCountInString(line) + 4
+		if len(out) > 0 && maxRunes > 0 && used+cost > maxRunes {
+			out = append(out, fmt.Sprintf("…另有 %d 张匹配打法/技巧未展开（共 %d 张）：用 lookup_playbooks(asset_id=<资产>, limit=%d) 查全部", len(matches)-i, len(matches), len(matches)))
+			break
+		}
+		out = append(out, line)
+		used += cost
 	}
 	return out
 }
@@ -104,18 +132,70 @@ func renderPlaybookLine(m db.PlaybookMatch) string {
 	return line
 }
 
-// playbookBriefForIntent 在领取意图时**主动推送**命中的同族打法完整步骤。
+// playbookIntentMeta 读取自动验证意图 payload 中的卡片锚点。
+func playbookIntentMeta(intent *db.Node) (intentKind string, playbookID int64) {
+	if intent == nil || len(intent.Payload) == 0 {
+		return "", 0
+	}
+	var p struct {
+		IntentKind string `json:"intent_kind"`
+		PlaybookID int64  `json:"playbook_id"`
+	}
+	if json.Unmarshal(intent.Payload, &p) != nil {
+		return "", 0
+	}
+	return strings.TrimSpace(p.IntentKind), p.PlaybookID
+}
+
+// playbookValidationBrief 为「平台按指纹命中自动触发」的验证意图定向加载卡片：
+// 直接给完整步骤（预算内）、明确必须回报 record_playbook_feedback，并把卡片 id
+// 固化为这次验证的反馈对象，避免 worker 验证完只写事实不回流统计。
+func (t *ToolSet) playbookValidationBrief(playbookID int64) string {
+	if playbookID <= 0 {
+		return "\n\n【自动打法验证（代码持有守则）】本意图缺少 playbook_id，无法加载对应打法；请直接结束本意图并说明。"
+	}
+	p, err := t.as.GetPlaybook(playbookID)
+	if err != nil || p == nil || p.Status != db.PlaybookStatusActive {
+		return fmt.Sprintf("\n\n【自动打法验证（代码持有守则）】指定打法卡 #%d 已不存在或已废弃，本意图无需继续验证；请直接结束并说明。", playbookID)
+	}
+	total := p.Successes + p.Failures
+	label := fmt.Sprintf("[打法 #%d]", p.ID)
+	guard := "本意图由平台在目标指纹确认后自动触发。下面这张卡片是同类指纹目标上验证过的打法，**先确认确实是同一族**（同产品/同版本/同入口形态/同障碍）再按步骤实际触发；不是同一族就停止并回报 failed/inconclusive，不要硬套——套错比不套更贵，历史命中不是漏洞结论。"
+	if db.NormalizePlaybookCardKind(p.CardKind) == db.PlaybookCardTechnique {
+		label = fmt.Sprintf("[技巧 #%d]", p.ID)
+		guard = "本意图由平台在目标指纹确认后自动触发。下面这张是同类场景下的**过程技巧卡**（不是完整利用链）。先核对当前障碍/指纹/现象是否一致，再按步骤实际验证；不要把局部绕过当成已打穿的完整打法，也不要把历史命中当成当前目标必然有洞。"
+	}
+	head := fmt.Sprintf("%s %s（技术 %s · 成功 %d/%d）", label, clipKnowledge(p.Title, 80), p.TechniqueKey, p.Successes, total)
+	if len(p.Barriers) > 0 {
+		head = fmt.Sprintf("%s %s（技术 %s · 障碍 %s · 成功 %d/%d）", label, clipKnowledge(p.Title, 80), p.TechniqueKey, strings.Join(p.Barriers, "/"), p.Successes, total)
+	}
+	body := head + "\n" + clipBlock(p.Steps, playbookBriefStepsRunes)
+	if ev := strings.TrimSpace(p.Evidence); ev != "" {
+		body += "\n\n【原始证据（脱敏）】\n" + clipBlock(ev, playbookBriefEvidenceRunes)
+	}
+	return "\n\n【命中打法自动验证（代码持有守则）】\n" + guard + "\n" +
+		FenceUntrusted("打法卡片", body) +
+		fmt.Sprintf("\n本意图的验证对象就是打法 #%d。完成后**必须**调用 record_playbook_feedback(playbook_id=%d, outcome=\"worked\"|\"failed\"|\"inconclusive\", note=...)：worked=按卡片在当前资产复现/验证成功；failed=确认不适用或被拦；inconclusive=未试成/无法判断；note 写清目标差异或失败原因。若实测打出漏洞或可复用局部技巧，仍照常用 report_finding / record_technique 上报；若卡片步骤被截断，可用 lookup_playbooks(playbook_id=%d) 取完整内容。", p.ID, p.ID, p.ID)
+}
+
+// playbookBriefForIntent 在领取意图时**主动推送**命中的同族打法。
 //
-// 索引里只给 ≤2 行一句话（"别忘了历史打法"）；完整步骤要 worker 自己调 lookup_playbooks。
-// sapper 的战役复盘里，真正拉开差距的是"一道题验证出打法后主动广播给同族"——新 worker
-// 带着成熟打法进场，而不是从零摸索。推送点放在本次 run 的 user turn（不进系统提示），
-// 同一槽位跨意图复用时不会破坏前缀缓存。
+// 两条路径：
+//   - 自动触发的 playbook_validation 意图：定向加载显式 playbook_id 的完整步骤，
+//     并强制以 record_playbook_feedback 回流结果（让同一指纹越打越聪明）。
+//   - 普通意图：按意图资产指纹列出**所有**命中卡片的紧凑索引（按字符预算裁剪），
+//     同时把最强一张的步骤作为立即进场起点；其余卡片由自动验证意图分别覆盖，
+//     不再固定只读 1–2 张卡。
 //
 // 卡片是**模型据别的目标写出来的**（可能夹带目标页面文字），因此整体进围栏；
-// "先确认同族"的守则是代码持有的，编辑默认正文删不掉。
+// "先确认同族"的守则由代码持有，编辑默认正文删不掉。
 func (t *ToolSet) playbookBriefForIntent(intent *db.Node) string {
-	if t.as == nil || intent == nil {
+	if t == nil || t.as == nil || intent == nil {
 		return ""
+	}
+	intentKind, pinnedPlaybookID := playbookIntentMeta(intent)
+	if pinnedPlaybookID > 0 || intentKind == PlaybookValidationIntentKind {
+		return t.playbookValidationBrief(pinnedPlaybookID)
 	}
 	ids := intentAssetIDs(intent)
 	if len(ids) == 0 {
@@ -129,7 +209,7 @@ func (t *ToolSet) playbookBriefForIntent(intent *db.Node) string {
 	if fp.Key() == (db.PlaybookFingerprint{}).Key() {
 		return "" // 资产上没有任何指纹可用：不推送，避免把无关卡片塞进每条意图
 	}
-	matches, err := t.as.MatchPlaybooks(fp, 1)
+	matches, err := t.as.MatchPlaybooks(fp, 0)
 	if err != nil || len(matches) == 0 {
 		return ""
 	}
@@ -145,10 +225,16 @@ func (t *ToolSet) playbookBriefForIntent(intent *db.Node) string {
 	if len(m.Barriers) > 0 {
 		head = fmt.Sprintf("%s %s（技术 %s · 障碍 %s · 成功 %d/%d）", label, clipKnowledge(m.Title, 80), m.TechniqueKey, strings.Join(m.Barriers, "/"), m.Successes, total)
 	}
-	body := head + "\n" + clipBlock(m.Steps, 1800)
-	return "\n\n【同族打法（代码持有守则）】\n" + guard + "\n" +
-		FenceUntrusted("打法卡片", body) +
-		"\n用完后用 record_playbook_feedback 回报 worked/failed/inconclusive（带 playbook_id），卡片靠成功率排序。"
+	indexLines := renderPlaybookMatchLines(matches, playbookBriefMaxRunes)
+	var index strings.Builder
+	index.WriteString("【同族打法索引（本意图资产指纹命中，按强度排序）】")
+	for _, line := range indexLines {
+		index.WriteString("\n  · " + line)
+	}
+	body := head + "\n" + clipBlock(m.Steps, playbookBriefStepsRunes)
+	return "\n\n【同族打法（代码持有守则）】\n" + guard + "\n" + index.String() + "\n" +
+		FenceUntrusted("当前优先打法卡片", body) +
+		"\n先按上面最强的卡片验证；其余命中卡不要在当前意图里逐张硬套——系统会按命中卡片生成各自的自动验证意图，或用 lookup_playbooks 取完整步骤后再派。每验证一张都要用 record_playbook_feedback 回报 worked/failed/inconclusive（带 playbook_id），卡片靠成功率排序。"
 }
 
 // lookupPlaybooks 按资产 id 或指纹检索匹配的历史打法，并可按障碍/关键词检索过程技巧卡。
@@ -160,6 +246,7 @@ func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 			"它是先验不是结论：历史打法命中不等于目标一定有洞/仍可绕过，仍要实际触发；完整打法（exploit）与过程技巧（technique）不要混用。",
 		obj(map[string]any{
 			"asset_id":     idp("资产 id（优先；平台从该资产读 technologies/favicon/port 等指纹）"),
+			"playbook_id":  idp("可选：按打法 id 直接取完整卡片（自动验证意图/已知卡片 id 时用）"),
 			"technologies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "技术栈（可选，如 [\"wordpress\",\"php\"]）"},
 			"favicon_mmh3": str("favicon MMH3 哈希（可选，最强信号）"),
 			"service_name": str("服务名（可选，如 http/https/ssh）"),
@@ -176,6 +263,7 @@ func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 			}
 			var a struct {
 				AssetID      json.RawMessage `json:"asset_id"`
+				PlaybookID   json.RawMessage `json:"playbook_id"`
 				Technologies []string        `json:"technologies"`
 				FaviconMMH3  string          `json:"favicon_mmh3"`
 				ServiceName  string          `json:"service_name"`
@@ -192,6 +280,21 @@ func (t *ToolSet) lookupPlaybooks() actool.CoreTool {
 			kindFilter := strings.ToLower(strings.TrimSpace(a.Kind))
 			if kindFilter != "" && kindFilter != db.PlaybookCardExploit && kindFilter != db.PlaybookCardTechnique {
 				return actool.Errorf("kind 只能是 exploit 或 technique"), nil
+			}
+			if pbID := pid(a.PlaybookID); pbID > 0 {
+				card, err := t.as.GetPlaybook(pbID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if card == nil || card.Status != db.PlaybookStatusActive {
+					return actool.Errorf(fmt.Sprintf("打法 #%d 不存在或已废弃", pbID)), nil
+				}
+				t.as.TouchPlaybookUses([]int64{pbID})
+				return jsonResult(map[string]any{
+					"fingerprint": card.Fingerprint, "matches": []db.PlaybookMatch{{Playbook: *card, Score: 0}}, "count": 1,
+					"technique_matches": []db.PlaybookMatch{}, "technique_count": 0,
+					"note": "按 playbook_id 直接返回的完整卡片；先在当前目标核对指纹/障碍一致再按 steps 验证，完成后用 record_playbook_feedback 回报结果。",
+				})
 			}
 			fp := db.PlaybookFingerprint{
 				Technologies: a.Technologies, FaviconMMH3: a.FaviconMMH3,
@@ -541,6 +644,7 @@ func (t *ToolSet) recordPlaybookFeedback() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			t.writes.PlaybookFeedback++
 			out := map[string]any{
 				"playbook_id": saved.ID, "outcome": saved.LastOutcome,
 				"successes": saved.Successes, "failures": saved.Failures,

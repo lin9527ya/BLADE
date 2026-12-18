@@ -318,7 +318,7 @@ export function PlaybooksPanel() {
       <PanelHeader
         icon={<BookOpenIcon />}
         title="打法库"
-        description="打穿目标或实测绕过 CDN/WAF/人机验证等技巧后自动沉淀；完整打法与过程技巧（[技巧]）分开展示，全局共享。下次遇到相同指纹/障碍时，规划者/worker 会看到并按需取步骤验证；worked/failed 反馈决定排序。"
+        description="打穿目标或实测绕过 CDN/WAF/人机验证等技巧后自动沉淀；完整打法与过程技巧（[技巧]）分开展示，全局共享。下次遇到相同指纹/障碍时，平台会自动为每张命中卡创建快速验证意图并由 worker 回报反馈，越打越准。"
         actions={
           <>
             <div className="relative w-48 sm:w-64">

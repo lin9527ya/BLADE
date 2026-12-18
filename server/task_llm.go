@@ -1352,6 +1352,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetNotifyWake(t.NotifyWake)
 	wk.SetNotifyRace(s.wireNotifyRace(t))
 	wk.SetNotifyAsset(t.NotifyAsset)
+	wk.SetNotifyWorkers(t.NotifyWorkers)
 	wk.SetProxyFunc(func() (string, string) { return s.m.ProxySnapshotForTask(t.ID) })
 	wk.SetCompactionLLM(compactorRuntime.compactionLLM)
 	wk.SetWebSearch(s.webSearchFor("worker"))

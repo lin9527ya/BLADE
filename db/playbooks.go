@@ -107,6 +107,15 @@ type PlaybookMatch struct {
 	Score int `json:"score"`
 }
 
+// PlaybookCandidate 是任务级匹配结果：除卡片本身外，还带本任务范围内命中的
+// 资产 id（按单资产匹配分排序，最多保留最强的若干个）和主资产标签，用于自动
+// 创建「按命中打法快速验证」意图时锚定具体资产。
+type PlaybookCandidate struct {
+	PlaybookMatch
+	AssetIDs     []int64 `json:"asset_ids,omitempty"`
+	PrimaryAsset string  `json:"primary_asset,omitempty"`
+}
+
 const (
 	PlaybookStatusActive     = "active"
 	PlaybookStatusDeprecated = "deprecated"
@@ -812,34 +821,17 @@ func signalsFromFingerprint(fp PlaybookFingerprint) playbookSignals {
 	return s
 }
 
-func signalsFromTask(tf TaskFingerprint) playbookSignals {
-	s := playbookSignals{
-		techs: map[string]bool{}, favicons: map[string]bool{}, services: map[string]bool{},
-		servicePorts: map[string]bool{}, titles: map[string]bool{},
-	}
-	for _, t := range tf.Technologies {
-		s.techs[strings.ToLower(t)] = true
-	}
-	for _, f := range tf.Favicons {
-		s.favicons[f] = true
-	}
-	for _, v := range tf.Services {
-		s.services[v] = true
-	}
-	for _, v := range tf.ServicePorts {
-		s.servicePorts[v] = true
-	}
-	for _, v := range tf.Titles {
-		s.titles[v] = true
-	}
-	return s
-}
-
 // scorePlaybook 返回匹配分；0 = 不匹配。规则见包注释与计划：
 // favicon 命中 100（强信号）；非通用技术每项 30（上限 90）、通用技术每项 10（上限 20）；
 // service+port 15 / 仅 service 5；标题完全相同 10。门槛 40 且必须有一个强信号。
 func scorePlaybook(p *Playbook, s playbookSignals) int {
-	fp := p.Fingerprint.Normalize()
+	if p == nil {
+		return 0
+	}
+	return scorePlaybookFingerprint(p.Fingerprint.Normalize(), s)
+}
+
+func scorePlaybookFingerprint(fp PlaybookFingerprint, s playbookSignals) int {
 	score := 0
 	strong := false
 	if fp.FaviconMMH3 != "" && s.favicons[fp.FaviconMMH3] {
@@ -889,38 +881,46 @@ func playbookSuccessRate(p *Playbook) float64 {
 	return float64(p.Successes) / float64(total)
 }
 
-func rankMatches(out []PlaybookMatch) {
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Score != out[j].Score {
-			return out[i].Score > out[j].Score
-		}
-		// 同分优先完整打法（exploit）；技巧卡不抢占完整链路的先验位置。
-		ei, ej := out[i].CardKind != PlaybookCardTechnique, out[j].CardKind != PlaybookCardTechnique
-		if ei != ej {
-			return ei
-		}
-		ri, rj := playbookSuccessRate(&out[i].Playbook), playbookSuccessRate(&out[j].Playbook)
-		if ri != rj {
-			return ri > rj
-		}
-		vi, vj := out[i].LastVerifiedAt, out[j].LastVerifiedAt
-		switch {
-		case vi != nil && vj != nil && !vi.Equal(*vj):
-			return vi.After(*vj)
-		case vi != nil && vj == nil:
-			return true
-		case vi == nil && vj != nil:
-			return false
-		}
-		return out[i].UpdatedAt.After(out[j].UpdatedAt)
-	})
+func playbookMatchBefore(a, b PlaybookMatch) bool {
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	// 同分优先完整打法（exploit）；技巧卡不抢占完整链路的先验位置。
+	ea, eb := a.CardKind != PlaybookCardTechnique, b.CardKind != PlaybookCardTechnique
+	if ea != eb {
+		return ea
+	}
+	ra, rb := playbookSuccessRate(&a.Playbook), playbookSuccessRate(&b.Playbook)
+	if ra != rb {
+		return ra > rb
+	}
+	va, vb := a.LastVerifiedAt, b.LastVerifiedAt
+	switch {
+	case va != nil && vb != nil && !va.Equal(*vb):
+		return va.After(*vb)
+	case va != nil && vb == nil:
+		return true
+	case va == nil && vb != nil:
+		return false
+	}
+	return a.UpdatedAt.After(b.UpdatedAt)
 }
 
-// loadActivePlaybooks 取活跃卡片用于内存打分。表是人工规模（千级以内），
+func rankMatches(out []PlaybookMatch) {
+	sort.SliceStable(out, func(i, j int) bool { return playbookMatchBefore(out[i], out[j]) })
+}
+
+// maxPlaybookMatchScan 是一次匹配最多扫描的活跃卡片数。打法库会随任务数增长，
+// 500 张的上限会让后来沉淀的卡片永远匹配不到；放到 5000 仍保留内存保护，但不再
+// 让增长中的库被一个小窗口悄悄截断。匹配本身的读取窗口（上下文索引等）另由
+// agent 侧按字符预算裁剪，不在此处按卡片数硬砍。
+const maxPlaybookMatchScan = 5000
+
+// loadActivePlaybooks 取活跃卡片用于内存打分。表是人工/任务累积规模（千级以内），
 // 打分放在 Go 里是为了让"为什么命中"可读、可测，而不是一条难调的 SQL。
 func (s *AssetStore) loadActivePlaybooks(limit int) ([]*Playbook, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 500
+	if limit <= 0 || limit > maxPlaybookMatchScan {
+		limit = maxPlaybookMatchScan
 	}
 	rows, err := s.db.Query(`SELECT `+playbookCols+` FROM attack_playbooks
 WHERE status='active' ORDER BY successes DESC, updated_at DESC LIMIT $1`, limit)
@@ -939,24 +939,22 @@ WHERE status='active' ORDER BY successes DESC, updated_at DESC LIMIT $1`, limit)
 	return out, rows.Err()
 }
 
-// MatchPlaybooks 按给定指纹匹配活跃卡片（lookup_playbooks 用）。
+// MatchPlaybooks 按给定指纹匹配活跃卡片（lookup_playbooks / 自动验证用）。
+// limit<=0 表示返回全部命中，不再用固定小上限截断；调用方需要上下文预算时自行裁剪。
 func (s *AssetStore) MatchPlaybooks(fp PlaybookFingerprint, limit int) ([]PlaybookMatch, error) {
-	if limit <= 0 {
-		limit = 3
-	}
-	cards, err := s.loadActivePlaybooks(500)
+	cards, err := s.loadActivePlaybooks(0)
 	if err != nil {
 		return nil, err
 	}
 	sig := signalsFromFingerprint(fp)
-	out := make([]PlaybookMatch, 0, 3)
+	out := make([]PlaybookMatch, 0, 8)
 	for _, p := range cards {
 		if score := scorePlaybook(p, sig); score > 0 {
 			out = append(out, PlaybookMatch{Playbook: *p, Score: score})
 		}
 	}
 	rankMatches(out)
-	if len(out) > limit {
+	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
@@ -986,7 +984,7 @@ func (s *AssetStore) MatchTechniquePlaybooks(barriers []string, q string, techno
 	for _, b := range wantBarriers {
 		wantBarrierSet[b] = true
 	}
-	cards, err := s.loadActivePlaybooks(500)
+	cards, err := s.loadActivePlaybooks(0)
 	if err != nil {
 		return nil, err
 	}
@@ -1050,29 +1048,138 @@ FROM attack_playbooks WHERE technique_key=$1 AND status=$2`, techniqueKey, Playb
 	return
 }
 
-// MatchPlaybooksForTask 用本任务范围内的指纹信号匹配（态势注入用）。
-func (s *AssetStore) MatchPlaybooksForTask(taskID int64, limit int) ([]PlaybookMatch, error) {
-	tf := s.TaskFingerprint(taskID)
-	if len(tf.Technologies) == 0 && len(tf.Favicons) == 0 && len(tf.Services) == 0 {
+// maxTaskPlaybookCandidateAssets 是自动验证意图锚定的单卡资产数量上限。卡片按
+// 单资产匹配分排序，只带走最强的一批资产，避免同一指纹出现在大量子域时把意图
+// payload 撑爆；其余同指纹资产仍会出现在任务范围内，worker 可通过 list_assets 查看。
+const maxTaskPlaybookCandidateAssets = 8
+
+type taskPlaybookAssetSignal struct {
+	id    int64
+	label string
+	sig   playbookSignals
+}
+
+// MatchPlaybooksForTaskCandidates 用本任务范围内**每台 service 资产的真实指纹**
+// 逐卡打分，返回卡片级候选和命中的资产 id 列表。与旧的 TaskFingerprint 聚合匹配
+// 相比，它要求卡片的强信号确实落在某一台资产上（不会因为 A 资产有技术栈、B 资产
+// 有端口就拼出跨资产假命中），同时给自动验证意图提供具体锚点。
+// limit<=0 返回全部命中卡片。
+func (s *AssetStore) MatchPlaybooksForTaskCandidates(taskID int64, limit int) ([]PlaybookCandidate, error) {
+	if taskID <= 0 {
 		return nil, nil
 	}
-	if limit <= 0 {
-		limit = 3
-	}
-	cards, err := s.loadActivePlaybooks(500)
+	rows, err := s.db.Query(`WITH `+scopeTargetCTE+`
+SELECT a.id, COALESCE(a.url,''), COALESCE(a.domain,''), COALESCE(a.ip,''),
+       COALESCE(array_to_json(a.technologies)::text,'[]'), COALESCE(a.favicon_mmh3,''),
+       COALESCE(a.service_name,''), COALESCE(a.port,0), COALESCE(a.page_title,'')
+FROM assets a
+WHERE a.type='service' AND a.id IN (SELECT id FROM target)
+ORDER BY a.last_seen DESC, a.id DESC
+LIMIT 2000`, taskID)
 	if err != nil {
 		return nil, err
 	}
-	sig := signalsFromTask(tf)
-	out := make([]PlaybookMatch, 0, 3)
-	for _, p := range cards {
-		if score := scorePlaybook(p, sig); score > 0 {
-			out = append(out, PlaybookMatch{Playbook: *p, Score: score})
+	defer rows.Close()
+	assets := make([]taskPlaybookAssetSignal, 0, 16)
+	for rows.Next() {
+		var (
+			id                          int64
+			rawURL, domain, ip, techRaw string
+			favicon, service, title     string
+			port                        int
+		)
+		if err := rows.Scan(&id, &rawURL, &domain, &ip, &techRaw, &favicon, &service, &port, &title); err != nil {
+			continue
 		}
+		var techs []string
+		_ = json.Unmarshal([]byte(techRaw), &techs)
+		fp := PlaybookFingerprint{
+			Technologies: techs, FaviconMMH3: favicon, ServiceName: service, Port: port, PageTitle: title,
+		}.Normalize()
+		label := strings.TrimSpace(rawURL)
+		if label == "" {
+			label = strings.TrimSpace(domain)
+		}
+		if label == "" {
+			label = strings.TrimSpace(ip)
+		}
+		if label == "" {
+			label = fmt.Sprintf("资产 #%d", id)
+		}
+		assets = append(assets, taskPlaybookAssetSignal{id: id, label: label, sig: signalsFromFingerprint(fp)})
 	}
-	rankMatches(out)
-	if len(out) > limit {
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(assets) == 0 {
+		return nil, nil
+	}
+	cards, err := s.loadActivePlaybooks(0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlaybookCandidate, 0, 8)
+	for _, p := range cards {
+		if p == nil {
+			continue
+		}
+		cardFp := p.Fingerprint.Normalize()
+		type scoredAsset struct {
+			id    int64
+			score int
+			label string
+		}
+		var hits []scoredAsset
+		for _, a := range assets {
+			if sc := scorePlaybookFingerprint(cardFp, a.sig); sc > 0 {
+				hits = append(hits, scoredAsset{id: a.id, score: sc, label: a.label})
+			}
+		}
+		if len(hits) == 0 {
+			continue
+		}
+		sort.SliceStable(hits, func(i, j int) bool {
+			if hits[i].score != hits[j].score {
+				return hits[i].score > hits[j].score
+			}
+			return hits[i].id < hits[j].id
+		})
+		maxIDs := len(hits)
+		if maxIDs > maxTaskPlaybookCandidateAssets {
+			maxIDs = maxTaskPlaybookCandidateAssets
+		}
+		ids := make([]int64, 0, maxIDs)
+		for _, h := range hits[:maxIDs] {
+			ids = append(ids, h.id)
+		}
+		out = append(out, PlaybookCandidate{
+			PlaybookMatch: PlaybookMatch{Playbook: *p, Score: hits[0].score},
+			AssetIDs:      ids,
+			PrimaryAsset:  hits[0].label,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return playbookMatchBefore(out[i].PlaybookMatch, out[j].PlaybookMatch)
+	})
+	if limit > 0 && len(out) > limit {
 		out = out[:limit]
+	}
+	return out, nil
+}
+
+// MatchPlaybooksForTask 用本任务范围内资产的真实指纹匹配（态势注入用）。
+// limit<=0 返回全部命中，避免"只读 2 张卡"把增长中的打法库截断。
+func (s *AssetStore) MatchPlaybooksForTask(taskID int64, limit int) ([]PlaybookMatch, error) {
+	candidates, err := s.MatchPlaybooksForTaskCandidates(taskID, 0)
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 && len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	out := make([]PlaybookMatch, 0, len(candidates))
+	for _, c := range candidates {
+		out = append(out, c.PlaybookMatch)
 	}
 	return out, nil
 }
