@@ -22,6 +22,8 @@ tags:
 
 ## 1. 安全解密与质量解包（二选一或联动）
 
+> 容器镜像仅预装 `killwxapkg`；`wedecode` / `unveilr` 为可选未预装工具，优先使用平台 `mobile_decompile_audit` 与 `killwxapkg`，确需时在任务工作区配置（勿写入只读 `skills/`）。
+
 1. **平台原生入口（推荐优先）**：直接调用 `mobile_decompile_audit` —— 自动校验防路径穿越、V1MMWX 解密并提取明文包至 `tasks/<id>/samples/decompiled/raw/`，输出目录级 `mobile_audit/{manifest.json,report.json,endpoints.txt,secrets.txt}`。
 2. **脚本质量阶梯（支持 wedecode/unveilr WXML 还原时使用）**：
 

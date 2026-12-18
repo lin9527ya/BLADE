@@ -80,6 +80,8 @@ plain = head + bytes(b ^ xor for b in data[1030:])
 
 ## 解包工具阶梯
 
+> Docker 镜像预装 `killwxapkg`；`wedecode` / `unveilr` 未预装，优先平台 `mobile_decompile_audit` 与安全提取脚本，确需质量工具时在任务工作区/宿主配置。
+
 1. **自研安全提取**：`scripts/wxapkg_safe.py`——索引预校验、拒绝 `../`/绝对路径/UNC/NUL、安全提取。即使反编译失败，JS/JSON 仍可审计。
 2. **wedecode**（若安装）：4.x/分包支持最好，WXML 绑定保留。
 3. **unveilr**（若设置 `UNVEILR_DIR`）：WXML 质量交叉验证。

@@ -5,6 +5,7 @@
 > git clone --depth 1 https://github.com/TheKingOfDuck/fuzzDicts ~/dicts/fuzzDicts
 > git clone --depth 1 https://github.com/danielmiessler/SecLists ~/dicts/SecLists
 > ```
+> Docker 镜像未内置这些字典：请挂载到 `/opt/wordlists`（worker 可读）或放在任务工作区；`skills/src-wordlist/wordlists/` 自带小字典可直接用，勿修改只读 skills 目录。
 
 ## 一、fuzzDicts（中文实战向，优先）
 

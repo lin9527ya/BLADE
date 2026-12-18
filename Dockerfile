@@ -12,7 +12,8 @@
 #   docker build -t blade:local .
 # Pin the multi-arch base image digest so a rebuild cannot silently pick a new
 # OS layer. Update this digest deliberately when refreshing the toolchain.
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS killwxapkg-builder
+# golang:1.26-bookworm 当前对应 1.26.12-bookworm。
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS killwxapkg-builder
 ARG TARGETARCH
 ARG KILLWXAPKG_VERSION=v2.4.1
 RUN git clone --depth 1 --branch ${KILLWXAPKG_VERSION} https://github.com/Ackites/KillWxapkg /tmp/killwxapkg \
@@ -20,7 +21,7 @@ RUN git clone --depth 1 --branch ${KILLWXAPKG_VERSION} https://github.com/Ackite
     && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /tmp/killwxapkg_bin .
 
 # 预编译渗透/侦察常用 Go 工具（按 TARGETARCH 交叉编译，运行时镜像无需 Go）。
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS tools-builder
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS tools-builder
 ARG TARGETARCH
 ARG FFUF_VERSION=v2.3.0
 ARG NUCLEI_VERSION=v3.11.1
@@ -77,6 +78,10 @@ ARG NODE_SHA256_ARM64=08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99
 #                     + 一个三行 wrapper（上游没有 shell 入口，只有 .bat/.jar）
 # 注意：**不装 Android SDK 本体**（几十 GB），adb 只需要 platform-tools 客户端；
 # 模拟器与真机在容器外，adb 通过 TCP（adb connect）连过去。
+# apt 包版本由固定 digest 的基础镜像对应的 Debian bookworm 仓库解析；不逐包锁死
+# 版本（安全更新会替换仓库版本，锁旧版本会导致后续构建直接失败）。
+# NetExec v1.5.1（固定到提交）；其 pyproject 里 certipy-ad 依赖名与上游新仓库冲突，
+# 用 --no-deps 安装后显式固定核心依赖，避免 pip 解析失败。
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
@@ -85,16 +90,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libusbmuxd-tools ruby php-cli file xxd patch binutils zip postgresql-client \
       procps iproute2 lsof tcpdump sqlmap hydra whatweb masscan yara binwalk john hashcat \
     && pip install --no-cache-dir frida==${FRIDA_VERSION} frida-tools==${FRIDA_TOOLS_VERSION} \
-      requests beautifulsoup4 lxml PyYAML cryptography impacket objection dirsearch \
-    && pip install --no-cache-dir --no-deps "git+https://github.com/Pennyw0rth/NetExec@v1.5.1" \
+      requests==2.33.1 beautifulsoup4==4.14.3 lxml==6.2.1 PyYAML==6.0.5 cryptography==47.0.0 \
+      impacket==0.13.1 objection==1.12.5 dirsearch==0.5.0 \
+    && pip install --no-cache-dir --no-deps "git+https://github.com/Pennyw0rth/NetExec@c7dc286ba65daf10402cdc470e531b84e6d3d911" \
     && pip install --no-cache-dir \
-      "aardwolf>=0.2.8" "argcomplete>=3.1.4" "asyauth>=0.0.20" "bloodhound-ce>=1.8.0" \
-      "dploot>=3.1.0" "dsinternals>=1.2.4" "jwt>=1.3.1" "lsassy>=3.1.11" "masky>=0.2.1" \
-      "minikerberos>=0.4.1" "neo4j>=5.0.0" "paramiko>=3.3.1" \
-      "pefile>=2024.8.26,<2025.0.0" "pyasn1-modules>=0.3.0" "pylnk3>=0.4.3" \
-      "pypsrp>=0.8.1" "pypykatz>=0.6.8" "python-dateutil>=2.8.2" "python-libnmap>=0.7.3" \
-      "requests>=2.27.1" "rich>=13.3.5" "sqlalchemy>=2.0.4" "termcolor>=2.4.0" \
-      "terminaltables>=3.1.0" "xmltodict>=0.13.0" \
+      aardwolf==0.2.17 argcomplete==3.9.1 asyauth==0.0.26 bloodhound-ce==1.9.1 \
+      dploot==4.1.3 dsinternals==1.2.5 jwt==1.4.0 lsassy==3.1.16 masky==0.2.1 \
+      minikerberos==0.4.13 neo4j==6.4.1 paramiko==5.1.0 pefile==2024.8.26 \
+      pyasn1-modules==0.4.2 pylnk3==0.4.3 pypsrp==0.9.1 pypykatz==0.6.13 \
+      python-dateutil==4.0.0 python-libnmap==0.7.3 requests==2.33.1 rich==15.0.0 \
+      sqlalchemy==2.1.10 termcolor==3.4.0 terminaltables==3.1.10 xmltodict==1.1.1 \
     && for n in GetUserSPNs GetNPUsers secretsdump wmiexec psexec smbexec findDelegation getST GetADUsers; do \
          [ -f "/usr/local/bin/${n}.py" ] && ln -sf "/usr/local/bin/${n}.py" "/usr/local/bin/impacket-${n}"; \
        done \

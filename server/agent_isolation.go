@@ -806,6 +806,8 @@ func prepareTaskIdentityOnce(taskID int64, dataDir string, uid, gid uint32) {
 		_ = os.Chown(dir, int(uid), int(gid))
 		_ = os.Chmod(dir, 0o700)
 	}
+	// OpenSSH 等工具按 uid 做 getpwuid，动态 per-task UID 需要 passwd/group 条目。
+	ensureTaskIdentityPasswd(taskID, uid, gid, home)
 	// nuclei 默认读取 $HOME/nuclei-templates；镜像把模板放在共享只读路径，
 	// per-task HOME 需要同样的软链，否则 worker 找不到模板。
 	if _, err := os.Stat("/opt/nuclei-templates"); err == nil {

@@ -32,7 +32,7 @@
 - 若 bundle 为纯 JS 文本：可直接用 `prettier` 或正则表达式搜索 `baseURL`、`fetch(`、`axios`、路由表与硬编码 Secret。
 - 若已编译为 **Hermes HBC 字节码**：
   - BLADE 内置 `ExtractHermesStrings`（在 `static_audit` 与 `mobile_decompile_audit` 中自动运行）会恢复明文域名与配置键值对。
-  - 需要还原完整控制流时，可使用开源 Hermes 反编译器（`hermes-dec` / `hbctool`）。
+  - 需要还原完整控制流时，可使用开源 Hermes 反编译器（`hermes-dec` / `hbctool`）；容器未预装，优先用内置 `ExtractHermesStrings` + `strings`/`radare2`，确需时在任务工作区安装。
 
 ### Native Module / TurboModule 桥接风险
 - 搜索原生层 `@ReactMethod`（Java/Kotlin）或 `RCT_EXPORT_METHOD`（iOS ObjC/Swift）：若混合加载不可信 H5/Deep Link 参数并转调原生文件读取、WebView 跳转或签名接口，可能引发任意文件读取或静默接口签名调用。

@@ -476,6 +476,8 @@ curl "https://api-id.execute-api.region.amazonaws.com/prod/endpoint" \
 
 ## 十一、测试工具
 
+> 容器镜像未预装 `arjun` / `kiterunner`；优先用已预装的 `ffuf` / `gobuster` 做参数/路径 fuzz，或按左侧手写接口枚举流程。确需安装时只在任务工作区执行，勿修改只读 `skills/` 目录。
+
 ### Arjun（参数发现）
 
 ```bash

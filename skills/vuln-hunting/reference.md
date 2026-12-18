@@ -450,6 +450,6 @@ curl -s -D - -o /dev/null "https://t/api/news/1" | grep -iE "cache|age|etag"
 | 大响应 | `traffic_blob(hash)` 分段取 |
 | 并发脚本 | 写到**本意图工作目录**，用 `python3` 跑，2~5 并发 |
 | 参数差异对照 | 两个响应存成文件后用 `diff_responses` 工具（结构化差分，自动滤噪声；不要用 `diff` 逐字节比——时间戳不同就报"不同"） |
-| 目录/参数枚举 | `ffuf` / `feroxbuster` / `gobuster` |
+| 目录/参数枚举 | `ffuf` / `gobuster` / `dirsearch`（feroxbuster 可选未预装） |
 | 端点枚举 | `katana`（爬路径） |
 | 中间件协议 | 宿主环境页「中间件协议」组（gmqtt/pika/pymongo/zeep/netmiko…） |

@@ -34,6 +34,7 @@ description: 字典/词表选择与使用技能（授权测试用）。回答「
 git clone --depth 1 https://github.com/TheKingOfDuck/fuzzDicts  ~/dicts/fuzzDicts
 git clone --depth 1 https://github.com/danielmiessler/SecLists  ~/dicts/SecLists
 ```
+> Docker 镜像**不内置** SecLists/fuzzDicts/rockyou：优先把宿主字典挂载到 `/opt/wordlists`（worker 可读），或把字典放到任务工作区；`wordlists/` 下自带小字典随技能只读可用，勿在 `skills/` 目录 clone。
 **禁止**把 10 万行字典塞进对话上下文——只给路径。
 
 ## 三、口令类硬红线（不可违反）
@@ -68,7 +69,7 @@ ffuf -u https://target/FUZZ -w wordlists/api-paths-top200.txt -rate 20 -mc 200,3
 |---|---|---|
 | ffuf | `ffuf -u URL/FUZZ -w dict -H "User-Agent: $TARGET_USER_AGENT" -rate 20 -mc 200,301,302,401,403 -fs 0` | `-rate` 与自定义 UA 必填；禁 `-t 100` |
 | dirsearch | `dirsearch -u URL -w dict --random-agent -t 10 --delay 0.2` | `-t ≤10`、`--random-agent` |
-| feroxbuster | `feroxbuster -u URL -w dict -H "User-Agent: $TARGET_USER_AGENT" --rate-limit 20 --scan-limit 2` | `--rate-limit` 与自定义 UA 必填 |
+| feroxbuster（可选未预装） | `feroxbuster -u URL -w dict -H "User-Agent: $TARGET_USER_AGENT" --rate-limit 20 --scan-limit 2` | 镜像未预装；优先用 ffuf / gobuster / dirsearch；`--rate-limit` 与自定义 UA 必填 |
 | gobuster | `gobuster dir -u URL -w dict -a "$TARGET_USER_AGENT" -t 10 --delay 100ms` | `-t ≤10`、带 `-a` |
 | hydra（授权内） | `hydra -L users -P pass -t 2 -W 3 -f host http-post-form "..."` | **`-t 2`、`-f` 命中即停** |
 

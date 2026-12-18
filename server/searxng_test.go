@@ -57,6 +57,8 @@ func TestRenderSearxngSettingsYAML(t *testing.T) {
 		`"socks5h://127.0.0.1:7897"`,
 		"- name: github",
 		"- name: duckduckgo",
+		"  - name: ahmia\n    inactive: true",
+		"  - name: torch\n    inactive: true",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("rendered YAML missing %q:\n%s", want, out)
@@ -69,6 +71,40 @@ func TestRenderSearxngSettingsYAML(t *testing.T) {
 	}
 	if !strings.Contains(directOut, "- name: baidu") || !strings.Contains(directOut, `bind_address: "0.0.0.0"`) {
 		t.Fatalf("unexpected cn_friendly compose YAML:\n%s", directOut)
+	}
+}
+
+func TestWriteManagedSearxngLimiter(t *testing.T) {
+	tmp := t.TempDir()
+	m := &Manager{dir: tmp}
+	sx := m.searxng()
+	cfg := defaultSearxngManagedConfig()
+	if _, err := sx.writeManagedSettingsFile(cfg, true); err != nil {
+		t.Fatalf("writeManagedSettingsFile: %v", err)
+	}
+	limiterPath := filepath.Join(sx.rootDir(), "limiter.toml")
+	fi, err := os.Stat(limiterPath)
+	if err != nil {
+		t.Fatalf("expected limiter.toml: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("limiter.toml perm=%o, want 600", fi.Mode().Perm())
+	}
+	raw, _ := os.ReadFile(limiterPath)
+	if !strings.Contains(string(raw), "# managed-by: blade") || !strings.Contains(string(raw), "[botdetection]") {
+		t.Fatalf("unexpected limiter.toml:\n%s", raw)
+	}
+	// 用户手工编辑后不得覆盖。
+	custom := "[botdetection]\n# custom\n"
+	if err := os.WriteFile(limiterPath, []byte(custom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sx.writeManagedSettingsFile(cfg, true); err != nil {
+		t.Fatalf("rewrite managed settings: %v", err)
+	}
+	after, _ := os.ReadFile(limiterPath)
+	if string(after) != custom {
+		t.Fatalf("custom limiter.toml overwritten: %q", after)
 	}
 }
 
@@ -229,6 +265,9 @@ func TestSearxngComposeBootPreparesSettingsAndPreservesManualEdit(t *testing.T) 
 	}
 	if !strings.Contains(string(raw), "# managed-by: blade") || !strings.Contains(string(raw), "- json") {
 		t.Fatalf("unexpected compose boot settings.yml:\n%s", string(raw))
+	}
+	if _, err := os.Stat(filepath.Join(sx.rootDir(), "limiter.toml")); err != nil {
+		t.Fatalf("expected managed limiter.toml on compose boot: %v", err)
 	}
 	if m.SearxngURL() != srv.URL {
 		t.Fatalf("expected default compose SearxngURL=%q, got %q", srv.URL, m.SearxngURL())

@@ -343,12 +343,12 @@ Java.perform(function() {
 |------|------|------|
 | jadx | Java 反编译 | 已在 bootstrap 中 |
 | apktool | 解包/重打包 | 已在 bootstrap 中 |
-| Frida | 动态 Hook | `pip install frida-tools` |
-| Objection | Frida 封装（更易用） | `pip install objection` |
+| Frida | 动态 Hook | 镜像已预装（frida-tools） |
+| Objection | Frida 封装（更易用） | 镜像已预装 |
 | MobSF | 自动化移动安全分析 | Docker 部署 |
 | BlackDex | 免 root 脱壳 | APK 安装 |
 | FART | ART 脱壳 | 刷入 ROM 或 Frida 版 |
-| hermes-dec | Hermes 字节码反编译 | npm 安装 |
+| hermes-dec | Hermes 字节码反编译 | 未预装（可选）；优先内置 ExtractHermesStrings / radare2，确需时在任务工作区安装 |
 | reFlutter | Flutter 逆向辅助 | pip 安装 |
 | Magisk + Shamiko | Root 隐藏 | 刷入 |
 

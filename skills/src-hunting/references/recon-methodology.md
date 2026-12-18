@@ -141,13 +141,14 @@ ffuf -u https://target.com/FUZZ -w /usr/share/seclists/Discovery/Web-Content/raf
 # Gobuster:
 gobuster dir -u https://target.com -w wordlist.txt -x php,html,js,json
 
-# feroxbuster (recursive):
+# feroxbuster (recursive；未预装，可用 ffuf/gobuster/dirsearch 替代):
 feroxbuster -u https://target.com -w wordlist.txt -x php,html,txt -r
 ```
 
 ### Parameter Discovery
+> 容器镜像预装 `ffuf` / `gobuster` / `dirsearch`；`feroxbuster` / `arjun` 未预装，优先用前两者/参数 fuzz 替代（替代清单见 `deploy/README.md`），确需时只在任务工作区安装。
 ```bash
-# Arjun (hidden parameter finder):
+# Arjun (hidden parameter finder；未预装，可改用 ffuf/gobuster 参数 fuzz):
 arjun -u https://target.com/api/endpoint
 
 # x8:

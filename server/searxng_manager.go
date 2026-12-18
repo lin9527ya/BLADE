@@ -416,7 +416,32 @@ func renderSearxngSettingsYAML(secretKey, bindAddr string, port int, effectivePr
 		fmt.Fprintf(&b, "  - name: %s\n", name)
 		b.WriteString("    disabled: false\n")
 	}
+	// 无 Tor 代理时 ahmia/torch 初始化失败会在启动日志刷 ERROR；用 inactive 让
+	// SearXNG 在加载前直接跳过（disabled 仍会尝试加载并记录加载失败）。
+	for _, name := range []string{"ahmia", "torch"} {
+		fmt.Fprintf(&b, "  - name: %s\n", name)
+		b.WriteString("    inactive: true\n")
+	}
 	return b.String()
+}
+
+// renderSearxngLimiterTOML 返回最小 botdetection 配置；SearXNG 在
+// limiter: false 时仍会读取 /etc/searxng/limiter.toml 初始化 botdetection，
+// 文件缺失会打印 missing config file warning。
+func renderSearxngLimiterTOML() string {
+	return `# managed-by: blade
+[botdetection]
+ipv4_prefix = 32
+ipv6_prefix = 48
+trusted_proxies = ["127.0.0.0/8", "::1"]
+
+[botdetection.ip_limit]
+filter_link_local = false
+link_token = false
+
+[botdetection.ip_lists]
+pass_searxng_org = true
+`
 }
 
 func (sx *searxngService) ensureSecretKey() (string, error) {
@@ -471,7 +496,29 @@ func (sx *searxngService) writeManagedSettingsFile(cfg SearxngManagedConfig, com
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
+	if err := sx.writeManagedLimiterFile(perm); err != nil {
+		return "", fmt.Errorf("写入 SearXNG limiter.toml 失败：%w", err)
+	}
 	return settingsPath, nil
+}
+
+// writeManagedLimiterFile 写入/刷新 managed limiter.toml；保留用户手工编辑的文件。
+func (sx *searxngService) writeManagedLimiterFile(perm os.FileMode) error {
+	limiterPath := filepath.Join(sx.rootDir(), "limiter.toml")
+	if raw, err := os.ReadFile(limiterPath); err == nil {
+		if !strings.HasPrefix(string(raw), "# managed-by: blade") {
+			return nil
+		}
+	}
+	tmpPath := limiterPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(renderSearxngLimiterTOML()), perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, limiterPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func readSearxngPIDFile(pidPath string) int {

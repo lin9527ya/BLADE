@@ -90,9 +90,9 @@ docker compose up -d --no-build   # 必须全栈启动（含 postgres、searxng�
 - 镜像默认降权 `BLADE_AGENT_USER=blade-worker`；每个任务使用独立可写 `data/tasks/<id>/home`，`skills/` 只读，运行期不要假设能修改 skill 目录或全局 npm/pip。
 - 浏览器位于 `/ms-playwright`，无 `DISPLAY` 时 browser MCP 自动使用 `--headless --no-sandbox`；compose 已配置 `shm_size: 1gb`。`/app/skills`、`/app/data` 为 bind mount。
 - 容器内 `127.0.0.1` 是容器自身：本地 LLM/靶场/MCP 使用 `host.docker.internal`（compose 已默认加入 `extra_hosts`）；Android 真机需取消 `ADB_SERVER_SOCKET` 注释、按需挂载 `/dev/bus/usb` 并在宿主机运行 `adb -a -P 5037 nodaemon server`；iOS 需挂载 usbmuxd socket。
-- 外部字典（SecLists/rockyou）可挂载到 `/opt/wordlists` 并确保 worker 可读；镜像预装工具见 `deploy/README.md`，`nxc`/`netexec`、`impacket`、`objection`、`dirsearch` 等已包含，Metasploit/Ghidra/BloodHound、`nikto`、`feroxbuster`、`gdb`、`pwsh`、`wedecode`/`hermes-dec` 等超重型或低频工具不预装，按 SKILL.md 在任务工作区安装或使用替代工具。
+- 镜像预装工具见 `deploy/README.md`，`nxc`/`netexec`、`impacket`、`objection`、`dirsearch`、`wscat` 等已包含；Metasploit/Ghidra/BloodHound、`nikto`、`feroxbuster`、`arjun`、`graphw00f`、`graphql-voyager`、`gdb`、`pwsh`、`wedecode`/`unveilr`、`hermes-dec`/`hbctool`、`uv`/`uvx`、`kiterunner`、`wsrepl` 等不预装：优先用 `whatweb`/`nuclei`/`ffuf`/`gobuster`/`radare2`/`wscat` 等已有工具替代，确需时只在任务工作区（勿改只读 `skills/`）或独立执行节点安装，替代清单见 `deploy/README.md`。外部字典（SecLists/rockyou）不内置，可挂载到 `/opt/wordlists` 并确保 worker 可读，`skills/src-wordlist/wordlists/` 自带小字典可直接用。
 - 容器 seccomp 拒绝 `ptrace`/`unshare`/`mount` 等：本地 gdb/r2 调试、strace、本地 frida attach 不可用；`masscan`/`nmap -sS` 需要 `CAP_NET_RAW`，默认 `cap_drop: ALL` 下使用 `nmap -sT` 或独立执行节点。
-- SearXNG `data/searxng/settings.yml` 为 root-only `0600`（含 `secret_key`，worker 不可读）；`ahmia`/`torch` 无 Tor 代理禁用与 `limiter.toml` 缺失属已知告警，不影响 `/search`；出口 IP 被搜索引擎 403 时配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY`。
+- SearXNG `data/searxng/settings.yml` 与 `limiter.toml` 为 root-only `0600`（`settings.yml` 含 `secret_key`，worker 不可读）；启动配置已显式将 `ahmia`/`torch` 标为 `inactive` 并生成 `limiter.toml`；出口 IP 被搜索引擎 403/超时或缺少反代头时仍需按网络环境配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY`/反代头。
 - 更新：拉取模式执行 `docker compose pull blade && docker compose up -d --no-build`；本地构建模式执行 `./build.sh --docker && docker compose up -d --build`。`0.9.x-dev`/dirty 构建会禁用页面一键更新，Docker 部署优先用 compose 更新。
 - 备份：`docker exec blade-postgres-1 pg_dump ...`（或 `pg_dump` 连数据库）+ 备份 `./data`、`./skills`、`.env`；`.env` 含数据库口令，不要提交到仓库。
 
@@ -136,7 +136,7 @@ sudo chown -R blade:blade /opt/blade
 | 8 | LLM | 登录后在 UI 配 LLM Profile（Anthropic / OpenAI-compatible），Docker 也可在 `.env` 填 `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` | 未配置时日志提示 `no LLM provider configured — engine idle`；key 存库或 `.env`，确认能出站访问 |
 | 9 | 工具 | 裸机按 §2.2 安装实际要用的扫描器、浏览器与字典/templates；Docker 镜像已预装常用工具（见 §2.5） | agent 通过 Bash 调用，缺工具只会在运行时失败；外部字典仍需挂载/准备 |
 | 10 | 授权边界 | 设置 `intercept_scope_mode`（建议 `ask`/`deny`）；按需配拦截规则、凭据预算 | 默认 `ask` 才会真正拦范围外目标 |
-| 11 | 可选降权 | 裸机：`useradd --system --create-home --home-dir /var/lib/blade-worker blade-worker`；unit 改 `User=root` + `Environment=BLADE_AGENT_USER=blade-worker`。Docker：compose 默认已设 `BLADE_AGENT_USER=blade-worker` | 降权要求 root 启动，与裸机默认 unit 的 `User=blade` 冲突；`data/` 属主启动时自动交给 worker，任务使用独立 `data/tasks/<id>/home` |
+| 11 | 可选降权 | 裸机：`useradd --system --create-home --home-dir /var/lib/blade-worker blade-worker`；unit 改 `User=root` + `Environment=BLADE_AGENT_USER=blade-worker`。Docker：compose 默认已设 `BLADE_AGENT_USER=blade-worker` | 降权要求 root 启动，与裸机默认 unit 的 `User=blade` 冲突；`data/` 属主启动时自动交给 worker，任务使用独立 `data/tasks/<id>/home`；动态任务 UID 会向 `/etc/passwd`、`/etc/group` 追加 `blade-task-<id>`（供 OpenSSH getpwuid） |
 | 12 | 主机标识 | 中性主机名；PTR 用厂商默认/中性值，**不要**写成 console 域名 | 别把 IP 和业务域名绑在一起 |
 
 ## 5. 零入站的两个例外

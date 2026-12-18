@@ -15,7 +15,7 @@ tags:
 
 | 场景 | 用平台能力 |
 |---|---|
-| 资产测绘/FOFA | MCP 预设「FOFA 资产测绘」（`uv --directory mcp-servers/fofa run python fofa.py`）。工具：`get_alerts_onefox`（社区通道，优先）/ `get_alerts`（官方三账号轮换）；密钥填 `.env` 的 `FOFA_EMAIL/FOFA_KEY` 或 `ONEFOX_PASSWORD`。也可用平台 `attack-surface-recon` skill |
+| 资产测绘/FOFA | MCP 预设「FOFA 资产测绘」（`uv --directory mcp-servers/fofa run python fofa.py`）。工具：`get_alerts_onefox`（社区通道，优先）/ `get_alerts`（官方三账号轮换）；密钥填 `.env` 的 `FOFA_EMAIL/FOFA_KEY` 或 `ONEFOX_PASSWORD`。Docker 镜像未预装 `uv/uvx`；预设不可用时用平台 `attack-surface-recon` skill / 现有 FOFA 工具，或 `python3 -m pip` 在任务工作区准备依赖 |
 | 批量探活 | `http_probe`（一行一个 URL，输出 JSON） |
 | 事实/结论落库 | `record_fact`（含请求/响应关键行）；负结果也落 |
 | 漏洞上报 | `report_finding`（critical/high 必须有机械验证凭据，见 `pentest-verification`） |

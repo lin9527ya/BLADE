@@ -461,7 +461,7 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 **Docker 内安全默认值**
 
 - 控制面 root 启动但 `cap_drop: ALL` 只保留 `CHOWN/DAC_OVERRIDE/FOWNER/KILL/SETGID/SETUID`；启用 `no-new-privileges` 与 `deploy/seccomp-blade.json` 受限 seccomp。
-- `BLADE_AGENT_USER=blade-worker` 默认开启降权与 os.Root 文件工具根约束；每任务 UID/GID 隔离默认启用（`BLADE_AGENT_PER_TASK_UID=0` 关闭，`BLADE_AGENT_UID_BASE` 调整基数）。
+- `BLADE_AGENT_USER=blade-worker` 默认开启降权与 os.Root 文件工具根约束；每任务 UID/GID 隔离默认启用（`BLADE_AGENT_PER_TASK_UID=0` 关闭，`BLADE_AGENT_UID_BASE` 调整基数）。动态任务 UID 会在 `/etc/passwd`、`/etc/group` 追加 `blade-task-<id>` 条目（OpenSSH `ssh`/`ssh-keygen` 依赖 `getpwuid`；容器重建后按需重建，裸机 root 部署会写入宿主机账户文件）。
 - 默认 `BLADE_REQUIRE_SANDBOX_HARDENING=1`：启动时实测 worker 子进程 `Capabilities=0 / NoNewPrivs=1 / Seccomp=2`，不满足则拒绝启动；可通过 `/api/system/info` 的 `security_posture` 查看。
 - 控制面连接非超级用户 `blade_app`，超级用户口令只用于 `postgres` 与一次性 `postgres-roles`。
 
@@ -472,12 +472,23 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 - Android 真机/模拟器需取消 compose 中 `ADB_SERVER_SOCKET: tcp:host.docker.internal:5037` 注释、按需挂载 `/dev/bus/usb`，并在宿主机运行 `adb -a -P 5037 nodaemon server`；默认容器内无法访问宿主 USB 设备。iOS 需额外挂载 usbmuxd socket，镜像已含 `idevice_id`/`ideviceinfo`/`iproxy`（`libusbmuxd-tools`）。
 - 容器内 Playwright/Chromium 位于 `/ms-playwright`，默认 `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright` 对 worker 可读；无 DISPLAY 时 browser MCP 自动使用 `--headless --no-sandbox`（容器 seccomp 禁止 user namespace，容器级隔离仍生效）。需要 headful 浏览器时需自行配置 Xvfb/display。
 - 容器内 seccomp 拒绝 `ptrace`/`unshare`/`mount` 等：本地 gdb/r2 调试、strace、本地 frida attach、依赖 user namespace 的子工具不可用；frida 连接远端 Android 设备仍可用。`masscan`/`nmap -sS` 需要 `CAP_NET_RAW`，容器默认 `cap_drop: ALL` 不提供，请使用 `nmap -sT` 或放到独立执行节点。
-- 镜像预装常用工具（含 ffuf/nuclei+模板/httpx/subfinder/katana/naabu/dnsx/gobuster/sqlmap/hydra/whatweb/masscan/yara/binwalk/john/hashcat/ssh/sshpass/scp/smbclient/mysql/proxychains4/chisel/objection/impacket/dirsearch/nxc/netexec 等），但 Metasploit/Ghidra/BloodHound 等超重型工具不在基础镜像；`nikto`、`feroxbuster`、`gdb`、`pwsh`、`wedecode`/`hermes-dec` 等未预装项请按 SKILL.md 在任务工作区自行安装或使用替代工具（NetExec 的 certipy/NFS 可选模块未装，smb/winrm/mssql/ldap 核心协议可用）。外部字典（SecLists/rockyou）可挂载到 `/opt/wordlists` 并确保 worker 可读。
+- 镜像预装常用工具（含 ffuf/nuclei+模板/httpx/subfinder/katana/naabu/dnsx/gobuster/sqlmap/hydra/whatweb/masscan/yara/binwalk/john/hashcat/ssh/sshpass/scp/smbclient/mysql/proxychains4/chisel/objection/impacket/dirsearch/nxc/netexec 等），Metasploit/Ghidra/BloodHound 等超重型工具不在基础镜像。**未预装的可选工具不要求全局安装**，优先用镜像已有工具替代，确需时在任务工作区（不要改只读 `skills/`）或独立执行节点安装：
+  - `nikto` → `whatweb` + `nuclei` 模板 + 手工 HTTP；
+  - `feroxbuster` → `ffuf` / `gobuster` / `dirsearch`；
+  - `arjun` → `ffuf` / `gobuster` 参数 fuzz 或自带 `python3` 脚本；
+  - `graphw00f` / `graphql-voyager` → `curl` introspection / 平台 `api_contract` / 手工 GraphQL 测试（voyager 仅可视化）；
+  - `gdb` → `radare2` / `objdump` / `readelf` / `strings` 静态分析（容器 seccomp 本就禁止 ptrace）；
+  - `pwsh` → 用 `python3` / `bash` / `ruby` / `perl` / `php` / `node` 改写 PoC；
+  - `wedecode` / `unveilr` → 预装 `killwxapkg` + 平台 `mobile_decompile_audit`；
+  - `hermes-dec` / `hbctool` → 平台内置 `ExtractHermesStrings` + `jadx` / `apktool` / `radare2`；
+  - `uv` / `uvx` → `python3 -m pip` / `python3 -m venv` / `npx --no-install`；
+  - `kiterunner` / `wsrepl` 等低频工具按 SKILL.md 在任务工作区安装或使用替代手法（`ffuf` / `wscat` / Node 内置 WebSocket）。
+  NetExec 的 certipy/NFS 可选模块未装，smb/winrm/mssql/ldap 核心协议可用。外部字典（SecLists/rockyou）不内置，可挂载到 `/opt/wordlists` 并确保 worker 可读；`skills/src-wordlist/wordlists/` 自带小字典可直接用。
 - 拉取模式使用远程镜像 tag；修改 Dockerfile/工具链后需重新构建并推送 `linya9527/blade:<tag>`（或使用本地构建模式 `./build.sh --docker && docker compose up -d --build`），否则全新机器拉到的旧镜像仍缺少新修复。
 - 录制代理 `9899` 不发布到宿主机，宿主浏览器或外部设备不能直接借它抓包；手机抓包需 `adb reverse`/显式代理或额外端口映射。
 - 宿主机 `deploy/backup.sh` 等若直连 `127.0.0.1:5432` 会连不上（compose 未发布 postgres 端口），请通过 `docker exec`/compose 容器内备份，或仅在可信环境临时映射端口。
 - `./data`、`./skills` 为宿主 bind mount：容器 root 会按需要 chown/收紧密钥与 searxng 配置（`data/searxng/settings.yml` 为 root-only `0600`），宿主机普通用户直接编辑可能权限不足；备份/恢复请使用 root 或容器卷。每个任务使用独立可写 `data/tasks/<id>/home` 作为 HOME/缓存/临时目录，skills 目录保持只读。
-- SearXNG 日志中 `ahmia`/`torch` 为无 Tor 代理时被禁用的洋葱引擎，`limiter.toml` 缺失在 `limiter: false` 下不影响搜索；Google/DuckDuckGo 等 403 需配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY` 或调整引擎。
+- SearXNG 启动配置会显式将 `ahmia`/`torch` 标为 `inactive`（无 Tor 代理时跳过加载），并生成 managed `limiter.toml`；Google/DuckDuckGo 等出口 403/超时及无反向代理时的 `X-Forwarded-For` 提示属于网络/部署环境因素，可配置 `SEARXNG_HTTP_PROXY`/`SEARXNG_HTTPS_PROXY` 或反代头消除。
 - 容器内 `/proc`、磁盘与 CPU 指标反映容器/cgroup 限额而非宿主机全量；页面一键更新依赖可比较版本号，`0.9.53-dev`/本地 dirty 构建会禁用它，Docker 部署建议用 `docker compose pull` 更新镜像并同步 compose 环境变量与数据卷。
 
 ## 十、一致备份与恢复

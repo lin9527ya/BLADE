@@ -195,7 +195,7 @@ tags:
 | 改包重放 | `curl` / `python3` 脚本（写到本意图工作目录） |
 | 并发竞态验证 | `python3` 脚本（2~5 并发，小规模） |
 | 参数差异对照 | `diff_responses` 工具（对两个响应做结构化差分，自动滤时间戳/trace id 等噪声） |
-| 目录/参数枚举 | `ffuf` / `feroxbuster` / `gobuster` |
+| 目录/参数枚举 | `ffuf` / `gobuster` / `dirsearch`（feroxbuster 可选未预装） |
 | 接口枚举 | `katana` / `api-recon` skill |
 | Web 指纹 | `whatweb` / `httpx` / `wafw00f` |
 | 主机/服务侧 | `nmap` / `naabu` |

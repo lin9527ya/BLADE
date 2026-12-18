@@ -468,8 +468,7 @@ websocat wss://target.com/chat > messages.txt
 ### 8.2 wscat
 
 ```bash
-# 安装
-npm install -g wscat
+# 镜像已预装 wscat（无需全局安装）
 
 # 连接
 wscat -c wss://target.com/chat
@@ -688,6 +687,8 @@ ws.onmessage = (event) => {
 ## 3. TESTING WITH TOOLS
 
 ### wsrepl
+
+> 容器镜像未预装 `wsrepl`；优先用已预装的 `wscat` 或 Node 22 内置 WebSocket 写临时脚本替代，确需时只在任务工作区安装。
 
 ```bash
 pip install wsrepl

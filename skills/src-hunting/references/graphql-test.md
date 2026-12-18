@@ -391,6 +391,8 @@ curl -X POST "https://target.com/graphql" \
 
 ## 十、工具推荐
 
+> 容器镜像未预装 `graphw00f` / `graphql-voyager`；优先用 `curl` introspection、平台 `api_contract` 与手工查询测试，指纹需求可用响应错误/字段特征判断。确需时只在任务工作区安装。
+
 ### graphw00f（指纹识别）
 
 ```bash

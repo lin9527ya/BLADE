@@ -14,3 +14,5 @@ func resolveAgentAccount(spec string) (uid, gid uint32, home string, err error) 
 func applyAgentCredentialAs(*exec.Cmd, uint32, uint32) {}
 
 func noNewPrivsWrapper(*exec.Cmd) {}
+
+func ensureTaskIdentityPasswd(int64, uint32, uint32, string) {}
