@@ -2605,7 +2605,7 @@ func validateAndNormalizeProfile(p *db.LLMProfile) (int, error) {
 			p.CacheBreakpoints = "rolling"
 		}
 		if p.CacheTTL != "5m" && p.CacheTTL != "1h" {
-			p.CacheTTL = ""
+			p.CacheTTL = "1h"
 		}
 		p.PromptCacheRetention = ""
 		if p.ThinkingType == "enabled" && p.ThinkingBudgetTokens > 0 {

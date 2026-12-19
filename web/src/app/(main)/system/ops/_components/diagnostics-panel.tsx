@@ -481,6 +481,8 @@ export function DiagnosticsPanel() {
                   <p>{cacheStructureExplanation(r)}</p>
                   <p>
                     消息数：{r.messages} · 前序消息数：{r.previous_messages} · 共享前缀：{r.shared_messages}
+                    {r.since_previous_ms ? ` · 距上次 ${(r.since_previous_ms / 1000).toFixed(1)}s` : ""}
+                    {r.miss_cause ? ` · 归因 ${r.miss_cause}` : ""}
                   </p>
                   <p className="break-all font-mono text-xs">
                     system：{r.system.bytes} bytes · {r.system.sha256}

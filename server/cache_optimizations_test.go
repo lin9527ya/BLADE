@@ -37,13 +37,12 @@ func TestPGSaveProfileCacheDefaultsAndOptOut(t *testing.T) {
 		return out.ID
 	}
 
-	// 1. Anthropic with omitted cache_breakpoints defaults to "rolling" + keeps cache_ttl="1h".
+	// 1. Anthropic with omitted cache_breakpoints/cache_ttl defaults to "rolling" + "1h".
 	anthID := save(map[string]any{
 		"name":       "t-anth-default-rolling",
 		"format":     "anthropic",
 		"model":      "claude-sonnet-4-5",
 		"api_key":    "sk-ant-test",
-		"cache_ttl":  "1h",
 		"streaming":  true,
 		"max_tokens": 4096,
 	})
@@ -105,8 +104,8 @@ func TestPGSaveProfileCacheDefaultsAndOptOut(t *testing.T) {
 
 	// Legacy empty Anthropic row in DB also resolves to "rolling".
 	legacy := &db.LLMProfile{Format: "anthropic", Model: "claude-sonnet-4-5", CacheBreakpoints: ""}
-	if cfg := s.profileToAgentConfig(legacy); cfg.CacheBreakpoints != "rolling" {
-		t.Fatalf("legacy empty anthropic profile must default to rolling, got %q", cfg.CacheBreakpoints)
+	if cfg := s.profileToAgentConfig(legacy); cfg.CacheBreakpoints != "rolling" || cfg.CacheTTL != "1h" {
+		t.Fatalf("legacy empty anthropic profile must default to rolling/1h, got %q / %q", cfg.CacheBreakpoints, cfg.CacheTTL)
 	}
 }
 

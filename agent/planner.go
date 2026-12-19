@@ -24,6 +24,7 @@ import (
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/guard"
 	"github.com/lin9527ya/blade/intercept"
+	"github.com/lin9527ya/blade/llmpool"
 )
 
 // Planner is the event-driven LLM planner (docs §4.3): each time the asset or
@@ -1396,6 +1397,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
 	plannerSID := PlannerSessionID(ts.ID(), contextSeg)
+	ctx = llmpool.WithCacheAffinity(ctx, plannerSID)
 	opts := agentcore.Options{
 		Provider:                p.prov,
 		SystemPrompt:            system,
@@ -1427,11 +1429,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			addr, ca := p.proxySnapshot()
 			return append(proxyEnv(addr, ca), TaskSubprocessEnv(taskDir, taskID)...)
 		},
-		WorkingDir:    taskDir, // 本任务工作目录 <workDir>/tasks/<taskID>
-		ToolOutputDir: cmdOutDir(taskDir),
-		TaskOutputDir: taskOutDir(taskDir),
-		MaxTurns:      p.maxTurns, // 0 = unlimited (configurable in agent management)
-		MaxDuration:   maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
+		WorkingDir:         taskDir, // 本任务工作目录 <workDir>/tasks/<taskID>
+		ToolOutputDir:      cmdOutDir(taskDir),
+		MaxToolOutputChars: maxToolOutputChars(),
+		TaskOutputDir:      taskOutDir(taskDir),
+		MaxTurns:           p.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxDuration:        maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
 		// 跨唤醒共享的规划待办：让串行链在多轮之间保留（session 是新的，store 不是）。
 		Todos: plannerTodos,
 		// 命中【本轮】步数预算→ SDK 跑收尾:把本轮已想清楚的结论落地(该派的 add_intent、

@@ -130,7 +130,8 @@ var cacheTraceHistory = struct {
 	sync.Mutex
 	last       map[string]cacheSignature
 	lastByRole map[string]cacheSignature
-}{last: map[string]cacheSignature{}, lastByRole: map[string]cacheSignature{}}
+	lastAt     map[string]time.Time
+}{last: map[string]cacheSignature{}, lastByRole: map[string]cacheSignature{}, lastAt: map[string]time.Time{}}
 
 var cacheTraceSequence atomic.Uint64
 
@@ -220,8 +221,17 @@ func traceModelRequest(req *http.Request) uint64 {
 	previous, seen := cacheTraceHistory.last[key]
 	if !seen && len(cacheTraceHistory.last) >= 64 {
 		cacheTraceHistory.last = map[string]cacheSignature{}
+		cacheTraceHistory.lastAt = map[string]time.Time{}
+	}
+	var sincePreviousMS int64
+	if prevAt, ok := cacheTraceHistory.lastAt[key]; seen && ok && !prevAt.IsZero() {
+		sincePreviousMS = time.Since(prevAt).Milliseconds()
 	}
 	cacheTraceHistory.last[key] = sig
+	if cacheTraceHistory.lastAt == nil {
+		cacheTraceHistory.lastAt = map[string]time.Time{}
+	}
+	cacheTraceHistory.lastAt[key] = time.Now()
 	var rolePrevious cacheSignature
 	var roleSeen bool
 	if role != "" {
@@ -242,7 +252,7 @@ func traceModelRequest(req *http.Request) uint64 {
 	rolePrefixSame := roleSeen && rolePrevious.Tools == sig.Tools && rolePrevious.SystemStatic == sig.SystemStatic
 	traceID := cacheTraceSequence.Add(1)
 	addCacheDiagnostic(CacheDiagnostic{
-		ID: traceID, At: time.Now().UTC(), Session: sid, Role: role, Model: sig.Model, Previous: seen,
+		ID: traceID, At: time.Now().UTC(), Session: sid, Role: role, Model: sig.Model, Previous: seen, SincePreviousMS: sincePreviousMS,
 		SystemStaticSame: seen && previous.SystemStatic == sig.SystemStatic,
 		SystemSame:       seen && previous.System == sig.System, ToolsSame: seen && previous.Tools == sig.Tools,
 		RolePrefixSame: rolePrefixSame, MissCause: missCause,

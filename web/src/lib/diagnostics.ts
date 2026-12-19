@@ -38,9 +38,13 @@ export type CacheStructure = {
   at: string;
   session: string;
   model: string;
+  role?: string;
   previous: boolean;
+  since_previous_ms?: number;
+  system_static_same?: boolean;
   system_same: boolean;
   tools_same: boolean;
+  miss_cause?: string;
   shared_messages: number;
   messages: number;
   previous_messages: number;
@@ -86,7 +90,9 @@ export function diagnosticHitRate(input: number, read: number): string {
 export function cacheStructureExplanation(row: CacheStructure): string {
   if (!row.previous) return "首个结构样本，尚无可比较记录；不等于模型会话首次调用";
   if (!row.system_same || !row.tools_same) return "系统或工具结构变化，可能影响缓存复用；不是根因确认";
-  if (row.shared_messages < Math.min(row.messages, row.previous_messages))
-    return "历史消息前缀变化，可能影响复用；不是根因确认";
-  return "未发现系统、工具或已有消息前缀变化；缓存仍受网关策略、时效等影响，原因不能仅凭结构确定";
+  if (row.miss_cause === "history_rewritten" || row.shared_messages < Math.min(row.messages, row.previous_messages))
+    return "历史消息前缀变化（压缩/改写或新增轮次），可能影响复用；不是根因确认";
+  if (row.since_previous_ms && row.since_previous_ms > 300000)
+    return `上次同会话请求间隔约 ${(row.since_previous_ms / 1000).toFixed(0)}s，超过 5m 时短 TTL 前缀会整段过期；结合网关 TTL 判断`;
+  return "未发现系统、工具或已有消息前缀变化；若命中仍低，优先检查网关 TTL/保留策略与滚动断点";
 }

@@ -91,6 +91,7 @@ func ExtractPlaybooksFromMarkdownWithLimit(ctx context.Context, prov llm.Provide
 		MaxTokens:       maxTokens,
 		Temperature:     &temp,
 		Thinking:        "disabled",
+		PromptCacheKey:  OneShotPromptCacheKey(playbookImportSystemPrompt),
 	}
 	msg, _, _, err := prov.Complete(ctx, req)
 	if err != nil {

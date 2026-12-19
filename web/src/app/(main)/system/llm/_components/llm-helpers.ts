@@ -100,9 +100,8 @@ export const CACHE_BREAKPOINT_MODES: { value: string; label: string }[] = [
 ];
 
 export const CACHE_TTLS: { value: string; label: string }[] = [
-  { value: NONE, label: "5m（默认）" },
-  { value: "5m", label: "5m（显式）" },
-  { value: "1h", label: "1h（仅静态前缀）" },
+  { value: "1h", label: "1h（默认，长任务推荐）" },
+  { value: "5m", label: "5m（短任务/省写入成本）" },
 ];
 
 export const PROMPT_CACHE_RETENTIONS: { value: string; label: string }[] = [

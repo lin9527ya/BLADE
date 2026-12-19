@@ -60,6 +60,9 @@ func (s *Server) profileToAgentConfig(p *db.LLMProfile) agent.Config {
 	if cfg.Format == llm.FormatAnthropic {
 		cfg.CacheBreakpoints = agent.ResolveAnthropicCacheBreakpoints(p.CacheBreakpoints)
 		cfg.CacheTTL = p.CacheTTL
+		if cfg.CacheTTL == "" {
+			cfg.CacheTTL = "1h" // rolling breakpoints default to 1h to survive long tool gaps
+		}
 	} else {
 		cfg.CacheBreakpoints = p.CacheBreakpoints
 		cfg.PromptCacheRetention = p.PromptCacheRetention
@@ -120,8 +123,13 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 			}
 		}
 	}
-	if format == "anthropic" && cacheBreakpoints == "" {
-		cacheBreakpoints = "rolling"
+	if format == "anthropic" {
+		if cacheBreakpoints == "" {
+			cacheBreakpoints = "rolling"
+		}
+		if cacheTTL == "" {
+			cacheTTL = "1h"
+		}
 	}
 	newID, err := s.m.pg.SaveProfile(&db.LLMProfile{
 		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
@@ -723,6 +731,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	if cfg.Format == llm.FormatAnthropic {
 		cfg.CacheBreakpoints = agent.ResolveAnthropicCacheBreakpoints(tmp.CacheBreakpoints)
 		cfg.CacheTTL = tmp.CacheTTL
+		if cfg.CacheTTL == "" {
+			cfg.CacheTTL = "1h"
+		}
 	} else {
 		cfg.PromptCacheRetention = tmp.PromptCacheRetention
 	}

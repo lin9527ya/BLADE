@@ -92,7 +92,7 @@ export function ProfileDialog({
   const [inputTokensIncludesCache, setInputTokensIncludesCache] = React.useState(false);
   const [preserveThinkingBlocks, setPreserveThinkingBlocks] = React.useState(false);
   const [cacheBreakpoints, setCacheBreakpoints] = React.useState("rolling");
-  const [cacheTTL, setCacheTTL] = React.useState(NONE);
+  const [cacheTTL, setCacheTTL] = React.useState("1h");
   const [promptCacheRetention, setPromptCacheRetention] = React.useState(NONE);
 
   // opencode zen 网关强制要求 x-opencode-session（缺了 400 MissingSessionID）：
@@ -137,7 +137,7 @@ export function ProfileDialog({
     setInputTokensIncludesCache(profile?.input_tokens_includes_cache ?? false);
     setPreserveThinkingBlocks(profile?.preserve_thinking_blocks ?? false);
     setCacheBreakpoints(profile?.cache_breakpoints === "system" ? "system" : "rolling");
-    setCacheTTL(fromStore(profile?.cache_ttl));
+    setCacheTTL(fromStore(profile?.cache_ttl) === NONE ? "1h" : fromStore(profile?.cache_ttl));
     setPromptCacheRetention(fromStore(profile?.prompt_cache_retention));
     setRetry(profile?.retry ?? ZERO_OVERRIDE);
     setApiKey("");
@@ -768,9 +768,9 @@ export function ProfileDialog({
               </div>
               <div className="flex items-center justify-between gap-4 border-t pt-3">
                 <div className="grid gap-0.5">
-                  <Label className="text-sm">静态前缀缓存 TTL</Label>
+                  <Label className="text-sm">Prompt Cache TTL</Label>
                   <p className="text-muted-foreground text-xs">
-                    仅作用于静态 tools + system 前缀；1h 可覆盖长周期 idle / 多轮间隔，动态历史滚动断点仍保持 5m。
+                    1h 同时作用于静态 tools + system 前缀与滚动历史断点，覆盖长命令 / 多轮间隔；5m 写入成本更低但超时即整段重写。
                   </p>
                 </div>
                 <Select value={cacheTTL} onValueChange={setCacheTTL}>

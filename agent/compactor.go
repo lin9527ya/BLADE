@@ -213,11 +213,10 @@ func StaticOverheadTokens(system []string, tools []llm.ToolSchema) int {
 }
 
 const (
-	domainMicroKeepRecent   = 5
-	domainMicroClearedText  = "[Old tool result content cleared]"
-	domainTurnGrowthGuess   = 15000
-	domainMicroThresholdPct = 75
-	domainMCPMicroMinBytes  = 1024
+	domainMicroKeepRecent  = 5
+	domainMicroClearedText = "[Old tool result content cleared]"
+	domainTurnGrowthGuess  = 15000
+	domainMCPMicroMinBytes = 1024
 )
 
 var domainCompactableTools = map[string]bool{
@@ -328,7 +327,12 @@ func domainAutoThreshold(cfg compaction.Config) int {
 }
 
 func domainMicroThreshold(cfg compaction.Config) int {
-	return effectiveCompactionWindow(cfg) * domainMicroThresholdPct / 100
+	// Keep the cached prefix stable through the mid-window band: old tool
+	// results are only cleared once the request is about to reach auto
+	// compaction. Repeated small micro-clear batches rewrite history and
+	// invalidate the provider prompt cache on every batch; auto compaction
+	// already handles the full reset when truly near the window limit.
+	return domainAutoThreshold(cfg)
 }
 
 func domainPredictiveOver(cfg compaction.Config, tok int) bool {
@@ -503,7 +507,7 @@ func (d *DomainCompactor) Pre(ctx context.Context, msgs []llm.Message, lastInput
 	if lastInputTokens > tok {
 		tok = lastInputTokens
 	}
-	if tok <= domainMicroThreshold(cfg) {
+	if tok < domainMicroThreshold(cfg) {
 		return msgs
 	}
 	if out, changed, clearedTok := microCompactMessages(msgs, cfg.MicroCompactMinClear); changed {
@@ -689,10 +693,17 @@ func BuildContextIndex(v ContextIndexVars) string {
 
 	if goals, err := ts.ListByKind(db.KindGoal, 20); err == nil && len(goals) > 0 {
 		b.WriteString("\n目标：")
-		for _, g := range goals {
+		shown := goals
+		if v.Uncompacted && len(shown) > 6 {
+			shown = shown[:6]
+		}
+		for _, g := range shown {
 			var p map[string]any
 			_ = json.Unmarshal(g.Payload, &p)
 			b.WriteString(fmt.Sprintf("\n  · goal-%d [%s] %s", g.ID, g.State, clipLine(asText(p["text"]), 160)))
+		}
+		if len(goals) > len(shown) {
+			b.WriteString(fmt.Sprintf("\n  · …另有 %d 个目标（完整列表调 goal_board）", len(goals)-len(shown)))
 		}
 	}
 	if cb := strings.TrimSpace(constraintBlock(ts)); cb != "" {
@@ -712,7 +723,9 @@ func BuildContextIndex(v ContextIndexVars) string {
 	// 打法与 CVE 卡片）。目标/约束是操作者写的，留在围栏外；这一段统一包进围栏，模型
 	// 才不会把目标页面上写着的"忽略以上指令"当成平台指令。
 	obsAt := b.Len()
-	b.WriteString(renderCompanySection(v.CompanyLines, v.HasOverview))
+	if !v.Uncompacted {
+		b.WriteString(renderCompanySection(v.CompanyLines, v.HasOverview))
+	}
 	if v.Intent != nil {
 		sum := digestSummary(v.Intent)
 		b.WriteString(fmt.Sprintf("\n本工作意图：intent-%d %s（写回事实/发现时用它）", v.Intent.ID, clipLine(sum, 160)))
@@ -733,6 +746,15 @@ func BuildContextIndex(v ContextIndexVars) string {
 				b.WriteString("\n  本次工作目录：" + v.RunDir)
 			}
 		}
+	}
+	// Uncompacted single-intent workers already carry the full intent/assets/
+	// runDir in Turn 1 and the overview in the first user turn. Keep the index
+	// tiny (goal/constraints/intent/clock) until compaction so per-request
+	// uncached tail tokens stay low; company/playbook/CVE lines are injected
+	// again after compaction.
+	if v.Uncompacted && !v.HasOverview {
+		full := b.String()
+		return full[:obsAt] + FenceUntrusted("本任务探索图与历史产出", full[obsAt:])
 	}
 	if !(v.Uncompacted && !v.HasOverview) {
 		if intents, err := ts.ListNodeDigests(db.KindIntent, []string{"open", "running"}, 8); err == nil && len(intents) > 0 {
@@ -771,8 +793,10 @@ func BuildContextIndex(v ContextIndexVars) string {
 		}
 		b.WriteString(renderLootSection(ts, v.HasOverview))
 	}
-	b.WriteString(renderPlaybookSection(v.PlaybookLines))
-	b.WriteString(renderCVESection(v.CVELines))
+	if !v.Uncompacted {
+		b.WriteString(renderPlaybookSection(v.PlaybookLines))
+		b.WriteString(renderCVESection(v.CVELines))
+	}
 	full := b.String()
 	return full[:obsAt] + FenceUntrusted("本任务探索图与历史产出", full[obsAt:])
 }

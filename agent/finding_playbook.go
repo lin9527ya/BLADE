@@ -165,6 +165,7 @@ func SummarizeFindingPlaybook(ctx context.Context, prov llm.Provider, in Finding
 		MaxTokens:       maxTokens,
 		Temperature:     &temp,
 		Thinking:        "disabled",
+		PromptCacheKey:  OneShotPromptCacheKey(findingPlaybookSystemPrompt),
 	}
 	msg, _, _, err := prov.Complete(ctx, req)
 	if err != nil {

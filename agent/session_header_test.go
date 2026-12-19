@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/lin9527ya/Norma/transcript"
+	"github.com/lin9527ya/blade/llmpool"
 )
 
 // fakeRT records the request it saw and returns a minimal 200 response.
@@ -64,5 +65,35 @@ func TestSessionHeaderFallbackWhenNoSessionID(t *testing.T) {
 	got := base.seen.Header.Get("x-session-id")
 	if !strings.HasPrefix(got, "oneshot-") || len(got) <= len("oneshot-") {
 		t.Fatalf("x-session-id = %q, want generated oneshot-* fallback", got)
+	}
+}
+
+func TestSessionHeaderPrefersCacheAffinity(t *testing.T) {
+	base := &fakeRT{}
+	rt := quotaAwareTransport{base: base, sessionHeaderKey: "x-opencode-session"}
+	ctx := transcript.WithSessionID(context.Background(), "exp7-worker-i99")
+	ctx = llmpool.WithCacheAffinity(ctx, "exp7-worker-slot2")
+	if _, err := rt.RoundTrip(newReq(ctx)); err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	if got := base.seen.Header.Get("x-opencode-session"); got != "exp7-worker-slot2" {
+		t.Fatalf("cache-affinity session header = %q, want exp7-worker-slot2", got)
+	}
+}
+
+func TestWorkerCacheAffinityStableAcrossIntents(t *testing.T) {
+	// Legacy fixed slots remain slot-scoped.
+	if got := workerCacheAffinity(7, 2); got != "exp7-worker-slot2" {
+		t.Fatalf("slot affinity = %q", got)
+	}
+	if got := workerCacheAffinity(7, 3); got != "exp7-worker-slot3" {
+		t.Fatalf("different slot affinity = %q", got)
+	}
+	// Default per-intent workers share one task-scoped affinity bucket.
+	if got := workerCacheAffinity(7, 0); got != "exp7-worker" {
+		t.Fatalf("per-intent task affinity = %q", got)
+	}
+	if got := workerCacheAffinity(8, 0); got != "exp8-worker" {
+		t.Fatalf("different task affinity = %q", got)
 	}
 }

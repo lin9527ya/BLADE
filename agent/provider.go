@@ -583,12 +583,18 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	for k, v := range t.customHeaders {
 		req.Header.Set(k, v)
 	}
-	// Custom session-id header: name is user-configured, value is THIS run's
-	// session id (norma stashes it on the context via transcript.WithSessionID).
-	// Stable across a session's turns and distinct across sessions — exactly what
-	// a session-keyed prompt cache wants. Skipped when no session id is present.
+	// Custom session-id header: name is user-configured. Cache-affinity value
+	// (task/slot-scoped) wins when present; otherwise fall back to the run's
+	// transcript session id set by Norma via transcript.WithSessionID. Both are
+	// stable across a conversation's turns for session-keyed prompt caches.
 	if t.sessionHeaderKey != "" {
-		sid := transcript.SessionIDFrom(req.Context())
+		// Prefer the run's cache-affinity id (stable per worker slot) over the
+		// per-intent transcript session id, so session-keyed gateways reuse the
+		// cached static prefix across intents without sharing history.
+		sid := llmpool.CacheAffinityFrom(req.Context())
+		if sid == "" {
+			sid = transcript.SessionIDFrom(req.Context())
+		}
 		if sid == "" {
 			// One-shot callers (playbook summarize/import, vision probe, etc.) do not
 			// go through an agent session loop, so no session id is attached to ctx.

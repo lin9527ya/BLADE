@@ -55,6 +55,7 @@ func GenerateAutoTitle(ctx context.Context, prov llm.Provider, content string) (
 		Messages:        []llm.Message{llm.UserText(content)},
 		MaxTokens:       maxTokens,
 		Thinking:        "disabled",
+		PromptCacheKey:  OneShotPromptCacheKey(autoTitleSystemPrompt),
 	}
 	if !preserveThinking {
 		temp := 0.0

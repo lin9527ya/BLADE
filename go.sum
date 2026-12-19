@@ -57,6 +57,8 @@ github.com/lin9527ya/Norma v0.5.17 h1:W9dZopLjMXsnhhUHJSQs6a7SeHUraFoSlZmEe8xLF7
 github.com/lin9527ya/Norma v0.5.17/go.mod h1:uf5HBOWZSf+a7rrXtx5Q3vkDVjxJNkygVI7mbhfF+Jg=
 github.com/lin9527ya/Norma v0.5.18 h1:EkDVu1NOr6xTXTLEg1+dhMQCa3Hq9+lzBHaRM7zGn0U=
 github.com/lin9527ya/Norma v0.5.18/go.mod h1:uf5HBOWZSf+a7rrXtx5Q3vkDVjxJNkygVI7mbhfF+Jg=
+github.com/lin9527ya/Norma v0.5.19 h1:2PQSczL2vBAZ2sbEr1cHkKOb/ylOZKBT3y2QhchzCBw=
+github.com/lin9527ya/Norma v0.5.19/go.mod h1:uf5HBOWZSf+a7rrXtx5Q3vkDVjxJNkygVI7mbhfF+Jg=
 github.com/lqqyt2423/go-mitmproxy v1.9.2 h1:+QTbDyUUaVRmEavPq0/eWzJ2K+K4JdL4ff91s/adnxk=
 github.com/lqqyt2423/go-mitmproxy v1.9.2/go.mod h1:6H5PR+nbVsiGQJC/Y98GHJItyFcmP/Z0txAgjhG2a80=
 github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=

@@ -391,13 +391,23 @@ func TestDomainCompactorCalibratedTokensPreventPrematureAutoCompact(t *testing.T
 		t.Fatal("below 75% microThreshold must not clear tool results prematurely")
 	}
 
-	// 场景 2: lastInputTokens=620K（超过 75% microThreshold=585K）时只做 MicroCompact，绝不因 bytes/3 误触发 AutoCompact。
+	// 场景 2: 620K 仍低于 autoThreshold(750K) 且不会预测溢出：不得清理旧工具结果，
+	// 以免在窗口中段每批改写历史前缀、整段打掉 provider prompt cache。
 	out2 := d.Pre(context.Background(), msgs, 620000)
 	if len(prov.reqs) != 0 {
-		t.Fatalf("MicroCompact should prevent premature AutoCompact at 620K/800K, got %d summary calls", len(prov.reqs))
+		t.Fatalf("mid-window 620K/800K must not AutoCompact, got %d summary calls", len(prov.reqs))
+	}
+	if len(out2) != len(msgs) || strings.Contains(out2[1].Text(), domainMicroClearedText) {
+		t.Fatal("mid-window 620K/800K must keep history byte-stable for prefix cache")
+	}
+
+	// 场景 3: 达到 autoThreshold(750K) 后才做一次批量 MicroCompact，且清理省够空间时不触发摘要。
+	out3 := d.Pre(context.Background(), msgs, 760000)
+	if len(prov.reqs) != 0 {
+		t.Fatalf("batch MicroCompact should avoid unnecessary summary at 760K/800K, got %d calls", len(prov.reqs))
 	}
 	clearedCount := 0
-	for _, m := range out2 {
+	for _, m := range out3 {
 		for _, b := range m.Content {
 			if b.Type == llm.BlockToolResult && isMicroCleared(b.Content) {
 				clearedCount++
@@ -408,12 +418,12 @@ func TestDomainCompactorCalibratedTokensPreventPrematureAutoCompact(t *testing.T
 		t.Fatalf("expected %d old compactable results cleared, got %d", 14-domainMicroKeepRecent, clearedCount)
 	}
 
-	// 场景 3: 实际接近上限（755K >= 750K autoThreshold）时正常触发一次 AutoCompact。
-	out3 := d.Pre(context.Background(), out2, 755000)
+	// 场景 4: 清理后仍接近上限（下一次请求 lastInput 仍为 760K）时正常触发一次 AutoCompact。
+	out4 := d.Pre(context.Background(), out3, 760000)
 	if len(prov.reqs) != 1 {
-		t.Fatalf("expected 1 auto-compaction call at 755K/800K, got %d", len(prov.reqs))
+		t.Fatalf("expected 1 auto-compaction call when still over threshold, got %d", len(prov.reqs))
 	}
-	if llm.LastBoundaryIndex(out3) < 0 {
+	if llm.LastBoundaryIndex(out4) < 0 {
 		t.Fatal("expected compact boundary after AutoCompact")
 	}
 }
@@ -592,9 +602,10 @@ func TestDomainCompactorAccountsStaticOverheadAndPlannerReadTools(t *testing.T) 
 		t.Fatalf("expected DomainCompactor staticOverhead >= 20000, got %+v", opts.Compactor)
 	}
 
-	// 6 graph_overview calls * 11K tokens = 66K messages (< 84K microThreshold alone).
-	// With ~22K staticOverhead + ~2K index = ~90K (>= 84K micro, < 99K auto and < 89K
-	// predictive after clearing 11K -> 79K), Pre must trigger MicroCompact only.
+	// 6 graph_overview calls * 11K tokens = 66K messages. With ~22K staticOverhead
+	// + ~2K index = ~90K; once the request crosses autoThreshold (~99K) Pre clears
+	// old tool results in one batch, reclaims enough to stay below auto, and must
+	// not call the summarizer.
 	var msgs []llm.Message
 	body := strings.Repeat("node ", 9_000) // 45,000 ASCII bytes
 	for i := 0; i < 6; i++ {
@@ -605,7 +616,7 @@ func TestDomainCompactorAccountsStaticOverheadAndPlannerReadTools(t *testing.T) 
 			Content: []llm.ContentBlock{llm.ToolResultText(id, body[:44000], false)}, // 11K tokens each
 		})
 	}
-	out := dc.Pre(context.Background(), msgs, 0)
+	out := dc.Pre(context.Background(), msgs, 99500)
 	if len(prov.reqs) != 0 {
 		t.Fatalf("expected MicroCompact only without AutoCompact, got %d summary calls", len(prov.reqs))
 	}

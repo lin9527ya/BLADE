@@ -4,6 +4,14 @@
 
 ## [0.9.53] - 2026-12-18
 
+### 缓存命中优化
+
+- **滚动断点 TTL 生效**：Norma 升至 v0.5.19，Anthropic rolling 消息断点跟随 `cache_ttl`（`1h` 时 system/tools/messages 统一发送 `ttl:1h`，未配置仍为 5m）；Anthropic profile 留空默认解析为 `1h`，显式 `5m` 仍可关闭。
+- **缓存亲和 ID 与会话解耦**：worker 使用任务级（旧固定槽位为槽位级）缓存亲和 ID，OpenCode `x-opencode-session` 与 llmpool sticky 路由不再随 per-intent transcript 漂移；transcript 仍按意图隔离，对话历史不串联。
+- **未压缩索引与工具输出瘦身**：`BuildContextIndex` 在未压缩 worker 中只保留目标摘要/约束/当前意图/时钟，company/playbook/CVE 延后到压缩后注入；工具结果默认输出上限 12000 字符（`BLADE_TOOL_OUTPUT_MAX_CHARS` 可调），完整输出仍落盘可读，降低每轮新增未命中 token。
+- **微压缩缓存友好**：旧工具结果的微压缩延后到接近自动压缩阈值时批量执行，避免中段窗口每批改写历史导致整段前缀缓存失效。
+- **一次性调用与诊断**：漏洞沉淀打法/文档提取/自动标题请求带稳定 `PromptCacheKey`；缓存结构诊断记录同会话请求间隔与 miss 归因，便于定位 TTL 过期与前缀变化。
+
 ### 安全加固（反制防护）
 
 - **反蜜罐/反外泄 Guard（借鉴 ARTEX 反蜜罐）**：新增有界检测视图（raw/canonical/compacted/path-normalized/decoded）与精确规则 EX-01~08（身份/env 经参数/管道/编码/`/dev/tcp` 外发、下载内容管道或落盘后交给解释器执行），仅高置信 Shell 数据流形态直接拒绝；单引号字面量/echo 文本等负例不误判。敏感源+变换+出口、C2 路径等模糊组合只进入 ASK/Judge，不直接给模型行为定罪。

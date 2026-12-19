@@ -22,6 +22,7 @@ import (
 	"github.com/lin9527ya/Norma/transcript"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/intercept"
+	"github.com/lin9527ya/blade/llmpool"
 	"github.com/lin9527ya/blade/safefs"
 )
 
@@ -173,6 +174,19 @@ func workerResumeSlot(payload []byte) int {
 		return meta.ResumeSlot
 	}
 	return 0
+}
+
+// workerCacheAffinity is the provider prompt-cache affinity id for a worker
+// run. Legacy fixed-slot workers stay slot-scoped; the default per-intent
+// worker dispatcher has no fixed slot, so share one task-scoped worker bucket
+// across its concurrent intents (same isolation boundary as transcript: per
+// intent). This keeps x-opencode-session / failover sticky routing on one cache
+// bucket for the shared static prefix without mixing conversation history.
+func workerCacheAffinity(explorationID int64, slot int) string {
+	if slot > 0 {
+		return fmt.Sprintf("exp%d-worker-slot%d", explorationID, slot)
+	}
+	return fmt.Sprintf("exp%d-worker", explorationID)
 }
 
 func workerSlotNumber(name string) int {
@@ -900,6 +914,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			ctxDir = filepath.Join(runDir, "session")
 		}
 	}
+	// Cache affinity is independent from the per-intent transcript/session id:
+	// gateways keyed by x-opencode-session and the pool's sticky routing keep the
+	// same static prefix bucket across intents (task-scoped for per-intent
+	// workers, slot-scoped for legacy fixed slots), while the transcript stays
+	// isolated per intent.
+	ctx = llmpool.WithCacheAffinity(ctx, workerCacheAffinity(ts.ID(), slot))
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -1014,12 +1034,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// 因步数=夹逼窗口内步数先耗尽→回落 per-run 词。非 clamped 维持纯 per-run。
 		Settlement: settle,
 		// large tool output spills to cmd-output/ with a head + pointer (SDK tool.Capture);
-		// full output preserved on disk. 截断上限用 SDK 默认(30000 字符)。
-		ToolOutputDir: cmdOutDir(runDir),
-		TaskOutputDir: taskOutDir(runDir),
-		Todos:         actool.NewTodoStore(), // 会话级临时待办（TodoWrite），纯规划用，退出即丢
-		NonStreaming:  w.nonStreaming(),      // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:     w.maxTokens(),         // 0 = 不发上限,由服务端默认值决定
+		// full output preserved on disk. 截断上限默认 12000 字符（可配，压低每轮未命中尾段）。
+		ToolOutputDir:      cmdOutDir(runDir),
+		MaxToolOutputChars: maxToolOutputChars(),
+		TaskOutputDir:      taskOutDir(runDir),
+		Todos:              actool.NewTodoStore(), // 会话级临时待办（TodoWrite），纯规划用，退出即丢
+		NonStreaming:       w.nonStreaming(),      // 该 profile 选非流式时走 Provider.Complete
+		MaxTokens:          w.maxTokens(),         // 0 = 不发上限,由服务端默认值决定
 	}
 	w.cacheOpts.apply(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)

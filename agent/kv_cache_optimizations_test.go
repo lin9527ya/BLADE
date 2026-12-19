@@ -63,6 +63,9 @@ func TestBuildContextIndexUncompactedSlimmingAndClockBucket(t *testing.T) {
 		RunDir:         "/work/tasks/1/i1",
 		Slot:           0,
 		Clock:          clock,
+		CompanyLines:   []string{"UNCOMPACTED_COMPANY_CHURN"},
+		PlaybookLines:  []string{"UNCOMPACTED_PLAYBOOK_CHURN"},
+		CVELines:       []string{"UNCOMPACTED_CVE_CHURN"},
 		Uncompacted:    true,
 		StabilizeClock: true,
 	})
@@ -71,6 +74,11 @@ func TestBuildContextIndexUncompactedSlimmingAndClockBucket(t *testing.T) {
 	}
 	if strings.Contains(uncompacted, "SIBLING_QUEUE_CHURN") || strings.Contains(uncompacted, "SIBLING_FINDING_CHURN") || strings.Contains(uncompacted, "计数：") {
 		t.Fatalf("uncompacted worker index must omit sibling-churning intents/findings/stats:\n%s", uncompacted)
+	}
+	for _, churn := range []string{"UNCOMPACTED_COMPANY_CHURN", "UNCOMPACTED_PLAYBOOK_CHURN", "UNCOMPACTED_CVE_CHURN"} {
+		if strings.Contains(uncompacted, churn) {
+			t.Fatalf("uncompacted worker index must omit %s until compaction:\n%s", churn, uncompacted)
+		}
 	}
 	if !strings.Contains(uncompacted, "剩余约 40 分钟") {
 		t.Fatalf("expected 5-minute clock bucket (40m), got:\n%s", uncompacted)
@@ -84,6 +92,9 @@ func TestBuildContextIndexUncompactedSlimmingAndClockBucket(t *testing.T) {
 		RunDir:         "/work/tasks/1/i1",
 		Slot:           0,
 		Clock:          clock,
+		CompanyLines:   []string{"COMPACTED_COMPANY_LINE"},
+		PlaybookLines:  []string{"COMPACTED_PLAYBOOK_LINE"},
+		CVELines:       []string{"COMPACTED_CVE_LINE"},
 		Uncompacted:    false,
 		StabilizeClock: true,
 	})
@@ -92,6 +103,11 @@ func TestBuildContextIndexUncompactedSlimmingAndClockBucket(t *testing.T) {
 	}
 	if !strings.Contains(compacted, "SIBLING_QUEUE_CHURN") || !strings.Contains(compacted, "SIBLING_FINDING_CHURN") {
 		t.Fatalf("compacted recovery index must restore full graph queues/findings:\n%s", compacted)
+	}
+	for _, want := range []string{"COMPACTED_COMPANY_LINE", "COMPACTED_PLAYBOOK_LINE", "COMPACTED_CVE_LINE"} {
+		if !strings.Contains(compacted, want) {
+			t.Fatalf("compacted recovery index must restore %s:\n%s", want, compacted)
+		}
 	}
 
 	// Uncompacted Planner (HasOverview=true) skips duplicate company/playbook/cve lists.

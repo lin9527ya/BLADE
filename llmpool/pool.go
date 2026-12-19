@@ -637,6 +637,12 @@ func preferSameFormat(in []*Member, pref string) []*Member {
 }
 
 func sessionKey(ctx context.Context, req llm.CompletionRequest) string {
+	// Explicit cache affinity (e.g. worker slot) must win over the short-lived
+	// per-intent transcript session id so sticky routing keeps the shared static
+	// prefix on one member across intents.
+	if affinity := CacheAffinityFrom(ctx); affinity != "" {
+		return affinity
+	}
 	if sid := transcript.SessionIDFrom(ctx); sid != "" {
 		return sid
 	}

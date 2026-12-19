@@ -42,6 +42,7 @@ type CacheDiagnostic struct {
 	SharedMessages   int               `json:"shared_messages"`
 	Messages         int               `json:"messages"`
 	PreviousMessages int               `json:"previous_messages"`
+	SincePreviousMS  int64             `json:"since_previous_ms,omitempty"`
 	SystemStatic     cachePart         `json:"system_static,omitempty"`
 	System           cachePart         `json:"system"`
 	Tools            cachePart         `json:"tools"`
@@ -86,6 +87,7 @@ func ClearCacheDiagnostics() {
 	cacheTraceHistory.Lock()
 	cacheTraceHistory.last = map[string]cacheSignature{}
 	cacheTraceHistory.lastByRole = map[string]cacheSignature{}
+	cacheTraceHistory.lastAt = map[string]time.Time{}
 	cacheTraceHistory.Unlock()
 	cacheDiagnostics.Lock()
 	cacheDiagnostics.rows = nil
