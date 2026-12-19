@@ -55,7 +55,7 @@ services:
       - ALL
 
   blade:
-    # 拉取模式：.env 设置 BLADE_IMAGE=linya9527/blade:0.9.53-dev 后执行
+    # 拉取模式：.env 设置 BLADE_IMAGE=linya9527/blade:0.9.53 后执行
     #   docker compose pull blade && docker compose up -d --no-build   # 全栈（含 searxng）
     # 本地构建模式：不设 BLADE_IMAGE，先 ./build.sh --docker 产出 dist/<arch>/blade，
     # 再 docker compose up -d --build（镜像名为 blade:${BLADE_TAG:-local}）。
