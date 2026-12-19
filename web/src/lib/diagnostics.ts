@@ -94,5 +94,5 @@ export function cacheStructureExplanation(row: CacheStructure): string {
     return "历史消息前缀变化（压缩/改写或新增轮次），可能影响复用；不是根因确认";
   if (row.since_previous_ms && row.since_previous_ms > 300000)
     return `上次同会话请求间隔约 ${(row.since_previous_ms / 1000).toFixed(0)}s，超过 5m 时短 TTL 前缀会整段过期；结合网关 TTL 判断`;
-  return "未发现系统、工具或已有消息前缀变化；若命中仍低，优先检查网关 TTL/保留策略与滚动断点";
+  return "未发现系统、工具或已有消息前缀变化；若命中仍低，优先检查网关 TTL/保留策略与滚动断点（原因不能仅凭结构确定）";
 }
