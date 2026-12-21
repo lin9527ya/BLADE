@@ -41,7 +41,7 @@ func TestLookupModelDefaultsPrecedence(t *testing.T) {
 	if d := LookupModelDefaults("anthropic/claude-sonnet-4.5", "openai"); d.Source != "preset" || d.ContextK != 200 {
 		t.Fatalf("preset lookup=%+v", d)
 	}
-	if d := LookupModelDefaults("deepseek-v4.1-flash", ""); d.ContextK != 256 || d.Source != "meta" {
+	if d := LookupModelDefaults("deepseek-v4.1-flash", ""); d.ContextK != 1000 || d.Source != "meta" {
 		t.Fatalf("flash lookup=%+v", d)
 	}
 	if d := LookupModelDefaults("claude-sonnet-4-x", ""); d.ContextK != 200 || d.Source != "name" {

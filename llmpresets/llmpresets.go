@@ -140,10 +140,7 @@ func nameContextK(model string) int {
 		return 1024
 	case strings.Contains(model, "deepseek"):
 		if strings.Contains(model, "v4") {
-			if strings.Contains(model, "flash") {
-				return 256
-			}
-			return 1024
+			return 1000
 		}
 		return 128
 	case strings.Contains(model, "claude"):

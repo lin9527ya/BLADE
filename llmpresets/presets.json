@@ -19,7 +19,7 @@
     "models": [
       {
         "id": "deepseek-v4.1-flash",
-        "context_k": 256,
+        "context_k": 1000,
         "reasoning": true,
         "max_tokens": 8192
       },
@@ -48,7 +48,7 @@
     "models": [
       {
         "id": "deepseek/deepseek-v4.1-flash",
-        "context_k": 256,
+        "context_k": 1000,
         "reasoning": true,
         "max_tokens": 8192
       },
@@ -151,11 +151,11 @@
     "format": "openai",
     "base_url": "https://api.deepseek.com",
     "auth_note": "API Key 走 Authorization: Bearer 头（platform.deepseek.com）",
-    "note": "V4 Flash 在 agenic 长上下文下表现退化，BLADE 会把压缩窗口封顶 256K；需要更长上下文请用非 flash 模型。",
+    "note": "V4 Flash（12-14 更新）不再单独封顶，压缩窗口按配置值生效（全局默认 1000K）。",
     "models": [
       {
         "id": "deepseek-v4.1-flash",
-        "context_k": 256,
+        "context_k": 1000,
         "reasoning": true
       },
       {
@@ -213,7 +213,7 @@
     "models": [
       {
         "id": "deepseek-v4.1-flash",
-        "context_k": 256,
+        "context_k": 1000,
         "reasoning": true,
         "max_tokens": 8192
       },
@@ -257,7 +257,7 @@
       },
       {
         "id": "deepseek-v4.1-flash",
-        "context_k": 256,
+        "context_k": 1000,
         "reasoning": true,
         "max_tokens": 8192
       }

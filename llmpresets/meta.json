@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-09",
+  "updated": "2026-12-21",
   "source": "curated from Pojun v0.4.133 meta + BLADE model-aware compaction defaults",
   "models": {
     "gpt-5.2": {"context_k": 400, "reasoning": true, "max_tokens_field": "max_completion_tokens"},
@@ -9,7 +9,7 @@
     "claude-opus-4-8": {"context_k": 200, "reasoning": true, "max_tokens": 8192},
     "claude-sonnet-5-5": {"context_k": 200, "reasoning": true, "max_tokens": 8192},
     "claude-haiku-4-5": {"context_k": 200, "reasoning": true, "max_tokens": 8192},
-    "deepseek-v4.1-flash": {"context_k": 256, "reasoning": true, "max_tokens": 8192},
+    "deepseek-v4.1-flash": {"context_k": 1000, "reasoning": true, "max_tokens": 8192},
     "deepseek-v4.1": {"context_k": 1024, "reasoning": true, "max_tokens": 8192},
     "deepseek-chat": {"context_k": 128, "reasoning": false},
     "deepseek-reasoner": {"context_k": 128, "reasoning": true},

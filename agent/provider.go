@@ -215,9 +215,6 @@ func defaultWindowKForModel(model string) int {
 		return 1000
 	case strings.Contains(m, "deepseek"):
 		if strings.Contains(m, "v4") {
-			if strings.Contains(m, "flash") {
-				return 256
-			}
 			return 1000
 		}
 		return 128
@@ -236,26 +233,14 @@ func defaultWindowKForModel(model string) int {
 	}
 }
 
-// isDeepSeekV4Flash is the agentic long-context degradation tier: even when the
-// profile says 1M, compaction must start far earlier (~230K) because upstream
-// 524/timeouts and instruction-following degrade at long context.
-func isDeepSeekV4Flash(model string) bool {
-	m := strings.ToLower(strings.TrimSpace(model))
-	return strings.Contains(m, "deepseek") && strings.Contains(m, "v4") && strings.Contains(m, "flash")
-}
-
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds: the user-configured ContextWindowK when set, otherwise a
-// model-aware default; DeepSeek V4 Flash is capped at 256K even when explicitly
-// configured higher. The result is clamped to [32K, 1M] so compaction stays
-// effective.
+// model-aware default. No model-specific cap is applied on top of an explicit
+// setting; the result is only clamped to [32K, 1M] so compaction stays effective.
 func (c Config) CompactionWindow() int {
 	k := c.ContextWindowK
 	if k <= 0 {
 		k = defaultWindowKForModel(c.Model)
-	}
-	if k > 256 && isDeepSeekV4Flash(c.Model) {
-		k = 256
 	}
 	if k < minWindowK {
 		k = minWindowK

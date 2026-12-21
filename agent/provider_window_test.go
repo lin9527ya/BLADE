@@ -2,7 +2,7 @@ package agent
 
 import "testing"
 
-func TestCompactionWindowModelDefaultsAndFlashCap(t *testing.T) {
+func TestCompactionWindowModelDefaultsAndExplicit(t *testing.T) {
 	cases := []struct {
 		name  string
 		model string
@@ -18,8 +18,9 @@ func TestCompactionWindowModelDefaultsAndFlashCap(t *testing.T) {
 		{"gemini", "gemini-2.5-pro", 0, 1_000_000},
 		{"deepseek v3", "deepseek-chat", 0, 128_000},
 		{"deepseek v4", "deepseek-v4.1", 0, 1_000_000},
-		{"deepseek v4 flash default", "deepseek-v4.1-flash", 0, 256_000},
-		{"deepseek v4 flash explicit 1m capped", "deepseek-v4.1-flash", 1000, 256_000},
+		{"deepseek v4 flash default", "deepseek-v4.1-flash", 0, 1_000_000},
+		{"deepseek v4 flash explicit 800k honored", "deepseek-v4.1-flash", 800, 800_000},
+		{"deepseek v4 flash explicit 1m honored", "deepseek-v4.1-flash", 1000, 1_000_000},
 		{"deepseek v4 flash explicit 128k", "deepseek-v4.1-flash", 128, 128_000},
 		{"explicit wins", "claude-sonnet-4-5", 500, 500_000},
 		{"floor", "custom", 5, 32_000},
