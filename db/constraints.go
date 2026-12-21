@@ -19,6 +19,9 @@ type Constraint struct {
 // ListConstraints returns this exploration's constraints, allow before deny, oldest
 // first within each group (stable render order for the prompt block + UI).
 func (s *ExplorationStore) ListConstraints() ([]Constraint, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("exploration store unavailable")
+	}
 	rows, err := s.db.Query(`
 SELECT id, kind, text, COALESCE(origin,''), created_at
 FROM task_constraints WHERE exploration_id=$1

@@ -2713,8 +2713,9 @@ type intentItem struct {
 	Route           string   `json:"route,omitempty"`
 	Produces        []string `json:"produces,omitempty"`
 	Acceptance      string   `json:"acceptance,omitempty"`
-	// Optional bounded-run budget (TaskEnvelope): caps this intent's worker run
-	// without changing the task-wide defaults.
+	// Deprecated compatibility fields: 旧提示词/旧对话可能仍传 max_turns /
+	// max_duration_seconds。Planner 不再允许给 Worker 设固定预算（会提前掐断
+	// 自主探索）；字段保留仅用于识别后剥离并返回警告，不写入 payload。
 	MaxTurns           int               `json:"max_turns,omitempty"`
 	MaxDurationSeconds int               `json:"max_duration_seconds,omitempty"`
 	RiskArea           string            `json:"risk_area,omitempty"`
@@ -2783,6 +2784,22 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	warnings := make([]string, 0)
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, warnings, false, false, "", fmt.Errorf("summary 不能为空")
+	}
+	// Planner 不可给 Worker 设置固定轮次/时长预算：这类硬预算会让 Worker 在
+	// 还没完成验证/利用链时被 SDK 截断并结算成 exhausted。旧提示词/旧对话仍
+	// 可能传 max_turns/max_duration_seconds，这里统一剥离并给出警告；Worker
+	// 按 success_criteria / stop_condition 与实际情况自然收尾。
+	if it.MaxTurns > 0 || it.MaxDurationSeconds > 0 {
+		blocked := make([]string, 0, 2)
+		if it.MaxTurns > 0 {
+			blocked = append(blocked, fmt.Sprintf("max_turns=%d", it.MaxTurns))
+			it.MaxTurns = 0
+		}
+		if it.MaxDurationSeconds > 0 {
+			blocked = append(blocked, fmt.Sprintf("max_duration_seconds=%d", it.MaxDurationSeconds))
+			it.MaxDurationSeconds = 0
+		}
+		warnings = append(warnings, fmt.Sprintf("已忽略 Planner 设置的固定预算 %s：Worker 不再接受 max_turns/max_duration_seconds，将按完成/停止条件自然收尾", strings.Join(blocked, "/")))
 	}
 	// 目标归属是结构化契约：有 open goals 时必须绑定目标或显式声明
 	// goal_unlinked_reason；没有 open goals 时自动标记 no_open_goal。绝不静默
@@ -3067,22 +3084,6 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	if stop := strings.TrimSpace(it.StopCondition); stop != "" {
 		payload["stop_condition"] = stop
 	}
-	if it.MaxTurns > 0 || it.MaxDurationSeconds > 0 {
-		budget := map[string]any{}
-		if it.MaxTurns > 0 {
-			if it.MaxTurns > 200 {
-				it.MaxTurns = 200
-			}
-			budget["max_turns"] = it.MaxTurns
-		}
-		if it.MaxDurationSeconds > 0 {
-			if it.MaxDurationSeconds > 86400 {
-				it.MaxDurationSeconds = 86400
-			}
-			budget["max_duration_seconds"] = it.MaxDurationSeconds
-		}
-		payload["budget"] = budget
-	}
 	if ra := strings.TrimSpace(it.RiskArea); ra != "" {
 		payload["risk_area"] = db.NormalizeRiskArea(ra)
 	}
@@ -3298,35 +3299,34 @@ func validGoalUnlinkedReason(reason string) bool {
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
-	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向：summary 一句话写清要在哪个入口做什么、验证什么。优先把一轮筛出的多个方向放进 intents 数组一次提交；返回 ids 与 intents 等长同序，失败项 id=0 并带 errors。若开放目标本身要求生成方案/报告，填其 goal_id 正常推进；若目标为漏洞/拿权/覆盖等技术目的，严禁以 exploration 派发汇总/校对报告类元文书任务。规划者的轻量观察用 observation 交接（worker 会看到「待验证，不是证据」），不要写成事实。重试/复核已有方向时，summary 必须写清这次变化（身份/入口/手法/版本/新证据）并填 hypothesis/stop_condition；只换措辞不算新方向。",
-		obj(map[string]any{
-			"intents":              map[string]any{"type": "array", "description": "要新增的探索方向数组。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。", "items": map[string]any{"type": "object"}},
-			"summary":              str("[单条] 一句话描述这个探索方向：在哪个具体入口（路径/主机/参数/版本）做什么 + 验证什么。重试/复核已有方向时写清这次变了什么（身份/入口/手法/版本/新证据）。"),
-			"asset_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
-			"lead_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
-			"goal_id":              idp("有未达成目标时必填：本方向服务的 open 目标 id，写入 goal --spawns--> intent；与 goal_unlinked_reason 二选一。"),
-			"goal_unlinked_reason": str("可选：当没有可服务目标或确属纯外围探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一（有未达成目标时 exploration 受配额限制）。"),
-			"goal_unlinked_note":   str("可选：说明该方向为什么暂不服务目标（审计用）。"),
-			"parent_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
-			"verification":         boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
-			"depends_on":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：前置意图 id。默认 advisory：只影响排序、不阻塞领取；只有 depends_on_mode=strict 才在前置仍 open/running/paused 时暂缓派发。"},
-			"depends_on_mode":      str("可选：advisory（默认，只排序）或 strict（强串行）。strict 也会在前置进入任何终态后 fail-open，不会永久卡死。"),
-			"observation":          str("可选：规划者轻量自检中看到、但还不足以作为证据的观察/猜想；随意图交给 worker 验证，不写入事实图，也不能当已观察事实引用。"),
-			"hypothesis":           str("可选：本方向的明确假设（若 X 则 Y），供复盘/去重/验收。"),
-			"success_criteria":     str("可选：什么结果算完成/无产出，供 worker 自检与规划复盘。"),
-			"stop_condition":       str("可选：什么证据出现就停止该方向，避免空转；重试/复核已有方向时应当填写，避免循环。"),
-			"mechanism":            str("可选：稳定打法键（如 shiro-deserialize），用于态势聚合、人工去重参考；不再作为硬去重门。"),
-			"route":                str("可选：路线/链路名（如 auth-bypass->shiro-rce），用于态势聚合与并行调度。"),
-			"produces":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：约定产物（rce/foothold/credential/...）。"},
-			"acceptance":           str("可选：产物验收条件（有命令回显/可重复/可读取等）。"),
-			"max_turns":            intp("可选：本次意图 worker 轮次上限（1-200），覆盖任务默认值，用于有界 TaskEnvelope。"),
-			"max_duration_seconds": intp("可选：本次意图 worker 墙钟上限（秒，1-86400），与任务 deadline 取更小值。"),
-			"risk_area":            str("可选：漏洞类别（sqli/xss/rce/ssrf/idor/authz/auth/logic/upload/traversal/disclosure/other）。"),
-			"techniques":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：ATT&CK 技术 ID（T1190 等）。"},
-			"priority":             intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),
-			"requires":             map[string]any{"type": "array", "description": "可选：本方向执行前必须已具备的前提（HoloCell 休眠）。列出的 fact/capability/credential 全部满足前，意图以 waiting 落库、不占槽位、不进 frontier；新事实/战果满足后系统自动唤醒并转回待领。元素：{type: fact|capability|credential, node_id 或 key, polarity?, max_age_seconds?, verification?, target?}。用于：需要先拿到某条凭据/某台机器会话才能继续的方向。", "items": map[string]any{"type": "object"}},
-			"race_group":           str("可选：赛马组名（^[a-zA-Z0-9._-]{1,64}$）。同一障碍的多条互斥假设共用一组：并行执行，首个产出 observed+positive 事实或 confirmed 中/高危 finding 的意图获胜，其余活态成员被取消为 race_lost（已有产出保留）。只把\"先验者胜出后其余确实没有继续价值\"的假设编成一组；不同 URL 的同类测试不要硬编成一组。"),
-		}),
+	schema := obj(map[string]any{
+		"intents":              map[string]any{"type": "array", "description": "要新增的探索方向数组。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。", "items": map[string]any{"type": "object"}},
+		"summary":              str("[单条] 一句话描述这个探索方向：在哪个具体入口（路径/主机/参数/版本）做什么 + 验证什么。重试/复核已有方向时写清这次变了什么（身份/入口/手法/版本/新证据）。"),
+		"asset_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
+		"lead_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
+		"goal_id":              idp("有未达成目标时必填：本方向服务的 open 目标 id，写入 goal --spawns--> intent；与 goal_unlinked_reason 二选一。"),
+		"goal_unlinked_reason": str("可选：当没有可服务目标或确属纯外围探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一（有未达成目标时 exploration 受配额限制）。"),
+		"goal_unlinked_note":   str("可选：说明该方向为什么暂不服务目标（审计用）。"),
+		"parent_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
+		"verification":         boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
+		"depends_on":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：前置意图 id。默认 advisory：只影响排序、不阻塞领取；只有 depends_on_mode=strict 才在前置仍 open/running/paused 时暂缓派发。"},
+		"depends_on_mode":      str("可选：advisory（默认，只排序）或 strict（强串行）。strict 也会在前置进入任何终态后 fail-open，不会永久卡死。"),
+		"observation":          str("可选：规划者轻量自检中看到、但还不足以作为证据的观察/猜想；随意图交给 worker 验证，不写入事实图，也不能当已观察事实引用。"),
+		"hypothesis":           str("可选：本方向的明确假设（若 X 则 Y），供复盘/去重/验收。"),
+		"success_criteria":     str("可选：什么结果算完成/无产出，供 worker 自检与规划复盘。"),
+		"stop_condition":       str("可选：什么证据出现就停止该方向，避免空转；重试/复核已有方向时应当填写，避免循环。"),
+		"mechanism":            str("可选：稳定打法键（如 shiro-deserialize），用于态势聚合、人工去重参考；不再作为硬去重门。"),
+		"route":                str("可选：路线/链路名（如 auth-bypass->shiro-rce），用于态势聚合与并行调度。"),
+		"produces":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：约定产物（rce/foothold/credential/...）。"},
+		"acceptance":           str("可选：产物验收条件（有命令回显/可重复/可读取等）。"),
+		"risk_area":            str("可选：漏洞类别（sqli/xss/rce/ssrf/idor/authz/auth/logic/upload/traversal/disclosure/other）。"),
+		"techniques":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：ATT&CK 技术 ID（T1190 等）。"},
+		"priority":             intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),
+		"requires":             map[string]any{"type": "array", "description": "可选：本方向执行前必须已具备的前提（HoloCell 休眠）。列出的 fact/capability/credential 全部满足前，意图以 waiting 落库、不占槽位、不进 frontier；新事实/战果满足后系统自动唤醒并转回待领。元素：{type: fact|capability|credential, node_id 或 key, polarity?, max_age_seconds?, verification?, target?}。用于：需要先拿到某条凭据/某台机器会话才能继续的方向。", "items": map[string]any{"type": "object"}},
+		"race_group":           str("可选：赛马组名（^[a-zA-Z0-9._-]{1,64}$）。同一障碍的多条互斥假设共用一组：并行执行，首个产出 observed+positive 事实或 confirmed 中/高危 finding 的意图获胜，其余活态成员被取消为 race_lost（已有产出保留）。只把\"先验者胜出后其余确实没有继续价值\"的假设编成一组；不同 URL 的同类测试不要硬编成一组。"),
+	})
+	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向：summary 一句话写清要在哪个入口做什么、验证什么。优先把一轮筛出的多个方向放进 intents 数组一次提交；返回 ids 与 intents 等长同序，失败项 id=0 并带 errors。若开放目标本身要求生成方案/报告，填其 goal_id 正常推进；若目标为漏洞/拿权/覆盖等技术目的，严禁以 exploration 派发汇总/校对报告类元文书任务。规划者的轻量观察用 observation 交接（worker 会看到「待验证，不是证据」），不要写成事实。重试/复核已有方向时，summary 必须写清这次变化（身份/入口/手法/版本/新证据）并填 hypothesis/stop_condition；只换措辞不算新方向。不要给 Worker 设置固定轮次/时长预算：本工具无此参数，Worker 按完成/停止条件自然收尾。",
+		schema,
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Intents []intentItem `json:"intents"`

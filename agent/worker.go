@@ -587,20 +587,6 @@ func taskOutDir(dir string) string { return filepath.Join(dir, "task-output") }
 
 // perIntentWorkerSession 是 worker 会话粒度的 A/B 开关：每个意图一条独立会话
 // （ARTEX 的做法），而不是按槽位跨意图复用历史。默认每意图隔离；显式关闭可恢复槽位复用。既有 logical session 仍保留以便续跑。
-// intentBudget reads optional bounded-run limits from the intent payload.
-func intentBudget(payload json.RawMessage) (maxTurns, maxDurationSeconds int) {
-	var p struct {
-		Budget struct {
-			MaxTurns           int `json:"max_turns"`
-			MaxDurationSeconds int `json:"max_duration_seconds"`
-		} `json:"budget"`
-	}
-	if json.Unmarshal(payload, &p) == nil {
-		return p.Budget.MaxTurns, p.Budget.MaxDurationSeconds
-	}
-	return 0, 0
-}
-
 func perIntentWorkerSession() bool {
 	return db.PerIntentWorkerSession("")
 }
@@ -635,21 +621,47 @@ func renderWorkerIntentTurn(intent *db.Node, assetsJSON, runDir string, slot int
 	return renderWorkerIntentTurnWithMode(intent, assetsJSON, runDir, slot, slotShared)
 }
 
+// stripIntentBudgetPayload removes deprecated payload.budget before rendering
+// the intent to a worker. Planner-supplied fixed budgets are no longer honored;
+// legacy intents may still carry the field in the persisted payload, and showing
+// it would make the model stop early out of budget anxiety.
+func stripIntentBudgetPayload(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(raw, &p) != nil {
+		return raw
+	}
+	if _, ok := p["budget"]; !ok {
+		return raw
+	}
+	delete(p, "budget")
+	out, err := json.Marshal(p)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 func renderWorkerIntentTurnWithMode(intent *db.Node, assetsJSON, runDir string, slot int, slotShared bool) string {
+	// 历史意图 payload 可能仍带旧 Planner 写的 budget；Worker 不再受其约束，
+	// 提示词里也隐藏它，避免模型提前自我收手。
+	payload := stripIntentBudgetPayload(intent.Payload)
 	var b strings.Builder
 	b.WriteString(workerIntentMarker(intent.ID))
 	b.WriteString("\n【当前意图（本次唯一任务：聚焦这一条，及时写回发现、战果或旁路线索，做完即停）】\n")
 	if slotShared {
 		b.WriteString("以下历史对话属于此前已经结束的意图，仅作背景参考；不要继续旧目标，也不要把旧 intent id/旧工作目录用于本条写回。\n")
 	}
-	b.WriteString(SanitizeUntrusted(string(intent.Payload)))
+	b.WriteString(SanitizeUntrusted(string(payload)))
 	// Planner observations are research notes, not evidence. The full payload is
 	// already visible above; this label prevents a worker from treating a
 	// read-only glance as an observed fact it can just copy into record_fact.
 	var plannerNote struct {
 		Observation string `json:"planner_observation"`
 	}
-	if json.Unmarshal(intent.Payload, &plannerNote) == nil && strings.TrimSpace(plannerNote.Observation) != "" {
+	if json.Unmarshal(payload, &plannerNote) == nil && strings.TrimSpace(plannerNote.Observation) != "" {
 		b.WriteString("\n【规划者观察（待验证，不是事实/证据）】" + clipLine(plannerNote.Observation, 500) +
 			"\n请用你自己的实测证实或推翻它；不要把它直接当结论写回，也不要引用为证据。")
 	}
@@ -658,7 +670,7 @@ func renderWorkerIntentTurnWithMode(intent *db.Node, assetsJSON, runDir string, 
 	var contractWrap struct {
 		Contract *intentContract `json:"contract"`
 	}
-	if json.Unmarshal(intent.Payload, &contractWrap) == nil && contractWrap.Contract != nil {
+	if json.Unmarshal(payload, &contractWrap) == nil && contractWrap.Contract != nil {
 		var parts []string
 		if len(contractWrap.Contract.Produces) > 0 {
 			parts = append(parts, "约定产物："+strings.Join(contractWrap.Contract.Produces, "、"))
@@ -781,6 +793,22 @@ func renderWorkerGraphOverview(data map[string]any) string {
 		"下面是整个任务当前的探索概况。用途有两个：一是知道别人已发现什么，别重复；二是让你探自己这条意图时，能联想到它和全局的关系。\n" +
 		"**发散是好事**：探本意图时尽管深想、多联想。唯一的界线是——别真的动手去执行别的意图（那是别的 worker 的事，由规划者调度）。但凡你联想到有价值的线索（跨资产的联动、疑似另一条利用链的入口、全局层面的可疑点），**务必写进 fact 交规划者**——这是你重要的产出，不是可有可无。宁可多报一条让规划者判断，也别自己咽下去。\n" +
 		string(b)
+}
+
+// resolveWorkerRunBudget computes the SDK run caps for one Worker execution.
+// Planner-supplied intent budgets are intentionally not an input: only the
+// operator-configured agent caps (agentMaxTurns/agentRunTimeout) and the
+// task-level deadline apply. When task constraints explicitly require natural
+// completion (natural=true), agent-level fixed caps are dropped too and only the
+// task deadline remains.
+func resolveWorkerRunBudget(tc TaskClock, agentMaxTurns int, agentRunTimeout time.Duration, natural bool) (maxTurns int, maxDur time.Duration, clamped bool) {
+	maxDur, clamped = clampMaxDuration(tc.DeadlineUnix, agentRunTimeout)
+	maxTurns = agentMaxTurns
+	if natural {
+		maxTurns = 0
+		maxDur, clamped = clampMaxDuration(tc.DeadlineUnix, 0)
+	}
+	return maxTurns, maxDur, clamped
 }
 
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
@@ -956,36 +984,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	system, boundary := deferredSystemWithDynamic(sysBody, def, constraintTail)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
+	// 单意图 payload.budget 已废弃：旧 Planner 写入的 max_turns/max_duration 不再
+	// 收紧 Worker，只有管理员配置的 agent 级限制与任务级 deadline 生效。
 	tc := taskClockFrom(ctx)
-	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
-	maxTurns := w.maxTurns
-	if bt, bd := intentBudget(intent.Payload); bt > 0 || bd > 0 {
-		used := db.IntentBudgetUsage{IntentID: intent.ID}
-		if u, uerr := tsx.ts.IntentBudgetUsage(intent.ID); uerr == nil {
-			used = u
-		}
-		if bt > 0 {
-			remaining := bt - int(used.Turns)
-			if remaining <= 0 {
-				// One wrap-up turn is reserved so the worker can write its
-				// checkpoint/evidence and stop instead of being killed silently.
-				remaining = 1
-			}
-			if maxTurns <= 0 || remaining < maxTurns {
-				maxTurns = remaining
-			}
-		}
-		if bd > 0 {
-			budgetDur := time.Duration(bd) * time.Second
-			remaining := budgetDur - time.Duration(used.ElapsedMS)*time.Millisecond
-			if remaining <= 0 {
-				remaining = 30 * time.Second
-			}
-			if maxDur <= 0 || remaining < maxDur {
-				maxDur = remaining
-			}
-		}
-	}
+	naturalBudget := workerBudgetUnlimited(ts)
+	maxTurns, maxDur, clamped := resolveWorkerRunBudget(tc, w.maxTurns, w.runTimeout, naturalBudget)
 	// 收尾阶段保留完整 tool schemas（KeepToolSchemas=true）以免剥工具打穿 KV 缓存；
 	// 改在执行入口拦截 Bash / run_execution，继续保留 wait/get/cancel_execution。
 	settle := wrapupSettlement("worker", []string{"Bash", "run_execution"})
@@ -1025,7 +1028,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			return append(proxyEnv(addr, ca), TaskSubprocessEnv(taskRoot, taskID)...)
 		},
 		WorkingDir: runDir,
-		MaxTurns:   maxTurns, // 0 = unlimited; per-intent TaskEnvelope may cap it
+		MaxTurns:   maxTurns, // 0 = unlimited; only 管理员配置的 agent 级上限（Planner 不再能设固定预算）
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
 		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
 		MaxDuration: maxDur,
@@ -1061,7 +1064,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 仅在槽位复用模式下会跨意图携带历史对话；按实际 sessionID 渲染对应提示。
 	intentTurn := renderWorkerIntentTurnWithMode(intent, assetsJSON, runDir, slot, strings.Contains(sessionID, "-slot"))
 	if u, uerr := tsx.ts.IntentBudgetUsage(intent.ID); uerr == nil && (u.ActivityRows > 0 || u.Executions > 0) {
-		intentTurn += fmt.Sprintf("\n\n【累计预算账本（跨暂停/续跑累计，不随本次启动清零）】已执行 %d 次托管命令，LLM 轮次 %d，累计耗时 %ds，activity %d 条，tokens in=%d out=%d cache_read=%d。请据此判断剩余投入是否值得；预算上限只是本次运行约束，不改变你的探索判断。",
+		intentTurn += fmt.Sprintf("\n\n【累计用量账本（跨暂停/续跑累计，不随本次启动清零）】已执行 %d 次托管命令，LLM 轮次 %d，累计耗时 %ds，activity %d 条，tokens in=%d out=%d cache_read=%d。这些只是用量统计，不是固定预算上限；请按本意图的 success_criteria / stop_condition 与实际情况自主推进。",
 			u.Executions, u.Turns, u.ElapsedMS/1000, u.ActivityRows, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
 	}
 	if TaskMobileInfo != nil {
