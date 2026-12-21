@@ -57,6 +57,7 @@
 ### 修复
 
 - **移除 Planner 对 Worker 的固定预算限制**：`add_intent` 不再暴露 `max_turns` / `max_duration_seconds`，旧 payload 中的预算字段会被剥离并提示；Worker 忽略存量意图预算并在提示词中隐藏预算字段，按完成/停止条件自然收尾，仅保留任务级 deadline 与管理员 agent 级限制；检测到“worker 不要固定预算 / 自然完成”类操作约束时取消 agent 级限制。
+- **自然完成约束下禁止 Planner 自设次数上限**：操作约束要求 worker 自然完成时，约束块明确禁止 Planner 在 `summary / stop_condition / success_criteria` 等文本字段写入固定请求次数、尝试次数、轮次或时长上限（如“≤12 次 live”）；`add_intent` 检测此类自由文本上限并告警（排除 `≤2 req/s` 等速率限制）；Worker 追加平台覆盖块忽略 Planner 自设次数上限，同时继续保留出口代理、限速/低并发、只读/可回收等安全边界。
 - **反蜜罐模糊规则误报收紧**：收紧敏感源/变换/出口的模糊组合匹配，降低普通本地探测脚本的 ASK/Judge 噪音。
 - **浏览器 MCP 参数同步幂等**：托管 `--init-script`/`--config` 改为原地替换并保持既有参数顺序，无 `DISPLAY` 环境按需追加 `--headless`/`--no-sandbox`，重复同步不再触发变更。
 
