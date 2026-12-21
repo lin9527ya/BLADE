@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/lin9527ya/blade/db"
@@ -47,11 +48,54 @@ func constraintBlock(ts *db.ExplorationStore) string {
 	b.WriteString("\n（发现约束之外的新目标/新端口/新主机，不等于获得授权：除非它落在上述允许范围内，否则记为 out-of-scope 事实并跳过，不得为其派生意图或执行动作。）")
 	for _, c := range rows {
 		if workerFixedBudgetForbidden(c.Text) {
-			b.WriteString("\n【平台已按上述操作约束执行（代码强制）】：worker 不受固定轮次/时长预算约束——Planner 不要再给意图填写 max_turns / max_duration_seconds（写入也会被忽略并移除）；Worker 会忽略意图里已有的固定预算限制，按本意图的完成/停止条件自然收尾（任务级 deadline 仍生效）。")
+			b.WriteString("\n【平台已按上述操作约束执行（代码强制）】：worker 不受固定轮次/时长/请求次数预算约束——" +
+				"Planner 不得在意图的 summary / stop_condition / success_criteria / hypothesis / acceptance 等任何文本字段中自设固定次数、尝试次数、轮次或时长上限（例如“≤12 次 live”“最多 6 次探针”“20 轮内”）；" +
+				"停止条件与验收标准只写结果型条件（命中写 finding、全 404 同形/手法穷尽后 negative 收口等）。" +
+				"Worker 会忽略意图文本中 Planner 自设的此类次数/轮次/时长上限，按实质完成条件自然收尾（任务级 deadline 仍生效）。" +
+				"出口代理、限速/低并发、匿名/只读/可回收、不碰真实用户/订单等安全边界继续有效，必须原样保留。")
 			break
 		}
 	}
 	return b.String()
+}
+
+var plannerTextBudgetCapPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(?:≤|<=|最多|至多|不超过|不超出|上限为?|限制为?|限)\s*\d+\s*(?:次|轮|条|回|发|个|分钟|秒|小时)`),
+	regexp.MustCompile(`(?i)\d+\s*(?:次|轮)[^\n，。；;]{0,12}(?:以内|之内|封顶|上限)`),
+	regexp.MustCompile(`(?i)(?:at most|no more than|up to|max(?:imum)?|limit(?:ed)? to)\s+\d+\s+(?:attempts?|requests?|turns?|rounds?|probes?|tries|seconds?|minutes?|hours?)`),
+	regexp.MustCompile(`(?i)\bmax_(?:turns|duration)\b`),
+}
+
+// plannerTextFixedBudgetHints returns numeric cap phrases a Planner may have
+// written into free-text intent fields. Rate limits such as "≤2 req/s" or
+// "≤2 次/秒" are safety boundaries and intentionally excluded.
+func plannerTextFixedBudgetHints(text string) []string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, re := range plannerTextBudgetCapPatterns {
+		for _, loc := range re.FindAllStringIndex(text, -1) {
+			matched := strings.TrimSpace(text[loc[0]:loc[1]])
+			// Skip per-second/minute rate limits: "≤5 次/秒", "≤5 次/分", "≤5 次/s".
+			rest := strings.TrimLeft(text[loc[1]:], " ")
+			if strings.Contains(matched, "次") && (strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "／")) {
+				continue
+			}
+			if strings.Contains(matched, "秒") || strings.Contains(matched, "分钟") {
+				if strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "／") || strings.HasPrefix(strings.ToLower(rest), "per ") {
+					continue
+				}
+			}
+			if !seen[matched] {
+				seen[matched] = true
+				out = append(out, matched)
+			}
+		}
+	}
+	return out
 }
 
 // workerFixedBudgetForbidden 识别操作约束里“worker 不要固定预算 / 自然完成”

@@ -142,3 +142,53 @@ func TestResolveWorkerRunBudgetIgnoresIntentBudget(t *testing.T) {
 		t.Fatalf("natural with deadline must keep task deadline only: turns=%d dur=%v clamped=%v", maxTurns, maxDur, clamped)
 	}
 }
+
+func TestPlannerTextFixedBudgetHints(t *testing.T) {
+	yes := []string{
+		"再对匿名候选 ≤12 次 live（出口 127.0.0.1:17890、≤2 req/s）",
+		"最多 6 次探针",
+		"取源最多 2 通道后，再做 3 次 live 以内验证",
+		"at most 10 attempts",
+	}
+	for _, text := range yes {
+		if len(plannerTextFixedBudgetHints(text)) == 0 {
+			t.Fatalf("应识别固定次数上限：%q", text)
+		}
+	}
+	no := []string{
+		"出口 127.0.0.1:17890、≤2 req/s，只写可回收 guest cart",
+		"限速 ≤5 次/秒",
+		"取源（≤2 通道）",
+		"命中写 finding，全 404 同形则 negative 收口",
+	}
+	for _, text := range no {
+		if hints := plannerTextFixedBudgetHints(text); len(hints) > 0 {
+			t.Fatalf("不应把安全边界/结果条件判成固定预算：%q -> %v", text, hints)
+		}
+	}
+}
+
+func TestNaturalCompletionConstraintAndWorkerOverride(t *testing.T) {
+	if !strings.Contains(workerNaturalCompletionBlock, "不构成停止条件") ||
+		!strings.Contains(workerNaturalCompletionBlock, "安全边界仍然有效") {
+		t.Fatalf("worker 自然完成覆盖块缺少关键语义：%s", workerNaturalCompletionBlock)
+	}
+	tools, ts, _ := newToolWorker(t)
+	if _, err := ts.AddConstraint("allow", "worker不要有固定的预算约束，要让其自然完成", "human"); err != nil {
+		t.Fatal(err)
+	}
+	block := constraintBlock(ts)
+	for _, want := range []string{"固定次数", "≤12 次 live", "结果型条件", "安全边界继续有效"} {
+		if !strings.Contains(block, want) {
+			t.Fatalf("constraint block 缺少 %q：%s", want, block)
+		}
+	}
+	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"匿名候选 ≤12 次 live（出口 127.0.0.1:17890、≤2 req/s）","stop_condition":"③ 有候选才 ≤12 次 live，全 404 同形 negative 收口"}`)
+	if !strings.HasPrefix(out, "intent created:") {
+		t.Fatalf("add_intent failed: %s", out)
+	}
+	if !strings.Contains(out, "检测到 summary 含 Planner 自设的固定次数/轮次/时长上限") ||
+		!strings.Contains(out, "检测到 stop_condition 含 Planner 自设的固定次数/轮次/时长上限") {
+		t.Fatalf("应警告 Planner 的自由文本次数上限：%s", out)
+	}
+}

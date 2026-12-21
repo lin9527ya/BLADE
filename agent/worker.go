@@ -616,6 +616,13 @@ func workerSystem(proxyAddr, caCert, dataDir string) string {
 // deliberately NOT in the system prompt so a reused slot keeps the same cached
 // prefix. When running in the default per-intent isolated session, cross-intent
 // history warnings are omitted.
+// workerNaturalCompletionBlock overrides Planner-authored numeric caps that may
+// still appear in free-text intent fields (summary/stop_condition/success_criteria)
+// when the task's operation constraints forbid fixed worker budgets.
+const workerNaturalCompletionBlock = "\n\n【自然完成约束（平台强制，覆盖意图文本中的自设次数上限）】\n" +
+	"操作约束要求 Worker 不受固定轮次/时长/请求次数预算约束。若意图的 summary / stop_condition / success_criteria 中写有 Planner 自设的固定请求次数、尝试次数、轮次或时长上限（例如“≤12 次 live”“最多 6 次探针”），这些上限不构成停止条件，不要因此提前收尾；请按实质完成条件自然推进（命中写 finding、手法穷尽或全 404 同形后 negative/blocked 收口）。\n" +
+	"但出口代理、限速/低并发、匿名/只读/可回收、不碰真实用户/订单、授权范围等安全边界仍然有效，必须继续遵守。"
+
 func renderWorkerIntentTurn(intent *db.Node, assetsJSON, runDir string, slot int) string {
 	slotShared := !perIntentWorkerSession() || (intent != nil && strings.Contains(intent.LogicalSessionID, "-slot"))
 	return renderWorkerIntentTurnWithMode(intent, assetsJSON, runDir, slot, slotShared)
@@ -1063,6 +1070,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 启动 user 消息 = 可降级的全局态势 overview + 当前意图块（带 marker）。
 	// 仅在槽位复用模式下会跨意图携带历史对话；按实际 sessionID 渲染对应提示。
 	intentTurn := renderWorkerIntentTurnWithMode(intent, assetsJSON, runDir, slot, strings.Contains(sessionID, "-slot"))
+	if naturalBudget {
+		intentTurn += workerNaturalCompletionBlock
+	}
 	if u, uerr := tsx.ts.IntentBudgetUsage(intent.ID); uerr == nil && (u.ActivityRows > 0 || u.Executions > 0) {
 		intentTurn += fmt.Sprintf("\n\n【累计用量账本（跨暂停/续跑累计，不随本次启动清零）】已执行 %d 次托管命令，LLM 轮次 %d，累计耗时 %ds，activity %d 条，tokens in=%d out=%d cache_read=%d。这些只是用量统计，不是固定预算上限；请按本意图的 success_criteria / stop_condition 与实际情况自主推进。",
 			u.Executions, u.Turns, u.ElapsedMS/1000, u.ActivityRows, u.InputTokens, u.OutputTokens, u.CacheReadTokens)
