@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -127,15 +128,16 @@ func TestBuildContextIndexUncompactedSlimmingAndClockBucket(t *testing.T) {
 func TestInstallContextManagerDynamicForwardsPrefixToSummarizer(t *testing.T) {
 	p := &recordingProvider{text: "<summary>PREFIX_KEPT</summary>"}
 	opts := &agentcore.Options{
-		Provider:             p,
-		SystemPrompt:         []string{"STATIC_SYS", "DYNAMIC_SYS"},
-		DynamicBoundary:      1,
-		Tools:                []actool.CoreTool{actool.DefaultTools()[0]},
-		PromptCacheKey:       "sess-compact-key",
-		PromptCacheRetention: "24h",
-		CacheTTL:             "1h",
-		PreserveThinking:     true,
-		NonStreaming:         true,
+		Provider:               p,
+		SystemPrompt:           []string{"STATIC_SYS", "DYNAMIC_SYS"},
+		DynamicBoundary:        1,
+		Tools:                  []actool.CoreTool{actool.DefaultTools()[0]},
+		PromptCacheKey:         "sess-compact-key",
+		PromptCacheRetention:   "24h",
+		CacheTTL:               "1h",
+		PreserveThinking:       true,
+		NonStreaming:           true,
+		DisableBackgroundTasks: true,
 	}
 	InstallContextManagerDynamic(opts, 200000, 8000, t.TempDir(), func(compacted bool) string {
 		if compacted {
@@ -173,6 +175,58 @@ func TestInstallContextManagerDynamicForwardsPrefixToSummarizer(t *testing.T) {
 	req := p.last()
 	if len(req.System) != 2 || req.System[0] != "STATIC_SYS" || req.DynamicBoundary != 1 || len(req.Tools) != 1 || req.PromptCacheKey != "sess-compact-key" || req.CacheTTL != "1h" || req.PromptCacheRetention != "24h" {
 		t.Fatalf("summary call did not preserve prefix/cache options: %+v", req)
+	}
+}
+
+// TestCompactorSummaryPrefixMatchesSessionPromptTools pins the cache invariant:
+// the summary request must carry the exact same visible tool schemas (including
+// SDK-injected TodoWrite) as a normal session request, otherwise the provider
+// prefix cache misses on every compaction.
+func TestCompactorSummaryPrefixMatchesSessionPromptTools(t *testing.T) {
+	t.Setenv("AGENT_CORE_DISABLE_BACKGROUND_TASKS", "1")
+	prov := &recordingProvider{text: "ok"}
+	baseTools := []actool.CoreTool{actool.DefaultTools()[0], actool.DefaultTools()[1]}
+	opts := agentcore.Options{
+		Provider:               prov,
+		SystemPrompt:           []string{"STATIC_SYS", "DYNAMIC_SYS"},
+		DynamicBoundary:        1,
+		Tools:                  baseTools,
+		Todos:                  actool.NewTodoStore(),
+		PromptCacheKey:         "sess-compact-key",
+		PromptCacheRetention:   "24h",
+		CacheTTL:               "1h",
+		NonStreaming:           true,
+		DisableBackgroundTasks: true,
+	}
+	InstallContextManagerDynamic(&opts, 200000, 8000, t.TempDir(), func(compacted bool) string { return "" })
+	dc, ok := opts.Compactor.(*DomainCompactor)
+	if !ok {
+		t.Fatalf("expected DomainCompactor, got %T", opts.Compactor)
+	}
+
+	sess := agentcore.NewSession(opts)
+	defer sess.Close()
+	for range sess.Prompt(context.Background(), "hi") {
+	}
+	if len(prov.reqs) == 0 {
+		t.Fatal("expected a normal session request")
+	}
+	sessionTools := prov.reqs[0].Tools
+	if len(sessionTools) != len(baseTools)+1 || sessionTools[len(sessionTools)-1].Name != "TodoWrite" {
+		t.Fatalf("session tools should include SDK-injected TodoWrite: %+v", sessionTools)
+	}
+
+	var msgs []llm.Message
+	longTurn := strings.Repeat("findings evidence payload trace ", 20)
+	for range 12 {
+		msgs = append(msgs, llm.UserText(longTurn))
+	}
+	if out := dc.Pre(context.Background(), msgs, 900000); len(out) <= len(msgs) {
+		t.Fatalf("expected Pre auto-compaction to insert summary boundary (%d -> %d)", len(msgs), len(out))
+	}
+	summaryReq := prov.last()
+	if !reflect.DeepEqual(summaryReq.Tools, sessionTools) {
+		t.Fatalf("summary tools differ from normal session tools:\nsummary=%+v\nsession=%+v", summaryReq.Tools, sessionTools)
 	}
 }
 

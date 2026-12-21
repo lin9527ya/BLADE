@@ -1338,7 +1338,7 @@ func installContextManagerProjector(opts *agentcore.Options, windowTokens, maxTo
 		nonStreaming = override[0].NonStreaming
 		useParentPrefix = false
 	}
-	visibleTools := visibleToolSchemas(opts.Tools, opts.DeferredTools)
+	visibleTools := sessionPromptToolSchemas(opts)
 	var prefix compaction.SummaryPrefix
 	if useParentPrefix {
 		prefix = compaction.SummaryPrefix{
@@ -1363,6 +1363,29 @@ func installContextManagerProjector(opts *agentcore.Options, windowTokens, maxTo
 	opts.Compactor = dc
 	// Compactor 与 Compaction 互斥（SDK 会告警并忽略后者），显式清掉。
 	opts.Compaction = nil
+}
+
+// sessionPromptToolSchemas returns the exact visible tool schemas that
+// agentcore.NewSession will send for these options: host tools first, then the
+// SDK-injected tools in the same order (TodoWrite for opts.Todos, background-task
+// tools when enabled). Summary requests must reuse this exact list — tools sit at
+// the front of the provider prompt prefix, so omitting even one schema (e.g.
+// TodoWrite) invalidates the entire conversation cache.
+func sessionPromptToolSchemas(opts *agentcore.Options) []llm.ToolSchema {
+	if opts == nil {
+		return nil
+	}
+	tools := append([]actool.CoreTool(nil), opts.Tools...)
+	// BLADE keeps Plan/Memory/Skills/AskUser nil and both EnableWebFetch and
+	// EnableWebSearch false (its own WebFetch/web_search tools already ride in
+	// opts.Tools). Mirror the SDK additions that are actually active here.
+	if opts.Todos != nil {
+		tools = append(tools, opts.Todos.Tool())
+	}
+	if !actool.BackgroundTasksDisabled() && !opts.DisableBackgroundTasks {
+		tools = append(tools, actool.NewTaskOutput(), actool.NewTaskStop(), actool.NewTaskList(), actool.NewMonitor())
+	}
+	return visibleToolSchemas(tools, opts.DeferredTools)
 }
 
 func visibleToolSchemas(tools []actool.CoreTool, deferred []string) []llm.ToolSchema {

@@ -1794,12 +1794,14 @@ func (p *Planner) parkHotSessionWithOverhead(s *agentcore.Session, tools *ToolSe
 		return
 	}
 	msgs := s.Messages()
-	compacted := llm.LastBoundaryIndex(msgs) >= 0
 	maxTok := p.compactionWindow() * 3 / 4
 	if maxTok <= 0 {
 		maxTok = defaultWindowK * 1000 * 3 / 4
 	}
-	withinWindow := !compacted && len(msgs) <= plannerHotMaxMessages && estimateTokensCalibrated(msgs)+staticOverhead <= maxTok
+	// A just-compacted session already carries a bounded summary + recent tail;
+	// keep it across rounds so the next round reuses that prefix instead of
+	// paying another cold baseline. Only over-limit histories are folded.
+	withinWindow := len(msgs) <= plannerHotMaxMessages && estimateTokensCalibrated(msgs)+staticOverhead <= maxTok
 	if !withinWindow {
 		s.Reset()
 		s.AppendMessages(hotPrefixMessages(roundInput, lastText)...)

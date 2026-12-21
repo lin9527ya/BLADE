@@ -199,6 +199,33 @@ func TestHotSessionPreservesAboveHalfWindow(t *testing.T) {
 }
 
 // 无数据库回归：直接验证 parkHotSession 在 55%（>50% 旧半窗，<=75% 新阈值）保留热会话，超过 75% 时正常折叠。
+func TestParkHotSessionKeepsCompactedSessionWithinBounds(t *testing.T) {
+	prov := &recordingProvider{text: "ok"}
+	tx := transcript.NewStore(filepath.Join(t.TempDir(), "transcripts"))
+	p := NewPlanner(prov, "m", t.TempDir(), tx, 200_000, 4)
+	s := agentcore.NewSession(agentcore.Options{Provider: prov})
+	tools := &ToolSet{}
+	s.AppendMessages(
+		llm.BoundaryMessage(llm.BoundaryMeta{Trigger: "auto", PreTokens: 100}),
+		llm.UserText("summary"),
+		assistantMsg("tail"),
+	)
+	p.parkHotSession(s, tools, "round-input", "round-out", 42, 0, "ev1:1")
+	if p.hot != s || len(p.hot.Messages()) != 3 || llm.LastBoundaryIndex(p.hot.Messages()) < 0 {
+		t.Fatalf("compacted hot session should be retained within bounds, hot=%v len=%d", p.hot == s, len(p.hot.Messages()))
+	}
+
+	// Still bounded: once the message limit is exceeded, park resets to the
+	// previous round input + conclusion.
+	for i := 0; i < plannerHotMaxMessages; i++ {
+		p.hot.AppendMessages(llm.UserText("extra"))
+	}
+	p.parkHotSession(p.hot, p.hotTools, "round-2-input", "round-2-out", 42, 0, "ev2:1")
+	if len(p.hot.Messages()) != 2 || !strings.Contains(p.hot.Messages()[0].Text(), "round-2-input") {
+		t.Fatalf("over-limit compacted session should be folded to 2 messages, got %d", len(p.hot.Messages()))
+	}
+}
+
 func TestParkHotSessionAboveHalfWindow(t *testing.T) {
 	prov := &recordingProvider{text: "ok"}
 	tx := transcript.NewStore(filepath.Join(t.TempDir(), "transcripts"))
