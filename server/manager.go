@@ -590,6 +590,17 @@ const (
 	// 存在且非空时优先于单账号 legacy 字段（fofa_key/...）。每个账号形如
 	// {id,name,key,email,base_url,proxy,enabled}；key 只存服务端、GET 设置不回显。
 	settingIntelAccounts   = "fofa_accounts"
+	settingQuakeKey        = "quake_key"
+	settingQuakeBaseURL    = "quake_base_url"
+	settingQuakeProxy      = "quake_proxy"
+	settingHunterKey       = "hunter_key"
+	settingHunterBaseURL   = "hunter_base_url"
+	settingHunterProxy     = "hunter_proxy"
+	settingShodanKey       = "shodan_key"
+	settingShodanBaseURL   = "shodan_base_url"
+	settingShodanProxy     = "shodan_proxy"
+	settingCrtshBaseURL    = "crtsh_base_url"
+	settingCrtshProxy      = "crtsh_proxy"
 	settingIntelDailyQuota = "intel_daily_quota"
 	// defaultIntelDailyQuota 是没设 quota 时的平台侧每日上限（0 = 不限，设了才生效）。
 	defaultIntelDailyQuota = 200
@@ -618,6 +629,7 @@ const (
 	settingRetentionInterceptPending   = "storage_retention_intercept_pending_days"
 	settingRetentionAuditEvents        = "storage_retention_audit_events_days"
 	settingRetentionBlackboardEvents   = "storage_retention_blackboard_events_days"
+	settingRetentionContentArtifacts   = "storage_retention_content_artifacts_days"
 	settingRetentionBlackboardOps      = "storage_retention_blackboard_operations_days"
 	settingRetentionTaskTimeouts       = "storage_retention_task_timeout_events_days"
 	settingRetentionAggregateRequests  = "storage_retention_aggregate_requests_days"

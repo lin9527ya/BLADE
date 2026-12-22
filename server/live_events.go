@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,66 +12,149 @@ import (
 	"github.com/lin9527ya/blade/db"
 )
 
+const defaultMaxLiveSubscribers = 256
+
 // liveHub is a small in-process fan-out for snapshot streams. Each topic has at
 // most one producer loop shared by all subscribers; the loop is cancelled when
-// the last subscriber leaves. Every tick sends a full snapshot, so a dropped
-// frame is self-healing on the next tick (no replay protocol needed).
+// the last subscriber leaves or parentCtx is cancelled on server shutdown.
 type liveHub[T any] struct {
-	mu      sync.Mutex
-	subs    map[string]map[chan T]struct{}
-	cancels map[string]context.CancelFunc
+	mu        sync.Mutex
+	parentCtx context.Context
+	maxSubs   int
+	totalSubs int
+	subs      map[string]map[chan T]struct{}
+	cancels   map[string]context.CancelFunc
+	lastHash  map[string][32]byte
 }
 
 func newLiveHub[T any]() *liveHub[T] {
-	return &liveHub[T]{subs: map[string]map[chan T]struct{}{}, cancels: map[string]context.CancelFunc{}}
+	return newLiveHubWithContext[T](context.Background(), defaultMaxLiveSubscribers)
+}
+
+func newLiveHubWithContext[T any](parentCtx context.Context, maxSubs int) *liveHub[T] {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if maxSubs <= 0 {
+		maxSubs = defaultMaxLiveSubscribers
+	}
+	return &liveHub[T]{
+		parentCtx: parentCtx,
+		maxSubs:   maxSubs,
+		subs:      map[string]map[chan T]struct{}{},
+		cancels:   map[string]context.CancelFunc{},
+		lastHash:  map[string][32]byte{},
+	}
+}
+
+func (h *liveHub[T]) SubscriberCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.totalSubs
 }
 
 func (h *liveHub[T]) subscribe(key string, build func() T) (<-chan T, func()) {
+	ch, unsub, _ := h.trySubscribe(key, build)
+	return ch, unsub
+}
+
+func (h *liveHub[T]) trySubscribe(key string, build func() T) (<-chan T, func(), bool) {
 	ch := make(chan T, 16)
 	h.mu.Lock()
+	if h.maxSubs > 0 && h.totalSubs >= h.maxSubs {
+		h.mu.Unlock()
+		return nil, func() {}, false
+	}
 	if h.subs[key] == nil {
 		h.subs[key] = map[chan T]struct{}{}
 	}
 	h.subs[key][ch] = struct{}{}
-	if len(h.subs[key]) == 1 {
-		ctx, cancel := context.WithCancel(context.Background())
+	h.totalSubs++
+	isFirst := len(h.subs[key]) == 1
+	if isFirst {
+		parent := h.parentCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithCancel(parent)
 		h.cancels[key] = cancel
+		delete(h.lastHash, key)
 		go h.loop(ctx, key, build)
 	}
 	h.mu.Unlock()
+	var once sync.Once
 	return ch, func() {
-		h.mu.Lock()
-		if m := h.subs[key]; m != nil {
-			delete(m, ch)
-			if len(m) == 0 {
-				delete(h.subs, key)
-				if cancel := h.cancels[key]; cancel != nil {
-					cancel()
-					delete(h.cancels, key)
+		once.Do(func() {
+			h.mu.Lock()
+			if m := h.subs[key]; m != nil {
+				if _, exists := m[ch]; exists {
+					delete(m, ch)
+					if h.totalSubs > 0 {
+						h.totalSubs--
+					}
+				}
+				if len(m) == 0 {
+					delete(h.subs, key)
+					delete(h.lastHash, key)
+					if cancel := h.cancels[key]; cancel != nil {
+						cancel()
+						delete(h.cancels, key)
+					}
 				}
 			}
-		}
-		h.mu.Unlock()
+			h.mu.Unlock()
+		})
+	}, true
+}
+
+func snapshotFingerprint(v any) ([32]byte, bool) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return [32]byte{}, false
 	}
+	// Strip volatile "at" timestamp when computing content change fingerprint so
+	// idle tasks do not resend identical SSE payloads every 2 seconds.
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) == nil && m != nil {
+		if _, hasAt := m["at"]; hasAt {
+			delete(m, "at")
+			if normalized, nerr := json.Marshal(m); nerr == nil {
+				raw = normalized
+			}
+		}
+	}
+	return sha256.Sum256(raw), true
 }
 
 func (h *liveHub[T]) loop(ctx context.Context, key string, build func() T) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	h.publish(key, build())
+	h.publish(key, build(), true)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			h.publish(key, build())
+			h.publish(key, build(), false)
 		}
 	}
 }
 
-func (h *liveHub[T]) publish(key string, value T) {
+func (h *liveHub[T]) publish(key string, value T, force bool) {
+	fp, hasFP := snapshotFingerprint(value)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !force && hasFP {
+		if prev, ok := h.lastHash[key]; ok && prev == fp {
+			return
+		}
+	}
+	if hasFP {
+		h.lastHash[key] = fp
+	}
 	for ch := range h.subs[key] {
 		select {
 		case ch <- value:
@@ -197,13 +281,17 @@ func (s *Server) taskLiveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	s.liveInit.Do(func() {
 		if s.taskLive == nil {
-			s.taskLive = newLiveHub[TaskLiveEvent]()
+			s.taskLive = newLiveHubWithContext[TaskLiveEvent](s.ctx, defaultMaxLiveSubscribers)
 		}
 		if s.approvalLive == nil {
-			s.approvalLive = newLiveHub[ApprovalLiveEvent]()
+			s.approvalLive = newLiveHubWithContext[ApprovalLiveEvent](s.ctx, defaultMaxLiveSubscribers)
 		}
 	})
-	ch, unsub := s.taskLive.subscribe(taskID, func() TaskLiveEvent { return s.taskLiveSnapshot(taskID) })
+	ch, unsub, ok := s.taskLive.trySubscribe(taskID, func() TaskLiveEvent { return s.taskLiveSnapshot(taskID) })
+	if !ok {
+		writeErr(w, http.StatusTooManyRequests, "SSE 活跃订阅数已达上限，请关闭多余标签页后重试")
+		return
+	}
 	defer unsub()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
@@ -238,13 +326,17 @@ func (s *Server) approvalLiveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	s.liveInit.Do(func() {
 		if s.taskLive == nil {
-			s.taskLive = newLiveHub[TaskLiveEvent]()
+			s.taskLive = newLiveHubWithContext[TaskLiveEvent](s.ctx, defaultMaxLiveSubscribers)
 		}
 		if s.approvalLive == nil {
-			s.approvalLive = newLiveHub[ApprovalLiveEvent]()
+			s.approvalLive = newLiveHubWithContext[ApprovalLiveEvent](s.ctx, defaultMaxLiveSubscribers)
 		}
 	})
-	ch, unsub := s.approvalLive.subscribe("pending", s.approvalLiveSnapshot)
+	ch, unsub, ok := s.approvalLive.trySubscribe("pending", s.approvalLiveSnapshot)
+	if !ok {
+		writeErr(w, http.StatusTooManyRequests, "SSE 活跃订阅数已达上限，请关闭多余标签页后重试")
+		return
+	}
 	defer unsub()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()

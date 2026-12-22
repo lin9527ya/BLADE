@@ -1361,7 +1361,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 			if intentID <= 0 || intentID == causeIntentID {
 				continue
 			}
-			_ = s.engine.SteerWork(intentID, msg)
+			if s.engine.SteerWork(intentID, msg) == nil {
+				tmsCascadeSteersTotal.Add(1)
+			}
 		}
 	})
 	wk.SetNotifyRace(s.wireNotifyRace(t))

@@ -1016,10 +1016,17 @@ WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&n); err != nil || n < 0 {
 	return n, true
 }
 
-// Blackboard journal/version rows have no FK to explorations; hard deletion must
-// remove them explicitly or they accumulate forever.
+// Blackboard journal/version/observer/artifact rows have no FK to explorations;
+// hard deletion must remove them explicitly or they accumulate forever.
 func deleteBlackboardStateTx(tx *sql.Tx, expID int64) error {
-	for _, table := range []string{"blackboard_events", "blackboard_operations", "blackboard_outbox", "blackboard_versions"} {
+	for _, table := range []string{
+		"blackboard_events",
+		"blackboard_operations",
+		"blackboard_outbox",
+		"blackboard_versions",
+		"observer_watermarks",
+		"content_artifacts",
+	} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE exploration_id=$1`, expID); err != nil {
 			return err
 		}

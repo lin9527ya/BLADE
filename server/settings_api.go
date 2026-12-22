@@ -164,6 +164,17 @@ func (s *Server) settingsPayload() map[string]any {
 	intelEmail, _, _ := s.m.pg.GetSetting(settingIntelEmail)
 	intelBaseURL, _, _ := s.m.pg.GetSetting(settingIntelBaseURL)
 	intelProxy, _, _ := s.m.pg.GetSetting(settingIntelProxy)
+	quakeKey, _, _ := s.m.pg.GetSetting(settingQuakeKey)
+	quakeBaseURL, _, _ := s.m.pg.GetSetting(settingQuakeBaseURL)
+	quakeProxy, _, _ := s.m.pg.GetSetting(settingQuakeProxy)
+	hunterKey, _, _ := s.m.pg.GetSetting(settingHunterKey)
+	hunterBaseURL, _, _ := s.m.pg.GetSetting(settingHunterBaseURL)
+	hunterProxy, _, _ := s.m.pg.GetSetting(settingHunterProxy)
+	shodanKey, _, _ := s.m.pg.GetSetting(settingShodanKey)
+	shodanBaseURL, _, _ := s.m.pg.GetSetting(settingShodanBaseURL)
+	shodanProxy, _, _ := s.m.pg.GetSetting(settingShodanProxy)
+	crtshBaseURL, _, _ := s.m.pg.GetSetting(settingCrtshBaseURL)
+	crtshProxy, _, _ := s.m.pg.GetSetting(settingCrtshProxy)
 	if len(intelAccountsView) > 0 {
 		// 兼容旧回显：有账号列表时 fofa_email/base_url/proxy 取第一个账号的值（不含 key）。
 		intelEmail, intelBaseURL, intelProxy = intelAccountsView[0].Email, intelAccountsView[0].BaseURL, intelAccountsView[0].Proxy
@@ -293,6 +304,18 @@ func (s *Server) settingsPayload() map[string]any {
 		"fofa_email":        intelEmail,
 		"fofa_base_url":     intelBaseURL,
 		"fofa_proxy":        intelProxy,
+		"quake_key_set":     strings.TrimSpace(quakeKey) != "",
+		"quake_base_url":    quakeBaseURL,
+		"quake_proxy":       quakeProxy,
+		"hunter_key_set":    strings.TrimSpace(hunterKey) != "",
+		"hunter_base_url":   hunterBaseURL,
+		"hunter_proxy":      hunterProxy,
+		"shodan_key_set":    strings.TrimSpace(shodanKey) != "",
+		"shodan_base_url":   shodanBaseURL,
+		"shodan_proxy":      shodanProxy,
+		"crtsh_base_url":    crtshBaseURL,
+		"crtsh_proxy":       crtshProxy,
+		"intel_providers":   s.intelProvidersView(),
 		"intel_daily_quota": s.intelDailyQuota(),
 		"intel_used_today":  intelUsed,
 		// P28 存储清理：每个分类的保留天数（0 = 不清理；默认全 0，装上什么都不动）。
@@ -319,6 +342,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"storage_retention_task_timeout_events_days":    s.storageRetentionDays(settingRetentionTaskTimeouts),
 		"storage_retention_aggregate_requests_days":     s.storageRetentionDays(settingRetentionAggregateRequests),
 		"storage_retention_side_question_sessions_days": s.storageRetentionDays(settingRetentionSideQuestions),
+		"storage_retention_content_artifacts_days":      s.storageRetentionDays(settingRetentionContentArtifacts),
 		"storage_retention_traffic_days":                s.storageRetentionDays(settingRetentionTraffic),
 		// P24 长任务执行的资源限额（0 = 该轴不限）与外部 MCP 的并发/熔断。
 		"exec_cpu_seconds":              execLimitsFromSettings(s.m.pg).CPUSeconds,
@@ -471,6 +495,17 @@ type settingsRequest struct {
 	FOFAProxy   *string `json:"fofa_proxy"`
 	// FOFAAccounts 是多账号配置（优先于 legacy 单账号字段）；key 留空=沿用同 id 已存 key。
 	FOFAAccounts    *[]fofaAccountInput `json:"fofa_accounts"`
+	QuakeKey        *string             `json:"quake_key"`
+	QuakeBaseURL    *string             `json:"quake_base_url"`
+	QuakeProxy      *string             `json:"quake_proxy"`
+	HunterKey       *string             `json:"hunter_key"`
+	HunterBaseURL   *string             `json:"hunter_base_url"`
+	HunterProxy     *string             `json:"hunter_proxy"`
+	ShodanKey       *string             `json:"shodan_key"`
+	ShodanBaseURL   *string             `json:"shodan_base_url"`
+	ShodanProxy     *string             `json:"shodan_proxy"`
+	CrtshBaseURL    *string             `json:"crtsh_base_url"`
+	CrtshProxy      *string             `json:"crtsh_proxy"`
 	IntelDailyQuota *int                `json:"intel_daily_quota"`
 	// P24：执行资源限额（0 = 该轴不限）与外部 MCP 守卫（并发上限/熔断阈值/冷却秒）。
 	ExecCPUSeconds *int `json:"exec_cpu_seconds"`
@@ -482,32 +517,33 @@ type settingsRequest struct {
 	StorageRetentionNoa        *int `json:"storage_retention_noa_days"`
 	StorageRetentionBinary     *int `json:"storage_retention_binary_days"`
 	// 数据库侧保留天数（同一套 0 = 不清理）。改完由后台清理器按日生效。
-	RetentionLLMUsage       *int    `json:"storage_retention_llm_usage_days"`
-	RetentionActivity       *int    `json:"storage_retention_activity_days"`
-	RetentionServerLogs     *int    `json:"storage_retention_server_logs_days"`
-	RetentionLLMRecordBodys *int    `json:"storage_retention_llm_record_bodies_days"`
-	RetentionLLMRecords     *int    `json:"storage_retention_llm_records_days"`
-	RetentionTraffic        *int    `json:"storage_retention_traffic_days"`
-	RetentionToolExecs      *int    `json:"storage_retention_tool_executions_days"`
-	RetentionCredAttempts   *int    `json:"storage_retention_credential_attempts_days"`
-	RetentionNotifyEvents   *int    `json:"storage_retention_notify_events_days"`
-	RetentionConvActivity   *int    `json:"storage_retention_conversation_activity_days"`
-	RetentionInterceptPend  *int    `json:"storage_retention_intercept_pending_days"`
-	RetentionAuditEvents    *int    `json:"storage_retention_audit_events_days"`
-	RetentionBBEventDays    *int    `json:"storage_retention_blackboard_events_days"`
-	RetentionBBOpsDays      *int    `json:"storage_retention_blackboard_operations_days"`
-	RetentionTaskTimeoutDay *int    `json:"storage_retention_task_timeout_events_days"`
-	RetentionAggReqDays     *int    `json:"storage_retention_aggregate_requests_days"`
-	RetentionSideQuestions  *int    `json:"storage_retention_side_question_sessions_days"`
-	ExecMemoryMB            *int    `json:"exec_memory_mb"`
-	ExecMaxProcs            *int    `json:"exec_max_procs"`
-	ExecMaxActive           *int    `json:"exec_max_active"`
-	ExecMaxAge              *int    `json:"exec_max_age_minutes"`
-	MCPMaxConcurrent        *int    `json:"mcp_max_concurrent_per_server"`
-	MCPBreakerFails         *int    `json:"mcp_breaker_threshold"`
-	MCPBreakerCooldown      *int    `json:"mcp_breaker_cooldown_sec"`
-	ObserverProjectorLLM    *bool   `json:"observer_projector_llm_enabled"`
-	RetestTriadGateMode     *string `json:"retest_triad_gate_mode"`
+	RetentionLLMUsage        *int    `json:"storage_retention_llm_usage_days"`
+	RetentionActivity        *int    `json:"storage_retention_activity_days"`
+	RetentionServerLogs      *int    `json:"storage_retention_server_logs_days"`
+	RetentionLLMRecordBodys  *int    `json:"storage_retention_llm_record_bodies_days"`
+	RetentionLLMRecords      *int    `json:"storage_retention_llm_records_days"`
+	RetentionTraffic         *int    `json:"storage_retention_traffic_days"`
+	RetentionToolExecs       *int    `json:"storage_retention_tool_executions_days"`
+	RetentionCredAttempts    *int    `json:"storage_retention_credential_attempts_days"`
+	RetentionNotifyEvents    *int    `json:"storage_retention_notify_events_days"`
+	RetentionConvActivity    *int    `json:"storage_retention_conversation_activity_days"`
+	RetentionInterceptPend   *int    `json:"storage_retention_intercept_pending_days"`
+	RetentionAuditEvents     *int    `json:"storage_retention_audit_events_days"`
+	RetentionBBEventDays     *int    `json:"storage_retention_blackboard_events_days"`
+	RetentionBBOpsDays       *int    `json:"storage_retention_blackboard_operations_days"`
+	RetentionTaskTimeoutDay  *int    `json:"storage_retention_task_timeout_events_days"`
+	RetentionAggReqDays      *int    `json:"storage_retention_aggregate_requests_days"`
+	RetentionSideQuestions   *int    `json:"storage_retention_side_question_sessions_days"`
+	RetentionContentArtifact *int    `json:"storage_retention_content_artifacts_days"`
+	ExecMemoryMB             *int    `json:"exec_memory_mb"`
+	ExecMaxProcs             *int    `json:"exec_max_procs"`
+	ExecMaxActive            *int    `json:"exec_max_active"`
+	ExecMaxAge               *int    `json:"exec_max_age_minutes"`
+	MCPMaxConcurrent         *int    `json:"mcp_max_concurrent_per_server"`
+	MCPBreakerFails          *int    `json:"mcp_breaker_threshold"`
+	MCPBreakerCooldown       *int    `json:"mcp_breaker_cooldown_sec"`
+	ObserverProjectorLLM     *bool   `json:"observer_projector_llm_enabled"`
+	RetestTriadGateMode      *string `json:"retest_triad_gate_mode"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -685,6 +721,42 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			pending[f.key] = strings.TrimSpace(*f.val)
 		}
 	}
+	for _, f := range []struct {
+		key     string
+		val     *string
+		isURL   bool
+		isProxy bool
+	}{
+		{settingQuakeKey, req.QuakeKey, false, false},
+		{settingQuakeBaseURL, req.QuakeBaseURL, true, false},
+		{settingQuakeProxy, req.QuakeProxy, false, true},
+		{settingHunterKey, req.HunterKey, false, false},
+		{settingHunterBaseURL, req.HunterBaseURL, true, false},
+		{settingHunterProxy, req.HunterProxy, false, true},
+		{settingShodanKey, req.ShodanKey, false, false},
+		{settingShodanBaseURL, req.ShodanBaseURL, true, false},
+		{settingShodanProxy, req.ShodanProxy, false, true},
+		{settingCrtshBaseURL, req.CrtshBaseURL, true, false},
+		{settingCrtshProxy, req.CrtshProxy, false, true},
+	} {
+		if f.val == nil {
+			continue
+		}
+		v := strings.TrimSpace(*f.val)
+		if f.isURL {
+			if err := validateFofaBaseURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+		if f.isProxy {
+			if err := validateFofaProxy(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+		pending[f.key] = v
+	}
 	if req.UpdateToken != nil {
 		pending[settingUpdateToken] = strings.TrimSpace(*req.UpdateToken)
 	}
@@ -735,6 +807,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		{settingRetentionTaskTimeouts, req.RetentionTaskTimeoutDay, 3650, "超时状态事件保留天数"},
 		{settingRetentionAggregateRequests, req.RetentionAggReqDays, 3650, "汇总幂等回执保留天数"},
 		{settingRetentionSideQuestions, req.RetentionSideQuestions, 3650, "旁路问答快照保留天数"},
+		{settingRetentionContentArtifacts, req.RetentionContentArtifact, 3650, "内容寻址大输出索引保留天数"},
 	} {
 		if f.val == nil {
 			continue

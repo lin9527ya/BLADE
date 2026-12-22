@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +275,34 @@ func ensureDatabase(dsn string) error {
 	return nil
 }
 
+func configuredPGPoolLimits() (maxOpen, maxIdle int) {
+	maxOpen = maxOpenConns
+	if raw := strings.TrimSpace(os.Getenv("BLADE_PG_MAX_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			if n < 4 {
+				n = 4
+			}
+			if n > 200 {
+				n = 200
+			}
+			maxOpen = n
+		}
+	}
+	maxIdle = maxOpen
+	if raw := strings.TrimSpace(os.Getenv("BLADE_PG_MAX_IDLE_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			if n < 2 {
+				n = 2
+			}
+			if n > maxOpen {
+				n = maxOpen
+			}
+			maxIdle = n
+		}
+	}
+	return maxOpen, maxIdle
+}
+
 // Open connects, applies the schema (idempotent), and seeds builtin rows.
 func Open(dsn string) (*DB, error) { return openDatabase(dsn, false) }
 
@@ -302,8 +331,9 @@ func openDatabase(dsn string, runtime bool) (*DB, error) {
 	// 排队等待空闲连接——同样的负载下变成变慢而不是报错，调用方不必再去区分
 	// "读不到"和"没有"。maxOpenConns 要留出余量给 psql / reset-password.sh 以及
 	// 可能并存的其他实例；若 max_connections 调低过，这里也要跟着往下调。
-	sqlDB.SetMaxOpenConns(maxOpenConns)
-	sqlDB.SetMaxIdleConns(maxOpenConns)
+	maxOpen, maxIdle := configuredPGPoolLimits()
+	sqlDB.SetMaxOpenConns(maxOpen)
+	sqlDB.SetMaxIdleConns(maxIdle)
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	if err := sqlDB.Ping(); err != nil {

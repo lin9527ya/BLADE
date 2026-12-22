@@ -17,25 +17,62 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
 import type { IntelAsset, IntelSearchResult } from "@/lib/types";
 
-// FofaSearchDialog：资产页的 FOFA 检索（P28）。
+// FofaSearchDialog：资产页的多源空间测绘与被动情报检索（FOFA / Quake / Hunter / Shodan / crt.sh）。
 //
 // 三条与后端一致的边界，界面上照说：
 //   · 与 agent 的 intel_search 是**同一条执行路径**——同配额、同台账、同落盘，这里多查几次
 //     就是真的多花几次额度（所以页面右上有「今日 x/y」）；
 //   · **只查不扩**：结果不自动入库，勾选后走与 CSV 导入同一套 preview/apply（已存在只合并）；
-//   · 端点可在 系统设置 → 情报源 改（企业版/自建/**第三方中转站**同一处），这里只显示当前源。
+//   · 端点与 Key 可在 系统设置 → 情报源 改（crt.sh 免 Key 开箱即用）。
 
-const EXAMPLES = [
-  'domain="example.com"',
-  'domain="example.com" && protocol="http"',
-  'ip="1.2.3.0/24"',
-  'cert="example.com"',
-  'title="后台"',
-];
+type IntelProviderKey = "fofa" | "quake" | "hunter" | "shodan" | "crtsh";
+
+const PROVIDER_META: Record<
+  IntelProviderKey,
+  { label: string; badge: string; placeholder: string; examples: string[] }
+> = {
+  fofa: {
+    label: "FOFA",
+    badge: "FOFA 原生语法",
+    placeholder: 'domain="example.com" && protocol="http"',
+    examples: [
+      'domain="example.com"',
+      'domain="example.com" && protocol="http"',
+      'ip="1.2.3.0/24"',
+      'cert="example.com"',
+      'title="后台"',
+    ],
+  },
+  quake: {
+    label: "360 Quake",
+    badge: "Quake 查询语法",
+    placeholder: 'domain:"example.com" AND service:"http"',
+    examples: ['domain:"example.com"', 'ip:"1.2.3.0/24"', 'title:"管理后台"', 'service:"http" AND country:"China"'],
+  },
+  hunter: {
+    label: "奇安信 Hunter",
+    badge: "Hunter 查询语法",
+    placeholder: 'domain.suffix="example.com" && web.status_code="200"',
+    examples: ['domain.suffix="example.com"', 'ip="1.2.3.0/24"', 'web.title="后台"', 'icp.name="示例公司"'],
+  },
+  shodan: {
+    label: "Shodan",
+    badge: "Shodan 查询语法",
+    placeholder: "hostname:example.com port:443",
+    examples: ["hostname:example.com", "net:1.2.3.0/24", 'ssl:"example.com"', 'http.title:"Dashboard"'],
+  },
+  crtsh: {
+    label: "crt.sh（免 Key）",
+    badge: "证书透明度子域（填根域名）",
+    placeholder: "example.com",
+    examples: ["example.com", "%.example.com"],
+  },
+};
 
 // rowKey 用行内容做键：FOFA 没有稳定行 id，重复行按重复渲染也无妨。
 function rowKey(a: IntelAsset, i: number): string {
@@ -74,6 +111,7 @@ function _csvCell(v: string): string {
 
 export function FofaSearchDialog({ onImported }: { onImported: () => void }) {
   const [open, setOpen] = React.useState(false);
+  const [provider, setProvider] = React.useState<IntelProviderKey>("fofa");
   const [expr, setExpr] = React.useState("");
   const [searching, setSearching] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
@@ -81,19 +119,20 @@ export function FofaSearchDialog({ onImported }: { onImported: () => void }) {
   const [res, setRes] = React.useState<IntelSearchResult | null>(null);
   const [picked, setPicked] = React.useState<Set<number>>(new Set());
 
+  const meta = PROVIDER_META[provider];
   const rows = res?.assets ?? [];
   const cols = React.useMemo(() => extraColumns(rows), [rows]);
 
   async function run() {
     const q = expr.trim();
     if (!q) {
-      setError("先填查询表达式（FOFA 语法）");
+      setError(`先填查询表达式（${meta.badge}）`);
       return;
     }
     setSearching(true);
     setError("");
     try {
-      const r = await api.intelSearch(q, { limit: 50 });
+      const r = await api.intelSearch(q, { provider, limit: 50 });
       setRes(r);
       setPicked(new Set(r.assets.map((_, i) => i))); // 默认全选：多数时候是"把命中的都收进来"
       if (r.assets.length === 0) toast.info("没有命中（换个表达式试试）");
@@ -137,13 +176,16 @@ export function FofaSearchDialog({ onImported }: { onImported: () => void }) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm">
-          <RadarIcon className="size-4" /> FOFA 搜索
+          <RadarIcon className="size-4" /> 情报搜索
         </Button>
       </DialogTrigger>
       <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
         <DialogHeader className="border-b px-6 py-4">
           <DialogTitle className="flex flex-wrap items-center gap-2">
-            FOFA 资产搜索
+            多源情报资产搜索
+            <Badge variant="outline" className="text-[11px]">
+              {meta.label}
+            </Badge>
             {res && (
               <Badge variant="secondary" className="text-[11px]">
                 命中 {res.total} · 返回 {res.returned}
@@ -156,16 +198,34 @@ export function FofaSearchDialog({ onImported }: { onImported: () => void }) {
             )}
           </DialogTitle>
           <DialogDescription className="text-xs">
-            表达式用 FOFA 原生语法；端点（官方 / 企业版 / <b>第三方中转站</b>）与 Key 在 「系统设置 →
+            支持 <b>FOFA / 360 Quake / 奇安信 Hunter / Shodan / crt.sh（免 Key）</b>；端点与 Key 在「系统设置 →
             情报源」里配。查询与 agent 的工具同一条路径：计入每日配额、进查询台账。
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-3 border-b px-6 py-4">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Select
+              value={provider}
+              onValueChange={(v) => {
+                setProvider(v as IntelProviderKey);
+                setError("");
+              }}
+            >
+              <SelectTrigger className="w-40 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(PROVIDER_META) as IntelProviderKey[]).map((k) => (
+                  <SelectItem key={k} value={k} className="text-xs">
+                    {PROVIDER_META[k].label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Input
-              className="font-mono text-xs"
-              placeholder='domain="example.com" && protocol="http"'
+              className="min-w-[16rem] flex-1 font-mono text-xs"
+              placeholder={meta.placeholder}
               value={expr}
               onChange={(e) => setExpr(e.target.value)}
               onKeyDown={(e) => {
@@ -177,8 +237,8 @@ export function FofaSearchDialog({ onImported }: { onImported: () => void }) {
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-muted-foreground text-xs">示例：</span>
-            {EXAMPLES.map((ex) => (
+            <span className="text-muted-foreground text-xs">{meta.badge}示例：</span>
+            {meta.examples.map((ex) => (
               <button
                 key={ex}
                 type="button"

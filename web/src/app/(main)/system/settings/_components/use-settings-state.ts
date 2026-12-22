@@ -360,6 +360,26 @@ export function useSettingsState(initialSection?: SectionId) {
   const [intelTesting, setIntelTesting] = React.useState(false);
   const [intelTestMsg, setIntelTestMsg] = React.useState("");
   const [intelRows, setIntelRows] = React.useState<IntelQueryRow[]>([]);
+  // E2 多源空间测绘与被动情报（Quake / Hunter / Shodan / crt.sh）。
+  // key 只写不读：GET 只回 *_key_set；输入为空时保存不改动原 key，清除走 clearExtraIntelKey。
+  const [quakeKeyInput, setQuakeKeyInput] = useSettingsField(drafts, "quakeKeyInput", ["quake_key"], "", true);
+  const [quakeKeySet, setQuakeKeySet] = React.useState(false);
+  const [quakeBaseURL, setQuakeBaseURL] = useSettingsField(drafts, "quakeBaseURL", ["quake_base_url"], "");
+  const [quakeProxy, setQuakeProxy] = useSettingsField(drafts, "quakeProxy", ["quake_proxy"], "");
+  const [hunterKeyInput, setHunterKeyInput] = useSettingsField(drafts, "hunterKeyInput", ["hunter_key"], "", true);
+  const [hunterKeySet, setHunterKeySet] = React.useState(false);
+  const [hunterBaseURL, setHunterBaseURL] = useSettingsField(drafts, "hunterBaseURL", ["hunter_base_url"], "");
+  const [hunterProxy, setHunterProxy] = useSettingsField(drafts, "hunterProxy", ["hunter_proxy"], "");
+  const [shodanKeyInput, setShodanKeyInput] = useSettingsField(drafts, "shodanKeyInput", ["shodan_key"], "", true);
+  const [shodanKeySet, setShodanKeySet] = React.useState(false);
+  const [shodanBaseURL, setShodanBaseURL] = useSettingsField(drafts, "shodanBaseURL", ["shodan_base_url"], "");
+  const [shodanProxy, setShodanProxy] = useSettingsField(drafts, "shodanProxy", ["shodan_proxy"], "");
+  const [crtshBaseURL, setCrtshBaseURL] = useSettingsField(drafts, "crtshBaseURL", ["crtsh_base_url"], "");
+  const [crtshProxy, setCrtshProxy] = useSettingsField(drafts, "crtshProxy", ["crtsh_proxy"], "");
+  const [intelProviders, setIntelProviders] = React.useState<NonNullable<Settings["intel_providers"]>>([]);
+  const [extraIntelBusy, setExtraIntelBusy] = React.useState(false);
+  const [extraIntelTesting, setExtraIntelTesting] = React.useState("");
+  const [extraIntelTestMsgs, setExtraIntelTestMsgs] = React.useState<Record<string, string>>({});
   // 操作约束注入范围(默认都开)。
   const [injectPlanner, setInjectPlanner] = useSettingsField(
     drafts,
@@ -507,7 +527,21 @@ export function useSettingsState(initialSection?: SectionId) {
         })),
       );
       drafts.applyField("intelQuota", String(s.intel_daily_quota ?? 200), ticket);
-      if (applyReadonly) setIntelUsed(s.intel_used_today ?? 0);
+      if (applyReadonly) {
+        setIntelUsed(s.intel_used_today ?? 0);
+        setQuakeKeySet(!!s.quake_key_set);
+        setHunterKeySet(!!s.hunter_key_set);
+        setShodanKeySet(!!s.shodan_key_set);
+        setIntelProviders(s.intel_providers ?? []);
+      }
+      drafts.applyField("quakeBaseURL", s.quake_base_url ?? "", ticket);
+      drafts.applyField("quakeProxy", s.quake_proxy ?? "", ticket);
+      drafts.applyField("hunterBaseURL", s.hunter_base_url ?? "", ticket);
+      drafts.applyField("hunterProxy", s.hunter_proxy ?? "", ticket);
+      drafts.applyField("shodanBaseURL", s.shodan_base_url ?? "", ticket);
+      drafts.applyField("shodanProxy", s.shodan_proxy ?? "", ticket);
+      drafts.applyField("crtshBaseURL", s.crtsh_base_url ?? "", ticket);
+      drafts.applyField("crtshProxy", s.crtsh_proxy ?? "", ticket);
       drafts.applyField("execCPU", String(s.exec_cpu_seconds ?? 1800), ticket);
       drafts.applyField("execMem", String(s.exec_memory_mb ?? 0), ticket);
       drafts.applyField("execProcs", String(s.exec_max_procs ?? 0), ticket);
@@ -636,6 +670,74 @@ export function useSettingsState(initialSection?: SectionId) {
       setIntelTestMsg(`连接失败：${(e as Error).message}`);
     } finally {
       setIntelTesting(false);
+    }
+  };
+
+  const saveExtraIntel = async () => {
+    setExtraIntelBusy(true);
+    try {
+      const patch: Record<string, unknown> = {
+        quake_base_url: quakeBaseURL.trim(),
+        quake_proxy: quakeProxy.trim(),
+        hunter_base_url: hunterBaseURL.trim(),
+        hunter_proxy: hunterProxy.trim(),
+        shodan_base_url: shodanBaseURL.trim(),
+        shodan_proxy: shodanProxy.trim(),
+        crtsh_base_url: crtshBaseURL.trim(),
+        crtsh_proxy: crtshProxy.trim(),
+      };
+      if (quakeKeyInput.trim() !== "") patch.quake_key = quakeKeyInput.trim();
+      if (hunterKeyInput.trim() !== "") patch.hunter_key = hunterKeyInput.trim();
+      if (shodanKeyInput.trim() !== "") patch.shodan_key = shodanKeyInput.trim();
+      await saveSettings(patch);
+      toast.success("多源情报配置已保存");
+    } catch (e) {
+      toast.error(`保存失败：${(e as Error).message}`);
+    } finally {
+      setExtraIntelBusy(false);
+    }
+  };
+
+  const clearExtraIntelKey = async (provider: "quake" | "hunter" | "shodan") => {
+    setExtraIntelBusy(true);
+    try {
+      await saveSettings({ [`${provider}_key`]: "" });
+      toast.success(`已清除 ${provider.toUpperCase()} API Key`);
+    } catch (e) {
+      toast.error(`清除失败：${(e as Error).message}`);
+    } finally {
+      setExtraIntelBusy(false);
+    }
+  };
+
+  const testExtraIntel = async (provider: "quake" | "hunter" | "shodan" | "crtsh") => {
+    setExtraIntelTesting(provider);
+    setExtraIntelTestMsgs((prev) => ({ ...prev, [provider]: "" }));
+    try {
+      const r = await api.testIntelSource(provider);
+      let msg = "";
+      if (!r.ok) {
+        msg = `连接失败：${r.error ?? "未知错误"}`;
+      } else {
+        const info = r.info ?? {};
+        const parts = ["连接成功"];
+        if (info.username) parts.push(`账号 ${String(info.username)}`);
+        if (info.email) parts.push(`邮箱 ${String(info.email)}`);
+        if (info.plan) parts.push(`套餐 ${String(info.plan)}`);
+        if (info.credit !== undefined) parts.push(`剩余积分 ${String(info.credit)}`);
+        if (info.rest_quota !== undefined) parts.push(`剩余配额 ${String(info.rest_quota)}`);
+        if (info.query_credits !== undefined) parts.push(`查询点数 ${String(info.query_credits)}`);
+        if (info.scan_credits !== undefined) parts.push(`扫描点数 ${String(info.scan_credits)}`);
+        if (info.status) parts.push(`状态 ${String(info.status)}`);
+        if (info.note) parts.push(String(info.note));
+        msg = parts.join(" · ");
+      }
+      setExtraIntelTestMsgs((prev) => ({ ...prev, [provider]: msg }));
+      loadIntelQueries();
+    } catch (e) {
+      setExtraIntelTestMsgs((prev) => ({ ...prev, [provider]: `连接失败：${(e as Error).message}` }));
+    } finally {
+      setExtraIntelTesting("");
     }
   };
 
@@ -1698,6 +1800,38 @@ export function useSettingsState(initialSection?: SectionId) {
     setIntelTestMsg,
     intelRows,
     setIntelRows,
+    quakeKeyInput,
+    setQuakeKeyInput,
+    quakeKeySet,
+    quakeBaseURL,
+    setQuakeBaseURL,
+    quakeProxy,
+    setQuakeProxy,
+    hunterKeyInput,
+    setHunterKeyInput,
+    hunterKeySet,
+    hunterBaseURL,
+    setHunterBaseURL,
+    hunterProxy,
+    setHunterProxy,
+    shodanKeyInput,
+    setShodanKeyInput,
+    shodanKeySet,
+    shodanBaseURL,
+    setShodanBaseURL,
+    shodanProxy,
+    setShodanProxy,
+    crtshBaseURL,
+    setCrtshBaseURL,
+    crtshProxy,
+    setCrtshProxy,
+    intelProviders,
+    extraIntelBusy,
+    extraIntelTesting,
+    extraIntelTestMsgs,
+    saveExtraIntel,
+    clearExtraIntelKey,
+    testExtraIntel,
     injectPlanner,
     setInjectPlanner,
     injectWorker,

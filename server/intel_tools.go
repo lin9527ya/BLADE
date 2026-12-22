@@ -87,17 +87,20 @@ func (s *Server) intelUsageToday(ctx context.Context) (int, int) {
 
 func (s *Server) toolIntelSearch() actool.CoreTool {
 	return roTool("intel_search",
-		"向外部测绘引擎（情报源）查询互联网资产。当前可用源："+strings.Join(intel.Names(), "、")+"（FOFA）。\n"+
-			"★表达式用【源的原生语法】——FOFA 就是 FOFA 语法，例如 domain=\"example.com\"、\n"+
-			"  domain=\"example.com\" && protocol=\"http\"、ip=\"1.2.3.0/24\"、cert=\"example.com\"、\n"+
-			"  title=\"后台\"。平台不做自然语言翻译，怎么写就怎么查。\n"+
+		"向外部空间测绘/被动情报源查询互联网资产。当前可用源："+strings.Join(intel.Names(), "、")+"（默认 fofa；其中 crtsh 为免 API Key 的证书透明度被动子域数据源，可直接传域名如 example.com）。\n"+
+			"★表达式用【对应源的原生语法】：\n"+
+			"  - fofa: domain=\"example.com\" && protocol=\"http\" / cert=\"example.com\" / ip=\"1.2.3.0/24\"\n"+
+			"  - quake: domain:\"example.com\" AND service:\"http\" / ip:\"1.2.3.0/24\"\n"+
+			"  - hunter: domain=\"example.com\" && web.status_code=\"200\"\n"+
+			"  - shodan: hostname:example.com port:443 / org:\"Example\"\n"+
+			"  - crtsh: example.com（免 Key，自动去重返回证书日志子域）\n"+
 			"返回：命中总数 + 前若干条的紧凑清单 + **完整结果的绝对路径**（大结果落盘，需要就 Read）。\n"+
 			"⚠️ 本工具**只查询、不入库、不扩范围**：要把结果变成平台里的资产，请再用 insert_assets 登记；\n"+
 			"要纳入本任务测试范围，请用 add_task_scope（以及注意资产拦截规则会拦掉不该碰的目标）。\n"+
 			"⚠️ 每次调用都计入平台侧每日配额（设置页可见用量）。",
 		objSchema(map[string]any{
-			"provider": strParam("情报源名（当前只有 fofa；省略则默认 fofa）"),
-			"expr":     strParam("源原生查询表达式（FOFA 语法）"),
+			"provider": strParam("情报源名：fofa | quake | hunter | shodan | crtsh（省略默认 fofa；crtsh 无需 API Key）"),
+			"expr":     strParam("对应情报源的原生查询表达式（crtsh 直接填域名如 example.com）"),
 			"limit":    map[string]any{"type": "integer", "description": "取回条数，默认 20，上限 100（命中总数可能远大于它）"},
 			"fields": map[string]any{
 				"type": "array", "items": map[string]any{"type": "string"},
@@ -147,9 +150,9 @@ func (s *Server) intelSearch(ctx context.Context, ri agent.RunInfo, req intelSea
 	if strings.TrimSpace(req.Expr) == "" {
 		return intel.Result{}, "", 0, 0, "", intelUserError{"expr 不能为空（FOFA 语法，如 domain=\"example.com\"）"}
 	}
-	name := strings.TrimSpace(req.Provider)
+	name := strings.ToLower(strings.TrimSpace(req.Provider))
 	if name == "" {
-		name = intel.Names()[0]
+		name = intel.DefaultProvider
 	}
 	if _, err := intel.New(name, intel.Config{}); err != nil {
 		return intel.Result{}, "", 0, 0, "", intelUserError{err.Error()}

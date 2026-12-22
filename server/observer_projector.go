@@ -6,10 +6,17 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lin9527ya/Norma/llm"
 	"github.com/lin9527ya/blade/db"
+)
+
+var (
+	observerSteerStagnationTotal   atomic.Int64
+	observerSteerBreakthroughTotal atomic.Int64
+	tmsCascadeSteersTotal          atomic.Int64
 )
 
 const (
@@ -154,7 +161,9 @@ func (e *Engine) runObserverTick(ctx context.Context, t *Task, st *observerTaskS
 				if !e.isWorkRunning(targetID) {
 					continue
 				}
-				_ = e.SteerWork(targetID, msg)
+				if e.SteerWork(targetID, msg) == nil {
+					observerSteerBreakthroughTotal.Add(1)
+				}
 			}
 		}
 	}
@@ -221,6 +230,7 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 			sig.MaxSameCommand, sig.MaxSameOutput)
 	}
 	if err := e.SteerWork(intentID, msg); err == nil {
+		observerSteerStagnationTotal.Add(1)
 		entry.steerCount++
 		entry.lastSteer = time.Now()
 		entry.lastMaxCmd = sig.MaxSameCommand

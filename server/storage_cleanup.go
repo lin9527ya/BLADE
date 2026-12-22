@@ -82,6 +82,7 @@ var storageCategories = []storageCategorySpec{
 	{Key: "db_task_timeout_events", Label: "超时状态事件（数据库）", SettingKey: settingRetentionTaskTimeouts, DBTable: db.RetentionTaskTimeoutEvents},
 	{Key: "db_aggregate_requests", Label: "汇总幂等回执（数据库）", SettingKey: settingRetentionAggregateRequests, DBTable: db.RetentionAggregateRequests},
 	{Key: "db_side_question_sessions", Label: "旁路问答快照（数据库）", SettingKey: settingRetentionSideQuestions, DBTable: db.RetentionSideQuestionSessions},
+	{Key: "db_content_artifacts", Label: "内容寻址大输出索引（数据库）", SettingKey: settingRetentionContentArtifacts, DBTable: db.RetentionContentArtifacts},
 }
 
 // storageUnit 是一个可删单元（任务目录 / 会话目录 / 单个转写文件…）。

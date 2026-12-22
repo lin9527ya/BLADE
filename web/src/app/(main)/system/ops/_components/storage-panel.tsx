@@ -55,6 +55,7 @@ type RetentionPatch = {
   storage_retention_task_timeout_events_days: number;
   storage_retention_aggregate_requests_days: number;
   storage_retention_side_question_sessions_days: number;
+  storage_retention_content_artifacts_days: number;
 };
 
 const RETENTION_KEYS: Record<string, keyof RetentionPatch> = {
@@ -81,6 +82,7 @@ const RETENTION_KEYS: Record<string, keyof RetentionPatch> = {
   db_task_timeout_events: "storage_retention_task_timeout_events_days",
   db_aggregate_requests: "storage_retention_aggregate_requests_days",
   db_side_question_sessions: "storage_retention_side_question_sessions_days",
+  db_content_artifacts: "storage_retention_content_artifacts_days",
 };
 
 const ZERO_DAYS: RetentionPatch = {
@@ -107,6 +109,7 @@ const ZERO_DAYS: RetentionPatch = {
   storage_retention_task_timeout_events_days: 0,
   storage_retention_aggregate_requests_days: 0,
   storage_retention_side_question_sessions_days: 0,
+  storage_retention_content_artifacts_days: 0,
 };
 
 type TaskCleanScopeDef = {
@@ -125,6 +128,11 @@ const TASK_CLEAN_SCOPES: TaskCleanScopeDef[] = [
   { key: "llm_records", label: "LLM 录制整行", hint: "彻底删除该任务 LLM 录制行" },
   { key: "tool_executions", label: "长任务执行台账", hint: "仅删已终态台账记录" },
   { key: "blackboard_logs", label: "黑板变更日志", hint: "历史变更/操作流水（不影响现有节点与发现）" },
+  {
+    key: "content_artifacts",
+    label: "内容寻址大输出索引",
+    hint: "content_artifacts 哈希去重索引与归档（不影响任务核心图与发现）",
+  },
   { key: "llm_usage", label: "LLM 用量账单", hint: "慎选：删除后该任务历史 token 统计归零" },
 ];
 
@@ -161,6 +169,7 @@ function estimateTaskScopedBytes(task: StorageTaskItem, scopes: string[]): numbe
   if (set.has("llm_usage")) sum += task.llm_usage_bytes;
   if (set.has("tool_executions")) sum += task.tool_execution_bytes;
   if (set.has("blackboard_logs")) sum += task.blackboard_log_bytes;
+  if (set.has("content_artifacts")) sum += task.content_artifact_bytes ?? 0;
   return sum;
 }
 
@@ -275,6 +284,7 @@ export function StoragePanel() {
         storage_retention_task_timeout_events_days: s.storage_retention_task_timeout_events_days ?? 0,
         storage_retention_aggregate_requests_days: s.storage_retention_aggregate_requests_days ?? 0,
         storage_retention_side_question_sessions_days: s.storage_retention_side_question_sessions_days ?? 0,
+        storage_retention_content_artifacts_days: s.storage_retention_content_artifacts_days ?? 0,
       });
     } catch (e) {
       toast.error(`读取存储体检失败：${String((e as Error)?.message ?? e)}`);
@@ -541,6 +551,11 @@ export function StoragePanel() {
                         )}
                         {(t.tool_execution_bytes > 0 || t.blackboard_log_bytes > 0) && (
                           <span>台账/黑板日志 {fmtBytes(t.tool_execution_bytes + t.blackboard_log_bytes)}</span>
+                        )}
+                        {((t.content_artifact_bytes ?? 0) > 0 || (t.content_artifact_rows ?? 0) > 0) && (
+                          <span>
+                            内容归档 {fmtBytes(t.content_artifact_bytes ?? 0)} ({t.content_artifact_rows ?? 0})
+                          </span>
                         )}
                       </div>
                     </div>

@@ -89,5 +89,19 @@ func (s *Server) metricsPrometheus(w http.ResponseWriter, r *http.Request) {
 	if slow, ok := snap["slow_total"].(int64); ok {
 		fmt.Fprintf(&b, "blade_http_slow_requests_total %d\n", slow)
 	}
+	fmt.Fprintf(&b, "# HELP blade_observer_steers_total Automatic worker steers emitted by the deterministic observer and TMS cascade.\n# TYPE blade_observer_steers_total counter\n")
+	fmt.Fprintf(&b, "blade_observer_steers_total{reason=\"stagnation\"} %d\n", observerSteerStagnationTotal.Load())
+	fmt.Fprintf(&b, "blade_observer_steers_total{reason=\"breakthrough\"} %d\n", observerSteerBreakthroughTotal.Load())
+	fmt.Fprintf(&b, "blade_observer_steers_total{reason=\"tms_premise_invalidated\"} %d\n", tmsCascadeSteersTotal.Load())
+	fmt.Fprintf(&b, "# HELP blade_sse_subscribers Active SSE subscribers by stream.\n# TYPE blade_sse_subscribers gauge\n")
+	fmt.Fprintf(&b, "blade_sse_subscribers{stream=\"task\"} %d\n", s.taskLive.SubscriberCount())
+	fmt.Fprintf(&b, "blade_sse_subscribers{stream=\"approvals\"} %d\n", s.approvalLive.SubscriberCount())
+	var caRows, caBytes int64
+	if err := pg.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(bytes),0)::bigint FROM content_artifacts`).Scan(&caRows, &caBytes); err == nil {
+		fmt.Fprintf(&b, "# HELP blade_content_artifacts_rows Indexed content-addressed tool output artifacts.\n# TYPE blade_content_artifacts_rows gauge\n")
+		fmt.Fprintf(&b, "blade_content_artifacts_rows %d\n", caRows)
+		fmt.Fprintf(&b, "# HELP blade_content_artifacts_bytes Total bytes indexed in content_artifacts.\n# TYPE blade_content_artifacts_bytes gauge\n")
+		fmt.Fprintf(&b, "blade_content_artifacts_bytes %d\n", caBytes)
+	}
 	_, _ = w.Write([]byte(b.String()))
 }

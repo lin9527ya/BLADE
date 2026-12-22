@@ -8,8 +8,33 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
+
+const apiTokenTouchThrottle = 60 * time.Second
+
+var (
+	apiTokenTouchMu sync.Mutex
+	apiTokenTouched = map[string]time.Time{}
+)
+
+func shouldTouchAPIToken(hash string, now time.Time) bool {
+	apiTokenTouchMu.Lock()
+	defer apiTokenTouchMu.Unlock()
+	if prev, ok := apiTokenTouched[hash]; ok && now.Sub(prev) < apiTokenTouchThrottle {
+		return false
+	}
+	if len(apiTokenTouched) > 4096 {
+		for k, ts := range apiTokenTouched {
+			if now.Sub(ts) >= apiTokenTouchThrottle {
+				delete(apiTokenTouched, k)
+			}
+		}
+	}
+	apiTokenTouched[hash] = now
+	return true
+}
 
 type APIToken struct {
 	ID         int64      `json:"id"`
@@ -79,17 +104,21 @@ FROM api_tokens ORDER BY (revoked_at IS NULL) DESC, id DESC`)
 }
 
 // ValidateAPIToken returns the token's display name when the hash matches an
-// active token, and refreshes last_used_at best-effort.
+// active token, and refreshes last_used_at throttled to at most once per minute
+// per token hash to avoid row-lock contention under high-frequency API calls.
 func (d *DB) ValidateAPIToken(token string) (string, string, bool, error) {
+	hash := HashAPIToken(token)
 	var name, scopes string
-	err := d.QueryRow(`SELECT name, scopes FROM api_tokens WHERE token_hash=$1 AND revoked_at IS NULL`, HashAPIToken(token)).Scan(&name, &scopes)
+	err := d.QueryRow(`SELECT name, scopes FROM api_tokens WHERE token_hash=$1 AND revoked_at IS NULL`, hash).Scan(&name, &scopes)
 	if err == sql.ErrNoRows {
 		return "", "", false, nil
 	}
 	if err != nil {
 		return "", "", false, err
 	}
-	_, _ = d.Exec(`UPDATE api_tokens SET last_used_at=now() WHERE token_hash=$1`, HashAPIToken(token))
+	if shouldTouchAPIToken(hash, time.Now()) {
+		_, _ = d.Exec(`UPDATE api_tokens SET last_used_at=now() WHERE token_hash=$1`, hash)
+	}
 	return name, scopes, true, nil
 }
 

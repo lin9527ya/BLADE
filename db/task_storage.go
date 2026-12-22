@@ -11,43 +11,47 @@ import (
 // a single task (and its associated exploration). Bytes reflect row payload
 // column sizes (pg_column_size), excluding table/index page bloat.
 type TaskStorageStat struct {
-	ActivityRows       int64
-	ActivityBytes      int64
-	SideQuestionRows   int64
-	SideQuestionBytes  int64
-	LLMRecordRows      int64
-	LLMRecordBytes     int64
-	LLMRecordBodyRows  int64
-	LLMRecordBodyBytes int64
-	LLMUsageRows       int64
-	LLMUsageBytes      int64
-	ToolExecutionRows  int64
-	ToolExecutionBytes int64
-	BlackboardLogRows  int64
-	BlackboardLogBytes int64
+	ActivityRows         int64
+	ActivityBytes        int64
+	SideQuestionRows     int64
+	SideQuestionBytes    int64
+	LLMRecordRows        int64
+	LLMRecordBytes       int64
+	LLMRecordBodyRows    int64
+	LLMRecordBodyBytes   int64
+	LLMUsageRows         int64
+	LLMUsageBytes        int64
+	ToolExecutionRows    int64
+	ToolExecutionBytes   int64
+	BlackboardLogRows    int64
+	BlackboardLogBytes   int64
+	ContentArtifactRows  int64
+	ContentArtifactBytes int64
 }
 
 // TaskCleanScopes controls which task-scoped auxiliary datasets to purge while
 // always preserving core task state, exploration graph, findings, and assets.
 type TaskCleanScopes struct {
-	Activity        bool
-	SideQuestions   bool
-	LLMRecordBodies bool
-	LLMRecords      bool
-	LLMUsage        bool
-	ToolExecutions  bool
-	BlackboardLogs  bool
+	Activity         bool
+	SideQuestions    bool
+	LLMRecordBodies  bool
+	LLMRecords       bool
+	LLMUsage         bool
+	ToolExecutions   bool
+	BlackboardLogs   bool
+	ContentArtifacts bool
 }
 
 // TaskCleanResult reports rows affected in PostgreSQL per task cleanup call.
 type TaskCleanResult struct {
-	ActivityDeleted        int64
-	SideQuestionsDeleted   int64
-	LLMRecordBodiesCleared int64
-	LLMRecordsDeleted      int64
-	LLMUsageDeleted        int64
-	ToolExecutionsDeleted  int64
-	BlackboardLogsDeleted  int64
+	ActivityDeleted         int64
+	SideQuestionsDeleted    int64
+	LLMRecordBodiesCleared  int64
+	LLMRecordsDeleted       int64
+	LLMUsageDeleted         int64
+	ToolExecutionsDeleted   int64
+	BlackboardLogsDeleted   int64
+	ContentArtifactsDeleted int64
 }
 
 // TaskStorageStats aggregates per-task database usage in one scan per table so
@@ -138,6 +142,28 @@ GROUP BY exploration_id`, expIDs)
 				return nil, err
 			}
 			_ = rows.Close()
+		}
+
+		caRows, caErr := d.QueryContext(ctx, `
+SELECT exploration_id, count(*), COALESCE(sum(pg_column_size(x.*) + GREATEST(x.bytes, 0)),0)
+FROM content_artifacts x
+WHERE exploration_id = ANY($1::bigint[])
+GROUP BY exploration_id`, expIDs)
+		if caErr == nil {
+			for caRows.Next() {
+				var eid, cnt, sz int64
+				if err := caRows.Scan(&eid, &cnt, &sz); err != nil {
+					_ = caRows.Close()
+					return nil, err
+				}
+				for _, tid := range tasksByExp[eid] {
+					st := out[tid]
+					st.ContentArtifactRows += cnt
+					st.ContentArtifactBytes += sz
+					out[tid] = st
+				}
+			}
+			_ = caRows.Close()
 		}
 	}
 
@@ -324,6 +350,13 @@ func (d *DB) PurgeTaskScopedData(ctx context.Context, taskID, expID int64, scope
 			return res, err
 		}
 	}
+	if scopes.ContentArtifacts && expID > 0 {
+		n, err := d.purgeBatched(ctx, "content_artifacts", "ctid", "created_at", "exploration_id = $1", []any{expID}, 0)
+		res.ContentArtifactsDeleted = n
+		if err != nil {
+			return res, err
+		}
+	}
 	return res, nil
 }
 
@@ -368,6 +401,7 @@ var vacuumAllowedTables = []string{
 	"audit_events",
 	"blackboard_events",
 	"blackboard_operations",
+	"content_artifacts",
 	"task_timeout_events",
 	"aggregate_deliverable_requests",
 }

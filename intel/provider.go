@@ -97,6 +97,16 @@ func Names() []string {
 	return out
 }
 
+// DefaultProvider is the backwards-compatible default provider when callers
+// omit the provider parameter.
+const DefaultProvider = "fofa"
+
+// RequiresKey reports whether the named intel provider requires an API key.
+// Passive public sources like crtsh operate without credentials.
+func RequiresKey(name string) bool {
+	return !strings.EqualFold(strings.TrimSpace(name), "crtsh")
+}
+
 // New 按名字构造 provider。
 func New(name string, cfg Config) (Provider, error) {
 	ctor, ok := registry[strings.ToLower(strings.TrimSpace(name))]

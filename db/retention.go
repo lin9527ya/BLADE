@@ -3,7 +3,10 @@ package db
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/lin9527ya/blade/safefs"
 )
 
 // 数据保留：按时间清理「只增不减」的表。
@@ -52,6 +55,7 @@ const (
 	RetentionTaskTimeoutEvents    RetentionTable = "task_timeout_events"
 	RetentionAggregateRequests    RetentionTable = "aggregate_deliverable_requests"
 	RetentionSideQuestionSessions RetentionTable = "side_question_sessions"
+	RetentionContentArtifacts     RetentionTable = "content_artifacts"
 )
 
 // RetentionStat 是一张表在一次体检里的计数与体积（试算：只读）。
@@ -125,7 +129,7 @@ func retentionFilter(
 		return "at",
 			"at < $1 AND NOT (task_id::text = ANY($2::text[]))",
 			[]any{cutoff, protectedTasks}, nil
-	case RetentionBlackboardEvents, RetentionBlackboardOperations:
+	case RetentionBlackboardEvents, RetentionBlackboardOperations, RetentionContentArtifacts:
 		return "created_at",
 			"created_at < $1 AND NOT (exploration_id = ANY($2::bigint[]))",
 			[]any{cutoff, protectedExplorations}, nil
@@ -150,7 +154,7 @@ func retentionFilter(
 
 func retentionKeyCol(table RetentionTable) string {
 	switch table {
-	case RetentionBlackboardEvents, RetentionAggregateRequests:
+	case RetentionBlackboardEvents, RetentionAggregateRequests, RetentionContentArtifacts:
 		// 复合主键表没有 id 列，使用 PostgreSQL 系统行标识 ctid 分批删除。
 		return "ctid"
 	case RetentionSideQuestionSessions:
@@ -253,11 +257,67 @@ func (d *DB) PurgeTableBefore(
 	ctx context.Context, table RetentionTable, cutoff time.Time,
 	protectedTasks []string, protectedExplorations []int64, batch int,
 ) (int64, error) {
+	if table == RetentionContentArtifacts {
+		return d.purgeContentArtifactsBefore(ctx, cutoff, protectedExplorations, batch)
+	}
 	timeCol, where, args, err := retentionFilter(table, cutoff, protectedTasks, protectedExplorations)
 	if err != nil {
 		return 0, err
 	}
 	return d.purgeBatched(ctx, string(table), retentionKeyCol(table), timeCol, where, args, batch)
+}
+
+// purgeContentArtifactsBefore deletes expired content_artifacts rows in batches
+// and safely removes backing .out files via safefs when no remaining row points
+// to the same path.
+func (d *DB) purgeContentArtifactsBefore(ctx context.Context, cutoff time.Time, protectedExplorations []int64, batch int) (int64, error) {
+	if batch <= 0 {
+		batch = defaultRetentionBatch
+	}
+	if protectedExplorations == nil {
+		protectedExplorations = []int64{}
+	}
+	var total int64
+	for {
+		rows, err := d.QueryContext(ctx, fmt.Sprintf(`DELETE FROM content_artifacts
+WHERE ctid IN (
+  SELECT ctid FROM content_artifacts
+  WHERE created_at < $1 AND NOT (exploration_id = ANY($2::bigint[]))
+  ORDER BY created_at LIMIT %d
+)
+RETURNING path`, batch), cutoff, protectedExplorations)
+		if err != nil {
+			return total, fmt.Errorf("清理 content_artifacts: %w", err)
+		}
+		var paths []string
+		for rows.Next() {
+			var p string
+			if err := rows.Scan(&p); err != nil {
+				rows.Close()
+				return total, err
+			}
+			paths = append(paths, p)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return total, err
+		}
+		rows.Close()
+		total += int64(len(paths))
+		for _, p := range paths {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			var stillRef bool
+			if qerr := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM content_artifacts WHERE path=$1)`, p).Scan(&stillRef); qerr == nil && !stillRef {
+				_ = safefs.Remove(p)
+			}
+		}
+		if len(paths) < batch {
+			return total, nil
+		}
+	}
 }
 
 func (d *DB) PurgeActivityBefore(

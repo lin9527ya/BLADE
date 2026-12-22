@@ -19,34 +19,36 @@ import (
 const maxStorageTaskCleanBatch = 100
 
 type storageTaskItem struct {
-	TaskID             string    `json:"task_id"`
-	Name               string    `json:"name"`
-	Status             string    `json:"status"`
-	ExplorationID      int64     `json:"exploration_id"`
-	Orphan             bool      `json:"orphan"`
-	ActiveRunning      bool      `json:"active_running"`
-	FilesBytes         int64     `json:"files_bytes"`
-	FilesUnits         int       `json:"files_units"`
-	TranscriptsBytes   int64     `json:"transcripts_bytes"`
-	TranscriptsCount   int       `json:"transcripts_count"`
-	NoaBytes           int64     `json:"noa_bytes"`
-	NoaCount           int       `json:"noa_count"`
-	ActivityRows       int64     `json:"activity_rows"`
-	ActivityBytes      int64     `json:"activity_bytes"`
-	SideQuestionRows   int64     `json:"side_question_rows"`
-	SideQuestionBytes  int64     `json:"side_question_bytes"`
-	LLMRecordRows      int64     `json:"llm_record_rows"`
-	LLMRecordBytes     int64     `json:"llm_record_bytes"`
-	LLMRecordBodyRows  int64     `json:"llm_record_body_rows"`
-	LLMRecordBodyBytes int64     `json:"llm_record_body_bytes"`
-	LLMUsageRows       int64     `json:"llm_usage_rows"`
-	LLMUsageBytes      int64     `json:"llm_usage_bytes"`
-	ToolExecutionRows  int64     `json:"tool_execution_rows"`
-	ToolExecutionBytes int64     `json:"tool_execution_bytes"`
-	BlackboardLogRows  int64     `json:"blackboard_log_rows"`
-	BlackboardLogBytes int64     `json:"blackboard_log_bytes"`
-	TotalBytes         int64     `json:"total_bytes"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	TaskID               string    `json:"task_id"`
+	Name                 string    `json:"name"`
+	Status               string    `json:"status"`
+	ExplorationID        int64     `json:"exploration_id"`
+	Orphan               bool      `json:"orphan"`
+	ActiveRunning        bool      `json:"active_running"`
+	FilesBytes           int64     `json:"files_bytes"`
+	FilesUnits           int       `json:"files_units"`
+	TranscriptsBytes     int64     `json:"transcripts_bytes"`
+	TranscriptsCount     int       `json:"transcripts_count"`
+	NoaBytes             int64     `json:"noa_bytes"`
+	NoaCount             int       `json:"noa_count"`
+	ActivityRows         int64     `json:"activity_rows"`
+	ActivityBytes        int64     `json:"activity_bytes"`
+	SideQuestionRows     int64     `json:"side_question_rows"`
+	SideQuestionBytes    int64     `json:"side_question_bytes"`
+	LLMRecordRows        int64     `json:"llm_record_rows"`
+	LLMRecordBytes       int64     `json:"llm_record_bytes"`
+	LLMRecordBodyRows    int64     `json:"llm_record_body_rows"`
+	LLMRecordBodyBytes   int64     `json:"llm_record_body_bytes"`
+	LLMUsageRows         int64     `json:"llm_usage_rows"`
+	LLMUsageBytes        int64     `json:"llm_usage_bytes"`
+	ToolExecutionRows    int64     `json:"tool_execution_rows"`
+	ToolExecutionBytes   int64     `json:"tool_execution_bytes"`
+	BlackboardLogRows    int64     `json:"blackboard_log_rows"`
+	BlackboardLogBytes   int64     `json:"blackboard_log_bytes"`
+	ContentArtifactRows  int64     `json:"content_artifact_rows"`
+	ContentArtifactBytes int64     `json:"content_artifact_bytes"`
+	TotalBytes           int64     `json:"total_bytes"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 type storageTasksReport struct {
@@ -199,12 +201,14 @@ func (s *Server) buildStorageTasksReport(ctx context.Context) (*storageTasksRepo
 				item.ToolExecutionBytes = st.ToolExecutionBytes
 				item.BlackboardLogRows = st.BlackboardLogRows
 				item.BlackboardLogBytes = st.BlackboardLogBytes
+				item.ContentArtifactRows = st.ContentArtifactRows
+				item.ContentArtifactBytes = st.ContentArtifactBytes
 			}
 		}
 		item.TotalBytes = item.FilesBytes + item.TranscriptsBytes + item.NoaBytes +
 			item.ActivityBytes + item.SideQuestionBytes +
 			item.LLMRecordBytes + item.LLMUsageBytes +
-			item.ToolExecutionBytes + item.BlackboardLogBytes
+			item.ToolExecutionBytes + item.BlackboardLogBytes + item.ContentArtifactBytes
 		rep.TotalBytes += item.TotalBytes
 		if item.Orphan {
 			rep.OrphanBytes += item.TotalBytes
@@ -306,6 +310,8 @@ func parseStorageCleanScopes(raw []string) (files, transcripts, noa bool, dbScop
 			dbScopes.ToolExecutions = true
 		case "blackboard_logs":
 			dbScopes.BlackboardLogs = true
+		case "content_artifacts":
+			dbScopes.ContentArtifacts = true
 		default:
 			return false, false, false, dbScopes, fmt.Errorf("未知清理范围 %q", s)
 		}
@@ -434,7 +440,8 @@ func (s *Server) cleanStorageTasks(w http.ResponseWriter, r *http.Request) {
 			} else {
 				rowsDeleted := dbRes.ActivityDeleted + dbRes.SideQuestionsDeleted +
 					dbRes.LLMRecordBodiesCleared + dbRes.LLMRecordsDeleted +
-					dbRes.LLMUsageDeleted + dbRes.ToolExecutionsDeleted + dbRes.BlackboardLogsDeleted
+					dbRes.LLMUsageDeleted + dbRes.ToolExecutionsDeleted +
+					dbRes.BlackboardLogsDeleted + dbRes.ContentArtifactsDeleted
 				entry.DBRowsDeleted = rowsDeleted
 				if dbScopes.Activity && dbRes.ActivityDeleted > 0 {
 					entry.FreedBytes += item.ActivityBytes
@@ -455,6 +462,9 @@ func (s *Server) cleanStorageTasks(w http.ResponseWriter, r *http.Request) {
 				}
 				if dbScopes.BlackboardLogs && dbRes.BlackboardLogsDeleted > 0 {
 					entry.FreedBytes += item.BlackboardLogBytes
+				}
+				if dbScopes.ContentArtifacts && dbRes.ContentArtifactsDeleted > 0 {
+					entry.FreedBytes += item.ContentArtifactBytes
 				}
 			}
 		}

@@ -179,10 +179,17 @@ func TestFOFAInfo(t *testing.T) {
 }
 
 func TestRegistryAndUnknownProvider(t *testing.T) {
-	if names := Names(); len(names) != 1 || names[0] != "fofa" {
-		t.Fatalf("注册表不对: %v", names)
+	want := []string{"crtsh", "fofa", "hunter", "quake", "shodan"}
+	names := Names()
+	if len(names) != len(want) {
+		t.Fatalf("注册表不对: got=%v want=%v", names, want)
 	}
-	if _, err := New("quake", Config{}); err == nil || !strings.Contains(err.Error(), "未知情报源") {
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("注册表不对: got=%v want=%v", names, want)
+		}
+	}
+	if _, err := New("unknown_source", Config{}); err == nil || !strings.Contains(err.Error(), "未知情报源") {
 		t.Fatalf("未知 provider 应给可读错误: %v", err)
 	}
 	if _, err := New("FOFA", Config{}); err != nil {

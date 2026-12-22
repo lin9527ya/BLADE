@@ -1182,6 +1182,14 @@ export interface IntelTestResult {
   results?: IntelTestAccountResult[];
 }
 
+/** GET /api/settings 回显的情报源就绪汇总（FOFA / Quake / Hunter / Shodan / crt.sh）。 */
+export interface IntelProviderSummary {
+  name: string;
+  requires_key: boolean;
+  configured: boolean;
+  accounts: number;
+}
+
 /** GET /api/settings 回显的 FOFA 账号（脱敏：只有 key_set，不含 key 明文）。 */
 export interface FofaAccountView {
   id: string;
@@ -2492,14 +2500,29 @@ export interface Settings {
   clash_auto_rotate?: boolean;
   clash_rotate_cooldown_seconds?: number;
   clash_status?: ClashEgressStatus;
-  // ---- P21 情报源（先接 FOFA）----
-  // key 与 web search 同款：只写不读，读侧只给 fofa_key_set 布尔。
+  // ---- P21 / E2 情报源（FOFA / Quake / Hunter / Shodan / crt.sh）----
+  // key 与 web search 同款：只写不读，读侧只给 *_key_set 布尔。
   fofa_key_set?: boolean;
   fofa_key?: string; // write-only：PUT 时传，"" = 清空（legacy 单账号）
   fofa_accounts?: FofaAccountView[]; // 多账号（优先于 legacy 单账号字段）
   fofa_email?: string; // FOFA 老账号需要；新账号留空
   fofa_base_url?: string; // 空 = 官方端点；企业版/自建可改
   fofa_proxy?: string; // 独立出口；空 = 跟随全局代理
+  quake_key_set?: boolean;
+  quake_key?: string; // write-only：360 Quake X-QuakeToken
+  quake_base_url?: string;
+  quake_proxy?: string;
+  hunter_key_set?: boolean;
+  hunter_key?: string; // write-only：奇安信 Hunter api-key
+  hunter_base_url?: string;
+  hunter_proxy?: string;
+  shodan_key_set?: boolean;
+  shodan_key?: string; // write-only：Shodan API key
+  shodan_base_url?: string;
+  shodan_proxy?: string;
+  crtsh_base_url?: string; // 免 Key 被动证书透明度子域查询
+  crtsh_proxy?: string;
+  intel_providers?: IntelProviderSummary[]; // 只读回显：各源就绪状态
   intel_daily_quota?: number; // 平台侧每日调用上限；0 = 不限
   intel_used_today?: number; // 只读回显：今日已用次数
   // ---- P24 执行资源限额（0 = 该轴不限）与外部 MCP 守卫 ----
@@ -2528,6 +2551,7 @@ export interface Settings {
   storage_retention_task_timeout_events_days?: number;
   storage_retention_aggregate_requests_days?: number;
   storage_retention_side_question_sessions_days?: number;
+  storage_retention_content_artifacts_days?: number;
   // 自更新用的 GitHub token（私有发布源）：只回布尔"是否已配"，值不回显。
   update_token_set?: boolean;
   update_github_token?: string;
@@ -3373,6 +3397,8 @@ export interface StorageTaskItem {
   tool_execution_bytes: number;
   blackboard_log_rows: number;
   blackboard_log_bytes: number;
+  content_artifact_rows?: number;
+  content_artifact_bytes?: number;
   total_bytes: number;
   updated_at: string;
 }

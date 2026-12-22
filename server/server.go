@@ -300,8 +300,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		agentCache:   newAgentRowCache(),
 		sysMetrics:   systemSamplerState{},
 		archive:      archiveState{wake: make(chan struct{}, 1)},
-		taskLive:     newLiveHub[TaskLiveEvent](),
-		approvalLive: newLiveHub[ApprovalLiveEvent](),
+		taskLive:     newLiveHubWithContext[TaskLiveEvent](ctx, defaultMaxLiveSubscribers),
+		approvalLive: newLiveHubWithContext[ApprovalLiveEvent](ctx, defaultMaxLiveSubscribers),
 	}
 	s.protectOldMobileExports()
 	s.imSvc = newIMService(s)
@@ -598,24 +598,8 @@ func (s *Server) RestoreTaskRuntimes() {
 		// 误配修复：按新的严格指纹规则复核存量自动打法验证意图，删除不再匹配的待执行项
 		// （必须在 ResetRunningIntents 之后，才能覆盖重启前残留 running 的旧意图）。
 		s.cleanupStalePlaybookValidations(t)
-		// 存量意图补 goal_link_verified：否则检查上线前创建的意图永远按"已验证"处理，
-		// 继续白嫖 GoalTier=+2。幂等，已带标记的行跳过。
-		if n, gerr := t.Store.BackfillGoalLinkVerified(s.ctx); gerr != nil {
-			log.Printf("[restore] task %s goal_link_verified 回填失败（不阻断启动）: %v", t.ID, gerr)
-		} else if n > 0 {
-			log.Printf("[engine] task %s 回填 %d 个意图的 goal_link_verified", t.ID, n)
-		}
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
-		}
-		// 图体检：只读、只记日志。依赖指向软删除意图、成环这类坏状态没有任何运行期信号
-		// （现象只是"规划者不再派活"），重启是唯一能稳定打扰人的时机。绝不阻断启动。
-		if !isTerminalStatus(lifecycle.Status) {
-			if rep, aerr := t.Store.AuditGraph(); aerr != nil {
-				log.Printf("[restore] task %s 图体检失败: %v", t.ID, aerr)
-			} else if len(rep.Counts) > 0 {
-				log.Printf("[restore] task %s 图体检发现问题：%s", t.ID, rep.Summary())
-			}
 		}
 		// 任务级协调器:为每个未终态任务起 deadline 协调器(超时到点收尾 + token 预算 +
 		// 意图租约看门狗),独立于 planner/worker loop——非活跃任务重启后也能在到点后被
@@ -624,6 +608,28 @@ func (s *Server) RestoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
+	// 非阻塞启动体检与幂等回填移入异步后台循环，避免历史任务较多时拉长 /api/health 503 窗口。
+	restoreTasks := append([]*Task(nil), existing...)
+	s.loops.start(func() {
+		for _, t := range restoreTasks {
+			if s.ctx.Err() != nil {
+				return
+			}
+			if n, gerr := t.Store.BackfillGoalLinkVerified(s.ctx); gerr != nil {
+				log.Printf("[restore] task %s goal_link_verified 回填失败（不阻断启动）: %v", t.ID, gerr)
+			} else if n > 0 {
+				log.Printf("[engine] task %s 回填 %d 个意图的 goal_link_verified", t.ID, n)
+			}
+			lifecycle := t.lifecycleSnapshot()
+			if !isTerminalStatus(lifecycle.Status) {
+				if rep, aerr := t.Store.AuditGraph(); aerr != nil {
+					log.Printf("[restore] task %s 图体检失败: %v", t.ID, aerr)
+				} else if len(rep.Counts) > 0 {
+					log.Printf("[restore] task %s 图体检发现问题：%s", t.ID, rep.Summary())
+				}
+			}
+		}
+	})
 	// Rebuild the exclusive egress leases before starting loops. A task that
 	// cannot get a group is parked in the same FIFO as a concurrency hold, so a
 	// restart cannot resume five tasks onto a three-group pool and silently send
@@ -668,10 +674,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRoutes(mux)
 
-	// /api/* goes through CORS + JWT; everything else is served by the embedded
+	// /api/* goes through CORS + Gzip + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := withRequestID(cors(s.auditMutations(s.requireAuth(mux)), s.corsAllowedOrigins))
+	api := withRequestID(withGzipResponse(cors(s.auditMutations(s.requireAuth(mux)), s.corsAllowedOrigins)))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	root.Handle("/", s.webuiHandler())

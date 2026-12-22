@@ -158,17 +158,66 @@ func (s *Server) intelConfigForAccount(a fofaAccount) intel.Config {
 	}
 }
 
-// intelAccountsFor 返回某 provider 参与轮询的账号。当前只有 fofa 支持多账号；其他
-// provider 若将来注册，沿用 legacy 单配置折算为一个默认账号。
+// intelAccountsFor 返回某 provider 参与轮询的账号：
+//   - fofa：多账号池（回落到 legacy 单账号）；
+//   - quake / hunter / shodan：各自独立的 key / base_url / proxy 设置；
+//   - crtsh：免 Key 公共被动证书透明度数据源，开箱即用。
 func (s *Server) intelAccountsFor(name string) []fofaAccount {
-	if strings.EqualFold(strings.TrimSpace(name), "fofa") {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	if norm == "" || norm == intel.DefaultProvider {
 		return s.fofaAccountsEffective()
 	}
+	get := func(key string) string {
+		if s == nil || s.m == nil || s.m.pg == nil {
+			return ""
+		}
+		v, _, _ := s.m.pg.GetSetting(key)
+		return strings.TrimSpace(v)
+	}
+	switch norm {
+	case "quake":
+		key := get(settingQuakeKey)
+		if key == "" {
+			return nil
+		}
+		return []fofaAccount{{ID: "quake-default", Name: "Quake", Key: key, BaseURL: get(settingQuakeBaseURL), Proxy: get(settingQuakeProxy), Enabled: true}}
+	case "hunter":
+		key := get(settingHunterKey)
+		if key == "" {
+			return nil
+		}
+		return []fofaAccount{{ID: "hunter-default", Name: "Hunter", Key: key, BaseURL: get(settingHunterBaseURL), Proxy: get(settingHunterProxy), Enabled: true}}
+	case "shodan":
+		key := get(settingShodanKey)
+		if key == "" {
+			return nil
+		}
+		return []fofaAccount{{ID: "shodan-default", Name: "Shodan", Key: key, BaseURL: get(settingShodanBaseURL), Proxy: get(settingShodanProxy), Enabled: true}}
+	case "crtsh":
+		return []fofaAccount{{ID: "crtsh-public", Name: "crt.sh (免 Key)", BaseURL: get(settingCrtshBaseURL), Proxy: get(settingCrtshProxy), Enabled: true}}
+	}
 	cfg := s.intelConfig()
-	if strings.TrimSpace(cfg.Key) == "" {
+	if strings.TrimSpace(cfg.Key) == "" && intel.RequiresKey(norm) {
 		return nil
 	}
 	return []fofaAccount{{ID: "default", Key: cfg.Key, Email: cfg.Email, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy, Enabled: true}}
+}
+
+// intelProvidersView summarizes every registered intel provider for settings UI
+// and agent diagnostics without exposing plaintext API keys.
+func (s *Server) intelProvidersView() []map[string]any {
+	names := intel.Names()
+	out := make([]map[string]any, 0, len(names))
+	for _, n := range names {
+		accts := s.intelAccountsFor(n)
+		out = append(out, map[string]any{
+			"name":         n,
+			"requires_key": intel.RequiresKey(n),
+			"configured":   len(accts) > 0,
+			"accounts":     len(accts),
+		})
+	}
+	return out
 }
 
 func (s *Server) nextIntelAccountIndex(provider string, n int) int {

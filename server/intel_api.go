@@ -22,9 +22,9 @@ func (s *Server) testIntelSource(w http.ResponseWriter, r *http.Request) {
 		AccountID string `json:"account_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	name := strings.TrimSpace(req.Provider)
+	name := strings.ToLower(strings.TrimSpace(req.Provider))
 	if name == "" {
-		name = intel.Names()[0]
+		name = intel.DefaultProvider
 	}
 	if _, err := intel.New(name, intel.Config{}); err != nil {
 		writeErr(w, 400, err.Error())

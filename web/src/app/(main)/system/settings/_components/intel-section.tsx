@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 
-import { ChevronRightIcon, PlusIcon, RadarIcon, Trash2Icon } from "lucide-react";
+import { ChevronRightIcon, GlobeIcon, PlusIcon, RadarIcon, Trash2Icon } from "lucide-react";
 
 import { Advanced, Field, Section, SubBlock } from "@/components/page-sections";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -13,7 +14,7 @@ import type { FofaAccountDraft } from "@/lib/types";
 
 import type { useSettingsState } from "./use-settings-state";
 
-// 系统配置 · 情报来源（FOFA 多账号）。
+// 系统配置 · 情报来源（FOFA 多账号 + Quake / Hunter / Shodan / crt.sh）。
 
 export function IntelligenceSection({ s }: { s: ReturnType<typeof useSettingsState> }) {
   const {
@@ -29,6 +30,38 @@ export function IntelligenceSection({ s }: { s: ReturnType<typeof useSettingsSta
     intelRows,
     saveIntel,
     testIntel,
+    quakeKeyInput,
+    setQuakeKeyInput,
+    quakeKeySet,
+    quakeBaseURL,
+    setQuakeBaseURL,
+    quakeProxy,
+    setQuakeProxy,
+    hunterKeyInput,
+    setHunterKeyInput,
+    hunterKeySet,
+    hunterBaseURL,
+    setHunterBaseURL,
+    hunterProxy,
+    setHunterProxy,
+    shodanKeyInput,
+    setShodanKeyInput,
+    shodanKeySet,
+    shodanBaseURL,
+    setShodanBaseURL,
+    shodanProxy,
+    setShodanProxy,
+    crtshBaseURL,
+    setCrtshBaseURL,
+    crtshProxy,
+    setCrtshProxy,
+    intelProviders,
+    extraIntelBusy,
+    extraIntelTesting,
+    extraIntelTestMsgs,
+    saveExtraIntel,
+    clearExtraIntelKey,
+    testExtraIntel,
   } = s;
 
   const updateAccount = (index: number, patch: Partial<FofaAccountDraft>) => {
@@ -48,7 +81,7 @@ export function IntelligenceSection({ s }: { s: ReturnType<typeof useSettingsSta
   return (
     <Section
       title="情报来源"
-      hint="测绘引擎配置。支持多个 FOFA 账号（不同 API 端点/Key/邮箱/代理）；每次查询现读，改完立即生效（不影响运行中的任务）。"
+      hint="多源空间测绘与被动情报配置（FOFA / 360 Quake / 奇安信 Hunter / Shodan / crt.sh）。每次查询现读，改完立即生效（不影响运行中的任务）。"
     >
       <SubBlock
         title="情报源（FOFA）· 多账号轮询"
@@ -227,11 +260,14 @@ export function IntelligenceSection({ s }: { s: ReturnType<typeof useSettingsSta
               最近查询台账（{intelRows.length} 条，审计与排障）
             </CollapsibleTrigger>
             <CollapsibleContent className="mt-3 flex flex-col gap-1">
-              {intelRows.slice(0, 5).map((q) => (
+              {intelRows.slice(0, 8).map((q) => (
                 <div key={q.id} className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="text-muted-foreground tabular-nums">
                     {new Date(q.created_at).toLocaleString("zh-CN", { hour12: false })}
                   </span>
+                  <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px] uppercase">
+                    {q.provider || "fofa"}
+                  </Badge>
                   <code className="max-w-80 truncate rounded bg-muted px-1">{q.expr}</code>
                   <span className={q.error ? "text-red-500" : "text-muted-foreground"}>
                     {q.error ? `失败：${q.error}` : `命中 ${q.total_hits} 条 · 取回 ${q.returned} 条`}
@@ -249,6 +285,305 @@ export function IntelligenceSection({ s }: { s: ReturnType<typeof useSettingsSta
             </CollapsibleContent>
           </Collapsible>
         )}
+      </SubBlock>
+
+      <SubBlock
+        title="多源空间测绘与被动情报（Quake / Hunter / Shodan / crt.sh）"
+        icon={<GlobeIcon className="size-4 text-muted-foreground" />}
+        actions={
+          <Button type="button" size="sm" onClick={() => void saveExtraIntel()} disabled={!loaded || extraIntelBusy}>
+            保存多源配置
+          </Button>
+        }
+      >
+        <div className="space-y-2 text-muted-foreground text-xs leading-relaxed">
+          <p>
+            Agent 与资产页的「情报搜索」均可通过 <code>provider</code> 参数按需选用以下引擎（所有源共用上方
+            「平台侧每日上限」与查询台账）。API Key 仅存不回显，留空保存不会覆盖已有 Key；<b>crt.sh</b>{" "}
+            为免费被动证书透明度子域检索，无需 Key 即可直接使用。
+          </p>
+          {intelProviders.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span>当前就绪状态：</span>
+              {intelProviders.map((p) => (
+                <Badge key={p.name} variant={p.configured ? "secondary" : "outline"} className="text-[11px]">
+                  {p.name.toUpperCase()} ·{" "}
+                  {!p.requires_key
+                    ? "免 Key 就绪"
+                    : p.configured
+                      ? `已配置${p.accounts > 1 ? ` (${p.accounts})` : ""}`
+                      : "未配置"}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="grid gap-3 lg:grid-cols-2">
+          {/* 360 Quake */}
+          <div className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-sm">
+                360 Quake
+                <Badge variant={quakeKeySet ? "secondary" : "outline"} className="text-[11px]">
+                  {quakeKeySet ? "Key 已配置" : "未配置"}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {quakeKeySet && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void clearExtraIntelKey("quake")}
+                    disabled={!loaded || extraIntelBusy}
+                  >
+                    清除 Key
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void testExtraIntel("quake")}
+                  disabled={!loaded || extraIntelTesting === "quake"}
+                >
+                  {extraIntelTesting === "quake" ? "测试中…" : "测试连接"}
+                </Button>
+              </div>
+            </div>
+            {extraIntelTestMsgs.quake && (
+              <p className="rounded border bg-muted/20 p-2 text-muted-foreground text-xs">{extraIntelTestMsgs.quake}</p>
+            )}
+            <Field label={quakeKeySet ? "X-QuakeToken（已配置）" : "X-QuakeToken"} htmlFor="quake-key">
+              <Input
+                id="quake-key"
+                type="password"
+                autoComplete="off"
+                placeholder={quakeKeySet ? "已配置 · 留空保持不变" : "填入 360 Quake API Key"}
+                value={quakeKeyInput}
+                onChange={(e) => setQuakeKeyInput(e.target.value)}
+                disabled={!loaded || extraIntelBusy}
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="API 端点（留空用官方）" htmlFor="quake-base">
+                <Input
+                  id="quake-base"
+                  autoComplete="off"
+                  placeholder="https://quake.360.net"
+                  value={quakeBaseURL}
+                  onChange={(e) => setQuakeBaseURL(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+              <Field label="独立出口代理（留空跟随全局）" htmlFor="quake-proxy">
+                <Input
+                  id="quake-proxy"
+                  autoComplete="off"
+                  placeholder="http://127.0.0.1:7897"
+                  value={quakeProxy}
+                  onChange={(e) => setQuakeProxy(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+            </div>
+          </div>
+
+          {/* 奇安信 Hunter */}
+          <div className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-sm">
+                奇安信 Hunter（鹰图）
+                <Badge variant={hunterKeySet ? "secondary" : "outline"} className="text-[11px]">
+                  {hunterKeySet ? "Key 已配置" : "未配置"}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {hunterKeySet && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void clearExtraIntelKey("hunter")}
+                    disabled={!loaded || extraIntelBusy}
+                  >
+                    清除 Key
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void testExtraIntel("hunter")}
+                  disabled={!loaded || extraIntelTesting === "hunter"}
+                >
+                  {extraIntelTesting === "hunter" ? "测试中…" : "测试连接"}
+                </Button>
+              </div>
+            </div>
+            {extraIntelTestMsgs.hunter && (
+              <p className="rounded border bg-muted/20 p-2 text-muted-foreground text-xs">
+                {extraIntelTestMsgs.hunter}
+              </p>
+            )}
+            <Field label={hunterKeySet ? "API Key（已配置）" : "API Key"} htmlFor="hunter-key">
+              <Input
+                id="hunter-key"
+                type="password"
+                autoComplete="off"
+                placeholder={hunterKeySet ? "已配置 · 留空保持不变" : "填入奇安信 Hunter API Key"}
+                value={hunterKeyInput}
+                onChange={(e) => setHunterKeyInput(e.target.value)}
+                disabled={!loaded || extraIntelBusy}
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="API 端点（留空用官方）" htmlFor="hunter-base">
+                <Input
+                  id="hunter-base"
+                  autoComplete="off"
+                  placeholder="https://hunter.qianxin.com"
+                  value={hunterBaseURL}
+                  onChange={(e) => setHunterBaseURL(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+              <Field label="独立出口代理（留空跟随全局）" htmlFor="hunter-proxy">
+                <Input
+                  id="hunter-proxy"
+                  autoComplete="off"
+                  placeholder="http://127.0.0.1:7897"
+                  value={hunterProxy}
+                  onChange={(e) => setHunterProxy(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+            </div>
+          </div>
+
+          {/* Shodan */}
+          <div className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-sm">
+                Shodan
+                <Badge variant={shodanKeySet ? "secondary" : "outline"} className="text-[11px]">
+                  {shodanKeySet ? "Key 已配置" : "未配置"}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {shodanKeySet && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void clearExtraIntelKey("shodan")}
+                    disabled={!loaded || extraIntelBusy}
+                  >
+                    清除 Key
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void testExtraIntel("shodan")}
+                  disabled={!loaded || extraIntelTesting === "shodan"}
+                >
+                  {extraIntelTesting === "shodan" ? "测试中…" : "测试连接"}
+                </Button>
+              </div>
+            </div>
+            {extraIntelTestMsgs.shodan && (
+              <p className="rounded border bg-muted/20 p-2 text-muted-foreground text-xs">
+                {extraIntelTestMsgs.shodan}
+              </p>
+            )}
+            <Field label={shodanKeySet ? "API Key（已配置）" : "API Key"} htmlFor="shodan-key">
+              <Input
+                id="shodan-key"
+                type="password"
+                autoComplete="off"
+                placeholder={shodanKeySet ? "已配置 · 留空保持不变" : "填入 Shodan API Key"}
+                value={shodanKeyInput}
+                onChange={(e) => setShodanKeyInput(e.target.value)}
+                disabled={!loaded || extraIntelBusy}
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="API 端点（留空用官方）" htmlFor="shodan-base">
+                <Input
+                  id="shodan-base"
+                  autoComplete="off"
+                  placeholder="https://api.shodan.io"
+                  value={shodanBaseURL}
+                  onChange={(e) => setShodanBaseURL(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+              <Field label="独立出口代理（留空跟随全局）" htmlFor="shodan-proxy">
+                <Input
+                  id="shodan-proxy"
+                  autoComplete="off"
+                  placeholder="http://127.0.0.1:7897"
+                  value={shodanProxy}
+                  onChange={(e) => setShodanProxy(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+            </div>
+          </div>
+
+          {/* crt.sh */}
+          <div className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-sm">
+                crt.sh（证书透明度）
+                <Badge variant="secondary" className="text-[11px]">
+                  免 Key · 开箱即用
+                </Badge>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void testExtraIntel("crtsh")}
+                disabled={!loaded || extraIntelTesting === "crtsh"}
+              >
+                {extraIntelTesting === "crtsh" ? "测试中…" : "测试连通性"}
+              </Button>
+            </div>
+            {extraIntelTestMsgs.crtsh && (
+              <p className="rounded border bg-muted/20 p-2 text-muted-foreground text-xs">{extraIntelTestMsgs.crtsh}</p>
+            )}
+            <p className="text-muted-foreground text-xs">
+              免费公开证书透明度日志检索，传入根域名（如 <code>example.com</code>）即可被动收集历史子域名，无需 API
+              Key。
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="端点镜像（留空用官方）" htmlFor="crtsh-base">
+                <Input
+                  id="crtsh-base"
+                  autoComplete="off"
+                  placeholder="https://crt.sh"
+                  value={crtshBaseURL}
+                  onChange={(e) => setCrtshBaseURL(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+              <Field label="独立出口代理（留空跟随全局）" htmlFor="crtsh-proxy">
+                <Input
+                  id="crtsh-proxy"
+                  autoComplete="off"
+                  placeholder="http://127.0.0.1:7897"
+                  value={crtshProxy}
+                  onChange={(e) => setCrtshProxy(e.target.value)}
+                  disabled={!loaded || extraIntelBusy}
+                />
+              </Field>
+            </div>
+          </div>
+        </div>
       </SubBlock>
     </Section>
   );
