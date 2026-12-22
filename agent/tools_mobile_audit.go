@@ -203,7 +203,7 @@ func (t *ToolSet) mobileEvidenceCheck() actool.CoreTool {
 				"missing":     missing,
 				"suggestions": suggestions,
 			}
-			b, _ := json.MarshalIndent(out, "", "  ")
+			b, _ := json.Marshal(out)
 			return actool.Text(string(b)), nil
 		})
 }

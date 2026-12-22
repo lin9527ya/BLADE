@@ -465,7 +465,7 @@ func NewWebSearchToolWithResolver(resolve func() WebSearchOpts) actool.CoreTool 
 					out["fallback_reason"] = outcome.FallbackReason
 				}
 			}
-			b, _ := json.MarshalIndent(out, "", "  ")
+			b, _ := json.Marshal(out)
 			return actool.Text(string(b)), nil
 		},
 	})

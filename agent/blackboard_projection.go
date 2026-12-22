@@ -32,12 +32,24 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 			row["acceptance"] = clipLine(acc, 160)
 		}
 		if pr, ok := progress[g.ID]; ok {
-			row["intent_total"] = pr.IntentTotal
-			row["open_intents"] = pr.Open
-			row["running_intents"] = pr.Running
-			row["waiting_intents"] = pr.Waiting
-			row["done_intents"] = pr.Done
-			row["evidence_total"] = pr.Evidence
+			if pr.IntentTotal > 0 {
+				row["intent_total"] = pr.IntentTotal
+			}
+			if pr.Open > 0 {
+				row["open_intents"] = pr.Open
+			}
+			if pr.Running > 0 {
+				row["running_intents"] = pr.Running
+			}
+			if pr.Waiting > 0 {
+				row["waiting_intents"] = pr.Waiting
+			}
+			if pr.Done > 0 {
+				row["done_intents"] = pr.Done
+			}
+			if pr.Evidence > 0 {
+				row["evidence_total"] = pr.Evidence
+			}
 		}
 		gsum = append(gsum, row)
 	}
@@ -116,15 +128,10 @@ func (t *ToolSet) populatePriorKnowledge(out map[string]any) {
 			lines = append(lines, renderKnowledgeLine(k))
 		}
 		out["company_knowledge"] = lines
-		out["company_knowledge_note"] = "以上来自同公司【其它任务】的沉淀（只读）：当先验用，需要时自己复核；" +
-			"它们不代表本任务已测过——本任务的进度仍以本任务图为准。"
 	}
 	if t.as != nil && t.taskID > 0 {
 		if lines := t.playbookLines(); len(lines) > 0 {
 			out["matching_playbooks"] = lines
-			out["matching_playbooks_note"] = "以上是历史沉淀的同类完整打法（exploit）与过程技巧（technique，标 [技巧]）卡片索引（全局指纹库，只读；按指纹匹配强度排序，命中多少就按字符预算尽量展开，溢出时用 lookup_playbooks 取全部）。" +
-				"平台会在目标指纹确认后为每张命中卡自动创建验证意图；普通意图先按最强卡片或 lookup_playbooks 取步骤快速验证（查绕过技巧可传 barriers/q）。" +
-				"先确认目标指纹/障碍与卡片一致；历史命中不代表目标一定有洞，仍要实际触发；技巧卡不是完整利用链。验证后用 record_playbook_feedback 回报 worked/failed。"
 		}
 		if matches, err := t.as.MatchCVEsForTask(t.taskID, 3); err == nil && len(matches) > 0 {
 			lines := make([]string, 0, len(matches))
@@ -132,9 +139,6 @@ func (t *ToolSet) populatePriorKnowledge(out map[string]any) {
 				lines = append(lines, renderCVEMatchLine(m))
 			}
 			out["matching_cves"] = lines
-			out["matching_cves_note"] = "以上是按本任务范围内资产指纹/产品/版本匹配到的 CVE 库条目（全局只读线索）。" +
-				"**CVE/版本匹配不是证据**：具体到某台资产时用 lookup_cves(asset_id=...) 取详情与 probe_guide；" +
-				"有脚本且目标明确时才用 cve_exploit 实际触发。cve_exploit 只返回输出/execution_id，不会自动产生 finding/foothold。"
 		}
 	}
 }
@@ -149,7 +153,6 @@ func (t *ToolSet) populateCoverageSummary(out map[string]any) {
 			m["denominator"] = cov.Denominator
 			m["tested"] = cov.Tested
 			m["by_type"] = cov.ByType
-			m["note"] = "coverage 是事实锚点口径的粗略参考（含直接关联任务），不是终态验收；具体资产的覆盖情况以这里的 coverage 为准。list_untested_assets 只是 fact 级 backlog，按需参考。"
 			if cov.Denominator == 0 {
 				m["pct"] = nil
 				m["status"] = "范围未锚定"
@@ -838,7 +841,6 @@ func (t *ToolSet) populatePassiveHoneypotSignals(out map[string]any) {
 	if len(signals) > 0 || len(rrows) > 0 {
 		out["honeypot_signals"] = map[string]any{
 			"review_only": true,
-			"note":        "被动行为/流量信号与复核台账：仅作为复核建议，不自动停止或降级探索；需人工/规划者结合证据判断",
 			"signals":     signals,
 			"reviews":     rrows,
 		}
@@ -996,7 +998,7 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 		out["leads_open"] = tracking.Stats.Pending
 		out["leads_converted"] = tracking.Stats.Adopted
 		out["leads_dismissed"] = tracking.Stats.Dismissed
-		out["lead_tracking_status"] = map[string]any{"state": "complete", "note": "计数覆盖本任务全部结构化线索与提案；列表是窗口，完成表示意图执行结束，不是已证明漏洞。"}
+		out["lead_tracking_status"] = map[string]any{"state": "complete"}
 	}
 
 	var branchReview []map[string]any

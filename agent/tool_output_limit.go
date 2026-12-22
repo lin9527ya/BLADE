@@ -7,10 +7,11 @@ import (
 )
 
 // DefaultMaxToolOutputChars bounds a single tool result returned to the model.
-// Oversized output still spills to cmd-output with a readable path, so large
-// nmap/httpx/fuzzer results remain inspectable while the uncached per-turn tail
-// and compaction pressure stay small. Override with BLADE_TOOL_OUTPUT_MAX_CHARS.
-const DefaultMaxToolOutputChars = 12000
+// Oversized output still spills to cmd-output / CAS content_artifacts with a
+// readable path/sha256, and inline clipping keeps both head (60%) and tail (35%)
+// after lossless noise cleanup so large nmap/httpx/fuzzer results remain crisp.
+// Override with BLADE_TOOL_OUTPUT_MAX_CHARS.
+const DefaultMaxToolOutputChars = 10000
 
 const toolOutputMaxCharsEnv = "BLADE_TOOL_OUTPUT_MAX_CHARS"
 

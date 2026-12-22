@@ -263,7 +263,7 @@ func (a *mobileBridgeAdapter) DeviceStatus(ctx context.Context, taskID int64) (s
 	}
 	for _, d := range devs {
 		if d.Serial == cfg.MobileDeviceID {
-			b, _ := json.MarshalIndent(d, "", "  ")
+			b, _ := json.Marshal(d)
 			return string(b), nil
 		}
 	}
@@ -314,7 +314,7 @@ func (a *mobileBridgeAdapter) AppControl(ctx context.Context, taskID int64, acti
 			}
 			return contentB64, nil
 		}
-		b, _ := json.MarshalIndent(entries, "", "  ")
+		b, _ := json.Marshal(entries)
 		return string(b), nil
 	default:
 		return "", fmt.Errorf("不支持的 mobile_app_ctrl action: %q", action)
@@ -375,7 +375,7 @@ func (a *mobileBridgeAdapter) ProxyControl(ctx context.Context, taskID int64, ac
 		if tr == nil {
 			return "流量录制未启用", nil
 		}
-		b, _ := json.MarshalIndent(tr.PinningAlerts(), "", "  ")
+		b, _ := json.Marshal(tr.PinningAlerts())
 		return string(b), nil
 	case "clear_alerts":
 		if tr := a.s.m.Traffic(); tr != nil {
@@ -407,7 +407,7 @@ func (a *mobileBridgeAdapter) UIExplore(ctx context.Context, taskID int64, reqJS
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(dump, "", "  ")
+		b, _ := json.Marshal(dump)
 		return string(b), nil
 	case "screenshot":
 		pngBytes, err := mob.Screenshot(ctx, cfg.MobileDeviceID)
@@ -432,7 +432,7 @@ func (a *mobileBridgeAdapter) UIExplore(ctx context.Context, taskID int64, reqJS
 			out["foreground_pkg"] = dump.ForegroundPkg
 			out["element_count"] = dump.ElementCount
 		}
-		b, _ := json.MarshalIndent(out, "", "  ")
+		b, _ := json.Marshal(out)
 		return string(b), nil
 	}
 	if req.Package == "" {
@@ -445,17 +445,17 @@ func (a *mobileBridgeAdapter) FridaHook(ctx context.Context, taskID int64, actio
 	mob := a.s.m.Mobile()
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "catalog":
-		b, _ := json.MarshalIndent(mobile.FridaCatalog(), "", "  ")
+		b, _ := json.Marshal(mobile.FridaCatalog())
 		return string(b), nil
 	case "list":
-		b, _ := json.MarshalIndent(mob.ListFridaSessions(taskID), "", "  ")
+		b, _ := json.Marshal(mob.ListFridaSessions(taskID))
 		return string(b), nil
 	case "logs":
 		sess, ok := mob.GetFridaSession(sessionID, taskID)
 		if !ok {
 			return "", fmt.Errorf("未找到匹配的 Frida 会话")
 		}
-		b, _ := json.MarshalIndent(sess, "", "  ")
+		b, _ := json.Marshal(sess)
 		return string(b), nil
 	case "stop":
 		if sessionID == "" {
@@ -485,7 +485,7 @@ func (a *mobileBridgeAdapter) FridaHook(ctx context.Context, taskID int64, actio
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(sess, "", "  ")
+		b, _ := json.Marshal(sess)
 		return string(b), nil
 	default:
 		return "", fmt.Errorf("不支持的 mobile_frida_hook action: %q", action)
@@ -527,14 +527,14 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(rep, "", "  ")
+		b, _ := json.Marshal(rep)
 		return string(b), nil
 	case "static_audit":
 		meta, err := a.s.runTaskStaticAudit(taskID, "")
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(map[string]any{
+		b, _ := json.Marshal(map[string]any{
 			"package_name":      meta.PackageName,
 			"platform":          meta.Platform,
 			"signature_schemes": meta.SignatureSchemes,
@@ -543,7 +543,7 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 			"sbom_hints":        meta.SBOMHints,
 			"provisioning":      meta.Provisioning,
 			"static_findings":   meta.StaticFindings,
-		}, "", "  ")
+		})
 		return string(b), nil
 	case "sandbox_audit":
 		if strings.TrimSpace(cfg.MobileDeviceID) == "" {
@@ -553,7 +553,7 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(rep, "", "  ")
+		b, _ := json.Marshal(rep)
 		return string(b), nil
 	case "logcat_audit":
 		if strings.TrimSpace(cfg.MobileDeviceID) == "" {
@@ -563,7 +563,7 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(rep, "", "  ")
+		b, _ := json.Marshal(rep)
 		return string(b), nil
 	case "ipc_fuzz":
 		if strings.TrimSpace(cfg.MobileDeviceID) == "" {
@@ -580,7 +580,7 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(rep, "", "  ")
+		b, _ := json.Marshal(rep)
 		return string(b), nil
 	case "ui_crawl":
 		if strings.TrimSpace(cfg.MobileDeviceID) == "" {
@@ -602,7 +602,7 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.MarshalIndent(rep, "", "  ")
+		b, _ := json.Marshal(rep)
 		return string(b), nil
 	default:
 		return "", fmt.Errorf("不支持的移动审计动作 %q", kind)
@@ -640,7 +640,7 @@ func (a *mobileBridgeAdapter) IPCProbe(ctx context.Context, taskID int64, kind, 
 	if err != nil {
 		return "", err
 	}
-	b, _ := json.MarshalIndent(res, "", "  ")
+	b, _ := json.Marshal(res)
 	return string(b), nil
 }
 

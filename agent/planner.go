@@ -924,9 +924,9 @@ func renderGraphOverview(data map[string]any, bounded bool) string {
 	if err != nil {
 		return "" // fall back to the model calling graph_overview itself
 	}
-	header := "\n\n【本轮态势（完整 graph_overview 预取，等同你调用该工具的返回；有界视图已关闭。更早的知识用 list_facts/search_all_worker_traces 翻页）】：\n"
+	header := "\n\n【本轮完整态势】:\n"
 	if bounded {
-		header = "\n\n【本轮态势（有界黑板视图，等同 graph_overview 的默认返回；totals 是真实总数，列表只是窗口。需要折叠区/继承任务/AD 图等完整态势时调 graph_overview(detail=true)；更早的知识用 list_facts/search_all_worker_traces 翻页）】：\n"
+		header = "\n\n【本轮有界态势（按需查 graph_overview(detail=true) / list_facts）】:\n"
 	}
 	return header + string(b)
 }
@@ -936,7 +936,7 @@ func renderGraphDeltaOverview(data map[string]any) string {
 	if err != nil {
 		return ""
 	}
-	return "\n\n【本轮增量态势（热会话延续：之前全量黑板快照已在上方对话中；以下仅含游标以来的变更、最新统计/目标/提示与活跃意图清单，如需未列节点详情调 node_detail 或 graph_overview）】：\n" + string(b)
+	return "\n\n【本轮增量态势（按需查 node_detail / graph_overview）】:\n" + string(b)
 }
 
 // plannerDefaultTmpl is the built-in EDITABLE body (段 [A]) of the planner prompt,

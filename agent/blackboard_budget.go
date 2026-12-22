@@ -13,7 +13,7 @@ import (
 // oversized input; when the serialized view exceeds this budget the lowest
 // priority window sections are halved until it fits. Changes and focus are
 // never trimmed.
-const defaultProjectionBudgetChars = 60000
+const defaultProjectionBudgetChars = 50000
 
 var projectionTrimOrder = []string{
 	"cold_digests", "recent_facts", "finding_list", "footholds", "credentials",
@@ -136,7 +136,8 @@ const projectionBudgetBlock = `
 
 【窗口裁剪不是数据丢失】
 - 黑板投影里的 budget_trimmed / truncated_sections / read_status.has_more / text_truncated 只是上下文窗口或预算裁剪，视图里的条目代表总量的一部分，不是删除、不是已排除。
-- 需要全量或原文时按需取：list_facts / list_findings / node_detail / blackboard_query / expand_digest / graph_overview(detail=true)；托管执行的大输出用 list_execution_events 找 output_sha256 再 read_artifact 分片读取。`
+- 需要全量或原文时按需取：list_facts / list_findings / node_detail / blackboard_query / expand_digest / graph_overview(detail=true)；托管执行的大输出用 list_execution_events / grep_execution 或 read_artifact(sha256) 分片读取。
+- 先验与参考字段约定：company_knowledge（同公司他任务只读先验，不代表本任务已测）；matching_playbooks / matching_cves（指纹线索非证据，需先确认指纹并实际触发，详情查 lookup_playbooks / lookup_cves，验证后 record_playbook_feedback）；coverage（事实锚点粗略参考非验收）；honeypot_signals（仅复核建议不自动停任务）；lead_tracking（全量线索统计，完成≠已证明漏洞）。`
 
 // workerNewToolsHint 提示 0.9.51 新增的按需工具，不强制调用。
 const workerNewToolsHint = `

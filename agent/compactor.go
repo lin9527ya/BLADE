@@ -219,6 +219,8 @@ const (
 	domainMCPMicroMinBytes = 1024
 )
 
+var microArtifactSHARe = regexp.MustCompile(`artifact_sha256[:=]\s*([0-9a-f]{16,64})`)
+
 var domainCompactableTools = map[string]bool{
 	"Read": true, "Bash": true, "Grep": true, "Glob": true,
 	"WebFetch": true, "WebSearch": true, "web_search": true,
@@ -235,9 +237,23 @@ var domainBulkyReadTools = map[string]bool{
 	"search_all_worker_traces": true,
 	// goal_board returns up to 20 intents with hypothesis/stop_condition plus
 	// evidence and proof gaps; it has no total byte cap, so it belongs here.
-	"goal_board":       true,
-	"blackboard_query": true,
-	"expand_digest":    true,
+	"goal_board":            true,
+	"blackboard_query":      true,
+	"expand_digest":         true,
+	"wait_execution":        true,
+	"get_execution":         true,
+	"grep_execution":        true,
+	"list_execution_events": true,
+	"read_artifact":         true,
+	"intel_search":          true,
+	"traffic_search":        true,
+	"get_traffic":           true,
+	"get_finding_traffic":   true,
+	"lookup_playbooks":      true,
+	"lookup_cves":           true,
+	"list_assets":           true,
+	"list_untested_assets":  true,
+	"search_assets":         true,
 }
 
 func toolResultSizes(msgs []llm.Message) map[string]int {
@@ -261,7 +277,7 @@ func isCompactableToolUse(b llm.ContentBlock, resultBytes map[string]int) bool {
 	if domainCompactableTools[b.Name] {
 		return true
 	}
-	if domainBulkyReadTools[b.Name] {
+	if domainBulkyReadTools[b.Name] || strings.HasPrefix(b.Name, "mcp__") {
 		return resultBytes[b.ID] > domainMCPMicroMinBytes
 	}
 	if b.Name != actool.ExecuteExtraToolName {
@@ -392,7 +408,22 @@ func estimateTokensCalibrated(msgs []llm.Message) int {
 }
 
 func isMicroCleared(blocks []llm.ContentBlock) bool {
-	return len(blocks) == 1 && blocks[0].Type == llm.BlockText && blocks[0].Text == domainMicroClearedText
+	if len(blocks) != 1 || blocks[0].Type != llm.BlockText {
+		return false
+	}
+	return blocks[0].Text == domainMicroClearedText || strings.HasPrefix(blocks[0].Text, domainMicroClearedText+" ")
+}
+
+func microClearedPlaceholder(blocks []llm.ContentBlock) string {
+	for _, b := range blocks {
+		if b.Type != llm.BlockText || b.Text == "" {
+			continue
+		}
+		if m := microArtifactSHARe.FindStringSubmatch(b.Text); len(m) > 1 {
+			return domainMicroClearedText + " (artifact_sha256=" + m[1] + "; readable via read_artifact)"
+		}
+	}
+	return domainMicroClearedText
 }
 
 // microCompactMessages clears compactable tool results older than the most recent
@@ -434,7 +465,6 @@ func microCompactMessagesKeep(msgs []llm.Message, minClear, keepRecent int) ([]l
 			return msgs, false, 0
 		}
 	}
-	clearedPlaceholderTok := stringTokenEstimate(domainMicroClearedText)
 	savedTok := 0
 	changed := false
 	out := append([]llm.Message(nil), msgs...)
@@ -445,11 +475,13 @@ func microCompactMessagesKeep(msgs []llm.Message, minClear, keepRecent int) ([]l
 				if nc == nil {
 					nc = append([]llm.ContentBlock(nil), out[i].Content...)
 				}
+				placeholder := microClearedPlaceholder(b.Content)
+				placeholderTok := stringTokenEstimate(placeholder)
 				oldTok := blockTokenEstimate(b)
-				if oldTok > clearedPlaceholderTok {
-					savedTok += oldTok - clearedPlaceholderTok
+				if oldTok > placeholderTok {
+					savedTok += oldTok - placeholderTok
 				}
-				nc[j].Content = []llm.ContentBlock{llm.TextBlock(domainMicroClearedText)}
+				nc[j].Content = []llm.ContentBlock{llm.TextBlock(placeholder)}
 				changed = true
 			}
 		}

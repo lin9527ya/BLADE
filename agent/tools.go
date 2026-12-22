@@ -1267,8 +1267,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 			lines = append(lines, renderKnowledgeLine(k))
 		}
 		out["company_knowledge"] = lines
-		out["company_knowledge_note"] = "以上来自同公司【其它任务】的沉淀（只读）：当先验用，需要时自己复核；" +
-			"它们不代表本任务已测过——本任务的进度仍以本任务图为准。"
+		out["company_knowledge_note"] = "同公司他任务只读先验，不代表本任务已测"
 	}
 	// 指纹打法库（全局）：本任务范围内出现的技术栈/favicon 命中过哪些"同类目标打穿"的打法。
 	// 与上面公司知识的分工：那个按客户、这个是跨客户的**指纹匹配**；同样只作先验——
@@ -1276,9 +1275,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	if t.as != nil && t.taskID > 0 {
 		if lines := t.playbookLines(); len(lines) > 0 {
 			out["matching_playbooks"] = lines
-			out["matching_playbooks_note"] = "以上是历史沉淀的同类完整打法（exploit）与过程技巧（technique，标 [技巧]）卡片索引（全局指纹库，只读；按指纹匹配强度排序，命中多少就按字符预算尽量展开，溢出时用 lookup_playbooks 取全部）。" +
-				"平台会在目标指纹确认后为每张命中卡自动创建验证意图；普通意图先按最强卡片或 lookup_playbooks 取步骤快速验证（查绕过技巧可传 barriers/q）。" +
-				"先确认目标指纹/障碍与卡片一致；历史命中不代表目标一定有洞，仍要实际触发；技巧卡不是完整利用链。验证后用 record_playbook_feedback 回报 worked/failed。"
+			out["matching_playbooks_note"] = "指纹匹配先验（非证据）；详情查 lookup_playbooks，验证后 record_playbook_feedback"
 		}
 	}
 	// CVE 库：按本任务范围内资产的指纹/产品/版本匹配。与打法库一样是**线索**，
@@ -1290,9 +1287,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 				lines = append(lines, renderCVEMatchLine(m))
 			}
 			out["matching_cves"] = lines
-			out["matching_cves_note"] = "以上是按本任务范围内资产指纹/产品/版本匹配到的 CVE 库条目（全局只读线索）。" +
-				"**CVE/版本匹配不是证据**：具体到某台资产时用 lookup_cves(asset_id=...) 取详情与 probe_guide；" +
-				"有脚本且目标明确时才用 cve_exploit 实际触发。cve_exploit 只返回输出/execution_id，不会自动产生 finding/foothold。"
+			out["matching_cves_note"] = "指纹匹配 CVE 线索（非证据）；详情查 lookup_cves，实际触发用 cve_exploit"
 		}
 	}
 	// Edge total comes from COUNT(*), while parent/yield/fact/loot lineage for
@@ -1554,8 +1549,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	// before，够不着时不给这个键（空键会让模型以为"有更多"却翻不动）。
 	if len(recentFacts) > 0 && factsTotal > len(recentFacts) {
 		out["recent_facts_next_before"] = recentFacts[len(recentFacts)-1]["id"]
-		out["recent_facts_note"] = "recent_facts 是最新一窗（已折叠进 digest 的不在此重复，见 cold_digests）。" +
-			"更旧的 facts 用 list_facts 翻页：传 before=recent_facts_next_before；全文用 node_detail(id)。"
+		out["recent_facts_note"] = "窗口翻页用 list_facts(before=recent_facts_next_before)，全文用 node_detail(id)"
 	}
 	var branchReview []map[string]any
 	recentLeads := make([]map[string]any, 0, 20)
@@ -1574,7 +1568,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 		out["leads_open"] = tracking.Stats.Pending
 		out["leads_converted"] = tracking.Stats.Adopted
 		out["leads_dismissed"] = tracking.Stats.Dismissed
-		out["lead_tracking_status"] = map[string]any{"state": "complete", "note": "计数覆盖本任务全部结构化线索与提案；列表是窗口，完成表示意图执行结束，不是已证明漏洞。"}
+		out["lead_tracking_status"] = map[string]any{"state": "complete"}
 	}
 	unconsumedHigh := make([]map[string]any, 0, 12)
 	unconsumedOther := make([]map[string]any, 0, 12)
@@ -1768,8 +1762,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 		} else {
 			out["folded_intents_total"] = total
 		}
-		out["folded_intents_note"] = "折叠区已结束意图索引（摘要截断）：这些方向已经试过，state 决定要不要换打法重派。" +
-			"更旧的用 list_worker_traces 翻页；要看某个摘要的完整叙述用 expand_digest(digest_id)。"
+		out["folded_intents_note"] = "已折叠意图索引；翻页用 list_worker_traces，摘要展开用 expand_digest"
 	}
 
 	// recent_done_intents：非折叠的已结束意图里最新的一窗（≤N，recentDone 已按 id 降序）。
@@ -2058,7 +2051,6 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 					m["denominator"] = cov.Denominator
 					m["tested"] = cov.Tested
 					m["by_type"] = cov.ByType
-					m["note"] = "coverage 是事实锚点口径的粗略参考（含直接关联任务），不是终态验收；具体资产的覆盖情况以这里的 coverage 为准。list_untested_assets 只是 fact 级 backlog，按需参考。"
 					if cov.Denominator == 0 {
 						m["pct"] = nil
 						m["status"] = "范围未锚定"

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
@@ -30,8 +31,8 @@ import (
 // 服务与台账为准。接口定义见 agent.ExecService。
 
 const (
-	execTailBytes      = 8 * 1024 // 内存里保留的输出尾巴
-	execHeadBytes      = 8 * 1024 // 快照里回给模型的输出头部（扫描类命令的关键信息常在最前）
+	execTailBytes      = 4 * 1024 // 内存里保留的输出尾巴（与头部去重拼接，完整输出可 grep_execution / read_artifact）
+	execHeadBytes      = 4 * 1024 // 快照里回给模型的输出头部（扫描类命令的关键信息常在最前）
 	execWaitTick       = 200 * time.Millisecond
 	execCancelGrace    = 3 * time.Second // SIGTERM → SIGKILL 的宽限
 	execReconcileGap   = 45 * time.Second
@@ -791,6 +792,40 @@ func readOutputHead(path string, n int) string {
 	return string(buf[:m])
 }
 
+// trimOverlappingHead removes bytes from rawHead that are already present in rawTail
+// when the total output size is smaller than len(rawHead)+len(rawTail). Keeping Tail
+// intact preserves compatibility with callers/tests that always inspect ExecStatus.Tail
+// while eliminating duplicate bytes in JSON snapshots.
+func trimOverlappingHead(rawHead, rawTail string, totalBytes int64) string {
+	if rawHead == "" || rawTail == "" {
+		return rawHead
+	}
+	if totalBytes > 0 && totalBytes <= int64(len(rawTail)) {
+		return ""
+	}
+	if totalBytes <= 0 && rawHead == rawTail {
+		return ""
+	}
+	if totalBytes > 0 {
+		combined := int64(len(rawHead)) + int64(len(rawTail))
+		if combined > totalBytes {
+			keep := int(totalBytes - int64(len(rawTail)))
+			if keep <= 0 {
+				return ""
+			}
+			if keep > len(rawHead) {
+				keep = len(rawHead)
+			}
+			cut := rawHead[:keep]
+			for len(cut) > 0 && !utf8.ValidString(cut) {
+				cut = cut[:len(cut)-1]
+			}
+			return cut
+		}
+	}
+	return rawHead
+}
+
 // toExecStatus 转换台账行到跨层快照；live 非空时以内存尾巴/字节数为准。
 func toExecStatus(row *db.ToolExecution, run *execRun) agent.ExecStatus {
 	st := agent.ExecStatus{
@@ -802,12 +837,18 @@ func toExecStatus(row *db.ToolExecution, run *execRun) agent.ExecStatus {
 	if row.ExitCode != nil {
 		st.ExitCode = *row.ExitCode
 	}
-	// 头部与尾部都给：只看尾部会漏掉扫描输出最前面的命中行。
-	st.Head = readOutputHead(row.OutputPath, execHeadBytes)
+	// 头部与尾部都给：只看尾部会漏掉扫描输出最前面的命中行；但若总输出不超过尾部
+	// 或头尾有重叠，则裁剪头部重叠部分、保留完整 Tail，既兼容所有读 Tail 的调用方，
+	// 又避免把同一份输出在 JSON 里发两遍。
+	rawHead := readOutputHead(row.OutputPath, execHeadBytes)
+	rawTail := st.Tail
 	if run != nil {
-		st.Tail = run.tail.String()
+		rawTail = run.tail.String()
 		st.OutputBytes = run.bytes.Load()
 	}
+	rawHead = trimOverlappingHead(rawHead, rawTail, st.OutputBytes)
+	st.Head = agent.ResolveCarriageReturns(rawHead)
+	st.Tail = agent.ResolveCarriageReturns(rawTail)
 	if len(row.Limits) > 0 && string(row.Limits) != "{}" {
 		st.Limits = string(row.Limits)
 	}
