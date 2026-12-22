@@ -38,6 +38,9 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
     observerProjectorLLM,
     savingObserverProjectorLLM,
     toggleObserverProjectorLLM,
+    hostileAutoFreeze,
+    savingHostileAutoFreeze,
+    toggleHostileAutoFreeze,
     boundedView,
     setBoundedView,
     savingBoundedView,
@@ -213,6 +216,14 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
           checked={observerProjectorLLM}
           disabled={!loaded || savingObserverProjectorLLM}
           onChange={toggleObserverProjectorLLM}
+        />
+        <SwitchRow
+          id="hostile-target-auto-freeze"
+          label="敌对目标/反制陷阱自动冻结任务"
+          hint="当 Guard 捕获 Canary 诱饵外泄、恶意 .git/config、pickle/kubeconfig 反制陷阱或 CanaryToken 域名时，平台默认立即向同目标并发 Worker 广播高优告警并写入黑板固定事实；开启本项后还将自动暂停任务等待人工复核。"
+          checked={hostileAutoFreeze}
+          disabled={!loaded || savingHostileAutoFreeze}
+          onChange={toggleHostileAutoFreeze}
         />
       </SubBlock>
 

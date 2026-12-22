@@ -35,6 +35,13 @@ export type RuntimeMetrics = {
     tms_premise_invalidated: number;
     total: number;
   };
+  hostile_alerts?: {
+    canary: number;
+    trap: number;
+    taint: number;
+    other: number;
+    total: number;
+  };
   content_artifacts?: {
     rows: number;
     bytes: number;

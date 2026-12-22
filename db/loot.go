@@ -42,10 +42,18 @@ type CredentialView struct {
 	Detail     string             `json:"detail"`
 	Evidence   string             `json:"evidence"`
 	Confidence string             `json:"confidence"`
+	Source     string             `json:"source,omitempty"` // target-supplied（默认）| operator-supplied | asset_registration
 	Kind       string             `json:"kind"`
 	Username   string             `json:"username"`
 	Secret     string             `json:"secret"`
 	Targets    []CredentialTarget `json:"targets,omitempty"`
+}
+
+// IsTargetSupplied reports whether this credential came from an untrusted target
+// (default true unless explicitly marked operator-supplied). Used to prevent
+// automated Honeytoken replay against out-of-scope third-party cloud/IdP APIs.
+func (v CredentialView) IsTargetSupplied() bool {
+	return !strings.EqualFold(strings.TrimSpace(v.Source), "operator-supplied")
 }
 
 // ParseCredential 解析一条凭据节点的 payload。畸形 payload 一律当作空字段，不报错——

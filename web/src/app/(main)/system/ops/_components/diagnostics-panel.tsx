@@ -262,6 +262,11 @@ export function DiagnosticsPanel() {
               前提失效 {fmt(metrics?.observer_steers?.tms_premise_invalidated)}）
             </p>
             <p>
+              反反制 / 敌对目标告警：总计 <b>{fmt(metrics?.hostile_alerts?.total)}</b>（Canary{" "}
+              {fmt(metrics?.hostile_alerts?.canary)} · 载荷陷阱 {fmt(metrics?.hostile_alerts?.trap)} · 污点溯源{" "}
+              {fmt(metrics?.hostile_alerts?.taint)}）
+            </p>
+            <p>
               CAS 内容归档（<code>content_artifacts</code>）：<b>{fmt(metrics?.content_artifacts?.rows)}</b> 条 ·{" "}
               <b>{fmtBytes(metrics?.content_artifacts?.bytes)}</b>
             </p>

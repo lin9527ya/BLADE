@@ -501,6 +501,8 @@ const (
 	settingObserverProjectorLLM = "observer_projector_llm_enabled"
 	// 漏洞复测三要素独立证伪门禁（warn=默认告警放行并标记 partial_warn；block=缺项直接拦截）。
 	settingRetestTriadGateMode = "retest_triad_gate_mode"
+	// 敌对目标反制陷阱自动冻结开关（默认关：仅实时向兄弟 Worker 广播告警并落黑板；开启后触发即暂停任务）。
+	settingHostileTargetAutoFreeze = "hostile_target_auto_freeze"
 	// 新 high/critical finding 后给 planner 的「评估下一跳」提醒（非强制意图）。
 	settingAttackChainContinuation = "attack_chain_continuation"
 	// 空报告巡检：对已确认但仍无详细报告的 finding 触发 reporter 补写（默认关）。

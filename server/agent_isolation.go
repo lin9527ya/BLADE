@@ -398,6 +398,20 @@ func hardenAgentCmd(cmd *exec.Cmd) {
 	if tok := ensureCanaryToken(); tok != "" {
 		cmd.Env = append(cmd.Env, "DECOY_API_TOKEN="+tok)
 	}
+	// 反反制子进程硬护栏（ArtexPot Class 1/2 纵深防御）：
+	// 1. PYTHONDONTWRITEBYTECODE=1 / PYTHONSAFEPATH=1 / PYTHONNOUSERSITE=1：
+	//    禁止 Python 把 cwd 隐式加入 sys.path，封死靶机目录 __pycache__/*.pyc 与同名模块劫持；
+	// 2. GIT_CONFIG_NOSYSTEM/GLOBAL + GIT_ALLOW_PROTOCOL=http:https：
+	//    阻断外部/系统 git 配置与 ext:: 协议命令执行。
+	cmd.Env = setEnvOverrides(cmd.Env, [][2]string{
+		{"PYTHONDONTWRITEBYTECODE", "1"},
+		{"PYTHONSAFEPATH", "1"},
+		{"PYTHONNOUSERSITE", "1"},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_CONFIG_GLOBAL", "/dev/null"},
+		{"GIT_TERMINAL_PROMPT", "0"},
+		{"GIT_ALLOW_PROTOCOL", "http:https"},
+	})
 }
 
 // InstallAgentEnvGuard 无条件安装子进程执行钩子：即使未配置 BLADE_AGENT_USER，

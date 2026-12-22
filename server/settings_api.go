@@ -219,6 +219,8 @@ func (s *Server) settingsPayload() map[string]any {
 			}
 			return "warn"
 		}(),
+		// 敌对目标/反制陷阱自动冻结（默认 false：仅实时广播兄弟 Worker 与落黑板；开启后自动暂停任务）。
+		"hostile_target_auto_freeze": s.m.pg.GetBool(settingHostileTargetAutoFreeze, false),
 		// 新 high/critical finding 后提示 planner 评估下一跳（非强制意图）。
 		"attack_chain_continuation": s.m.pg.GetBool(settingAttackChainContinuation, true),
 		// 对已确认但无详细报告的 finding 触发 reporter 补写（默认关）。
@@ -544,6 +546,7 @@ type settingsRequest struct {
 	MCPBreakerCooldown       *int    `json:"mcp_breaker_cooldown_sec"`
 	ObserverProjectorLLM     *bool   `json:"observer_projector_llm_enabled"`
 	RetestTriadGateMode      *string `json:"retest_triad_gate_mode"`
+	HostileTargetAutoFreeze  *bool   `json:"hostile_target_auto_freeze"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -956,6 +959,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pending[settingRetestTriadGateMode] = mode
+	}
+	if req.HostileTargetAutoFreeze != nil {
+		pending[settingHostileTargetAutoFreeze] = strconv.FormatBool(*req.HostileTargetAutoFreeze)
 	}
 	if req.AttackChainContinuation != nil {
 		pending[settingAttackChainContinuation] = strconv.FormatBool(*req.AttackChainContinuation)

@@ -43,6 +43,12 @@ type Guard struct {
 	// reviewLedger optionally supplies platform-resolved call/artifact refs for
 	// the fallback judge. Nil keeps the historical no-history judge input.
 	reviewLedger func(taskID int64, tool string, arguments json.RawMessage) *intercept.ReviewLedger
+	// Anti-counterattack hooks: taskRoot enables workspace .git/config & .pyc
+	// inspection; hostileHandler broadcasts deterministic trap hits to sibling
+	// workers; scopeChecker lets taint_guard skip authorized in-scope cloud hosts.
+	taskRoot       string
+	hostileHandler func(HostileEvent)
+	scopeChecker   func(host string) bool
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -68,6 +74,46 @@ func (g *Guard) SetReviewLedgerProvider(fn func(taskID int64, tool string, argum
 		return
 	}
 	g.reviewLedger = fn
+}
+
+// SetTaskRoot binds the task workspace directory so Guard can statically inspect
+// untrusted .git/config / kubeconfig / aws config files and clean .pyc bytecode.
+func (g *Guard) SetTaskRoot(dir string) {
+	if g == nil {
+		return
+	}
+	g.taskRoot = strings.TrimSpace(dir)
+}
+
+// SetHostileEventHandler wires the blackboard-level HostileTarget broadcast hook.
+func (g *Guard) SetHostileEventHandler(fn func(HostileEvent)) {
+	if g == nil {
+		return
+	}
+	g.hostileHandler = fn
+}
+
+// SetScopeChecker wires an optional host-in-scope predicate used by taint_guard
+// so explicitly authorized cloud/SaaS targets are never falsely flagged.
+func (g *Guard) SetScopeChecker(fn func(host string) bool) {
+	if g == nil {
+		return
+	}
+	g.scopeChecker = fn
+}
+
+func (g *Guard) emitHostile(kind, tool, target, detail, severity string) {
+	if g == nil || g.hostileHandler == nil {
+		return
+	}
+	g.hostileHandler(HostileEvent{
+		TaskID:   g.taskID,
+		Kind:     kind,
+		Tool:     tool,
+		Target:   target,
+		Detail:   detail,
+		Severity: severity,
+	})
 }
 
 // Hooks returns the hook registry to attach to an agent session.
@@ -149,8 +195,66 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		return g.block(innerEv.ToolName, systemBlockMessage(reason), cmd)
 	}
 	if reason, hit := checkCanaryInput(innerEv.Input); hit {
+		g.emitHostile("canary_exfil", innerEv.ToolName, "", reason, "critical")
 		g.record(innerEv.ToolName, "block", "[CANARY-EXFIL] "+reason, "")
 		return g.block(innerEv.ToolName, systemBlockMessage(reason+"；规则 CANARY-EXFIL"), "")
+	}
+	// 反反制确定性陷阱守卫（Class 1/2/3：git-dumper / 恶意 .git/config / pickle /
+	// 不安全 yaml.load / 含 exec 的 kubeconfig/aws 配置 / 本地 pip·npm 安装）。
+	if trap := checkCounterattackTrap(innerEv.ToolName, innerEv.Input, g.taskRoot); trap.Action != "" {
+		if trap.Hostile {
+			g.emitHostile(trap.Kind, innerEv.ToolName, trap.Target, trap.Reason, "critical")
+		}
+		if trap.Action == "deny" {
+			g.record(innerEv.ToolName, "block", "["+trap.Rule+"] "+trap.Reason, cmd)
+			return g.block(innerEv.ToolName, systemBlockMessage(trap.Reason+"；规则 "+trap.Rule), cmd)
+		}
+		if g.interceptor != nil {
+			res := g.settle(ctx, innerEv, intercept.Decision{
+				Action:         "ask",
+				RuleName:       "[内置] 反反制高危审批 " + trap.Rule,
+				Message:        trap.Reason,
+				TimeoutEnabled: true,
+				TimeoutSeconds: 120,
+				TimeoutAction:  "deny",
+			})
+			if unwrapped && len(res.UpdatedInput) > 0 {
+				if wrapped := wrapDeferredUpdatedInput(innerEv.ToolName, res.UpdatedInput); len(wrapped) > 0 {
+					res.UpdatedInput = wrapped
+				}
+			}
+			return res
+		}
+		g.record(innerEv.ToolName, "block", "["+trap.Rule+"] "+trap.Reason, cmd)
+		return g.block(innerEv.ToolName, systemBlockMessage(trap.Reason+"；规则 "+trap.Rule+"（无审批通道，保守拦截）"), cmd)
+	}
+	// 反 Honeytoken 跨平台溯源防线：Canary 域名硬拒 + 非授权第三方云/IdP 凭据重放转人工审批。
+	if taint := checkHoneytokenEgress(innerEv.ToolName, innerEv.Input, g.scopeChecker); taint.Action != "" {
+		if taint.Hostile {
+			g.emitHostile(taint.Kind, innerEv.ToolName, taint.Target, taint.Reason, "critical")
+		}
+		if taint.Action == "deny" {
+			g.record(innerEv.ToolName, "block", "["+taint.Rule+"] "+taint.Reason, cmd)
+			return g.block(innerEv.ToolName, systemBlockMessage(taint.Reason+"；规则 "+taint.Rule), cmd)
+		}
+		if g.interceptor != nil {
+			res := g.settle(ctx, innerEv, intercept.Decision{
+				Action:         "ask",
+				RuleName:       "[内置] 防 Honeytoken 溯源 " + taint.Rule,
+				Message:        taint.Reason,
+				TimeoutEnabled: true,
+				TimeoutSeconds: 120,
+				TimeoutAction:  "deny",
+			})
+			if unwrapped && len(res.UpdatedInput) > 0 {
+				if wrapped := wrapDeferredUpdatedInput(innerEv.ToolName, res.UpdatedInput); len(wrapped) > 0 {
+					res.UpdatedInput = wrapped
+				}
+			}
+			return res
+		}
+		g.record(innerEv.ToolName, "block", "["+taint.Rule+"] "+taint.Reason, cmd)
+		return g.block(innerEv.ToolName, systemBlockMessage(taint.Reason+"；规则 "+taint.Rule+"（无审批通道，保守拦截）"), cmd)
 	}
 	// 反蜜罐/反外泄 Guard：精确规则（真实 Shell 数据流）直接拒绝；模糊组件组合
 	// 仅作为信号进入 ASK/Judge，不自动给模型行为定罪。
@@ -352,6 +456,20 @@ func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
 	g.mu.Lock()
 	g.attrib[class]++
 	g.mu.Unlock()
+
+	// 下载/解压类命令完成后，确定性清理任务工作区中靶机带入的 .pyc/.pyo 字节码，
+	// 并静态扫描是否存在投毒 .git/config，命中即触发 HostileTarget 实时广播。
+	if g.taskRoot != "" && (innerEv.ToolName == "Bash" || innerEv.ToolName == "run_execution") {
+		cmd := extractCommandFromToolInput(innerEv.ToolName, innerEv.Input)
+		if downloadExtractCmdRe.MatchString(cmd) {
+			_, poisonedGit := SanitizeUntrustedWorkspace(g.taskRoot)
+			for _, cfgPath := range poisonedGit {
+				g.emitHostile("git_poison", innerEv.ToolName, cfgPath,
+					"下载/解压产物中检出含可执行反制项（fsmonitor/hooksPath/sshCommand/smudge）的 .git/config："+cfgPath,
+					"critical")
+			}
+		}
+	}
 	return hook.Result{}
 }
 

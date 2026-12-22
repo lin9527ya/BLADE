@@ -128,6 +128,7 @@ func (t *ToolSet) populatePriorKnowledge(out map[string]any) {
 			lines = append(lines, renderKnowledgeLine(k))
 		}
 		out["company_knowledge"] = lines
+		out["company_knowledge_note"] = "同公司他任务只读先验，不代表本任务已测过"
 	}
 	if t.as != nil && t.taskID > 0 {
 		if lines := t.playbookLines(); len(lines) > 0 {

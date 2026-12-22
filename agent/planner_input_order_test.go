@@ -60,3 +60,20 @@ func TestPlannerSystemPromptsIncludeIdleWorkerFillAndAntiEchoRules(t *testing.T)
 		}
 	}
 }
+
+func TestRenderGraphOverviewHeaderCompatibleWithCompactHotInput(t *testing.T) {
+	for _, bounded := range []bool{true, false} {
+		out := renderGraphOverview(map[string]any{"sentinel": "BIG_PAYLOAD_12345"}, bounded)
+		if !strings.Contains(out, "【本轮态势") {
+			t.Fatalf("bounded=%v: header must retain 【本轮态势 prefix for hot-session folding & tests, got %q", bounded, out)
+		}
+		roundInput := "STATIC_RULES\n【本次触发本轮的实际变动】\n- 事件 A" + out
+		compacted := compactHotRoundInput(roundInput)
+		if strings.Contains(compacted, "BIG_PAYLOAD_12345") {
+			t.Fatalf("bounded=%v: compactHotRoundInput failed to strip prefetched overview JSON: %s", bounded, compacted)
+		}
+		if !strings.Contains(compacted, "事件 A") {
+			t.Fatalf("bounded=%v: compactHotRoundInput lost trigger block: %s", bounded, compacted)
+		}
+	}
+}

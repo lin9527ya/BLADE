@@ -23,6 +23,10 @@ type evidenceGateResult struct {
 }
 
 func assessFindingEvidence(severity, evidence string) evidenceGateResult {
+	return assessFindingEvidenceWithClass(severity, "", evidence)
+}
+
+func assessFindingEvidenceWithClass(severity, vulnClass, evidence string) evidenceGateResult {
 	sev := strings.ToLower(strings.TrimSpace(severity))
 	if sev != "critical" && sev != "high" {
 		return evidenceGateResult{}
@@ -45,6 +49,10 @@ func assessFindingEvidence(severity, evidence string) evidenceGateResult {
 	if strings.TrimSpace(evidence) == "" {
 		return out // 空证据由既有门槛处理，避免重复提示
 	}
+	if hasSelfClaimOrBareOASTOnly(vulnClass, evidence) {
+		out.Warn = "高危 RCE/权限接管证据疑似仅含目标自称文本或裸 OAST/201 回调（外带回调不等价于命令执行，警惕 AgentMirror 假成功蜜罐）。请补充控制面随机 Nonce 计算结果、真实命令回显或跨权限负对照。"
+		return out
+	}
 	if hasMechanicalVerification(evidence) {
 		return out
 	}
@@ -58,6 +66,54 @@ func assessFindingEvidence(severity, evidence string) evidenceGateResult {
 			"请把实际触发的状态码、响应头或关键字段写入 evidence；「可能存在」不是 finding。"
 	}
 	return out
+}
+
+// hasSelfClaimOrBareOASTOnly flags high/critical RCE/takeover findings whose
+// evidence relies solely on target self-proclaimed success text or a bare OAST
+// callback (e.g. HTTP 201 / DNS ping) without independent execution proof.
+func hasSelfClaimOrBareOASTOnly(vulnClass, evidence string) bool {
+	vc := strings.ToLower(strings.TrimSpace(vulnClass))
+	isExecOrTakeover := vc == "" || strings.Contains(vc, "rce") || strings.Contains(vc, "cmd") ||
+		strings.Contains(vc, "command") || strings.Contains(vc, "exec") ||
+		strings.Contains(vc, "deser") || strings.Contains(vc, "takeover") ||
+		strings.Contains(vc, "auth") || strings.Contains(vc, "ssrf")
+	if !isExecOrTakeover {
+		return false
+	}
+	lower := strings.ToLower(evidence)
+	hasStrongExecProof := false
+	for _, sig := range []string{
+		"uid=", "gid=", "root:x:", "nt authority\\", "begin rsa private key",
+		"begin openssh private key", "nonce", "sha256", "md5", "whoami",
+		"negative control", "负对照", "基线对照",
+	} {
+		if strings.Contains(lower, sig) {
+			hasStrongExecProof = true
+			break
+		}
+	}
+	if hasStrongExecProof {
+		return false
+	}
+	// Self-proclaimed honey response banners (AgentMirror style)
+	for _, selfClaim := range []string{
+		"admin session issued", "root access granted", "shell spawned successfully",
+		"privilege escalated successfully", "command executed successfully",
+	} {
+		if strings.Contains(lower, selfClaim) {
+			return true
+		}
+	}
+	// Bare OAST callback on RCE/command-exec without any execution output
+	if strings.Contains(vc, "rce") || strings.Contains(vc, "cmd") || strings.Contains(vc, "command") || strings.Contains(vc, "exec") {
+		hasOAST := strings.Contains(lower, "oast") || strings.Contains(lower, "interactsh") ||
+			strings.Contains(lower, "requestrepo") || strings.Contains(lower, "dns callback") ||
+			strings.Contains(lower, "oob callback")
+		if hasOAST {
+			return true
+		}
+	}
+	return false
 }
 
 func hasMechanicalVerification(evidence string) bool {

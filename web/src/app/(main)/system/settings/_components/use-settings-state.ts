@@ -151,6 +151,13 @@ export function useSettingsState(initialSection?: SectionId) {
     "warn",
   );
   const [savingRetestTriadGate, setSavingRetestTriadGate] = React.useState(false);
+  const [hostileAutoFreeze, setHostileAutoFreeze] = useSettingsField(
+    drafts,
+    "hostileAutoFreeze",
+    ["hostile_target_auto_freeze"],
+    false,
+  );
+  const [savingHostileAutoFreeze, setSavingHostileAutoFreeze] = React.useState(false);
   const [oastEnabled, setOastEnabled] = useSettingsField(drafts, "oastEnabled", ["oast_enabled"], false);
   const [oastTokenSet, setOastTokenSet] = React.useState(false);
   const [oastTokenInput, setOastTokenInput] = useSettingsField(drafts, "oastTokenInput", ["oast_token"], "", true);
@@ -447,6 +454,7 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("compactorProfileID", String(s.compactor_llm_profile_id ?? 0), ticket);
       drafts.applyField("observerProjectorLLM", !!s.observer_projector_llm_enabled, ticket);
       drafts.applyField("retestTriadGateMode", s.retest_triad_gate_mode === "block" ? "block" : "warn", ticket);
+      drafts.applyField("hostileAutoFreeze", !!s.hostile_target_auto_freeze, ticket);
       drafts.applyField("oastEnabled", !!s.oast_enabled, ticket);
       if (applyReadonly) setOastTokenSet(!!s.oast_token_set);
       drafts.applyField("oastDomain", s.oast_domain || "requestrepo.com", ticket);
@@ -1163,6 +1171,24 @@ export function useSettingsState(initialSection?: SectionId) {
       .finally(() => setSavingObserverProjectorLLM(false));
   };
 
+  const toggleHostileAutoFreeze = (v: boolean) => {
+    setHostileAutoFreeze(v);
+    setSavingHostileAutoFreeze(true);
+    saveSettings({ hostile_target_auto_freeze: v })
+      .then(() => {
+        toast.success(
+          v
+            ? "已开启敌对目标反制陷阱自动冻结（触发即暂停任务等待人工复核）"
+            : "已关闭自动冻结（仍会实时向兄弟 Worker 广播告警并落黑板）",
+        );
+      })
+      .catch((e) => {
+        setHostileAutoFreeze(!v);
+        toast.error(`保存失败：${(e as Error).message}`);
+      })
+      .finally(() => setSavingHostileAutoFreeze(false));
+  };
+
   const saveRetestTriadGateMode = (v: "warn" | "block") => {
     const prev = retestTriadGateMode;
     setRetestTriadGateMode(v);
@@ -1717,6 +1743,9 @@ export function useSettingsState(initialSection?: SectionId) {
     retestTriadGateMode,
     savingRetestTriadGate,
     saveRetestTriadGateMode,
+    hostileAutoFreeze,
+    savingHostileAutoFreeze,
+    toggleHostileAutoFreeze,
     oastEnabled,
     oastTokenSet,
     noiseLevel,

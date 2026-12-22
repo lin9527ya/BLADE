@@ -144,6 +144,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		"tms_premise_invalidated": tms,
 		"total":                   stag + brk + tms,
 	}
+	out["hostile_alerts"] = hostileAlertSnapshot()
 
 	if pg := s.m.PG(); pg != nil {
 		var caRows, caBytes int64

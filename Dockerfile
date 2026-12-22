@@ -159,7 +159,14 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     RECON_PLAYWRIGHT=/usr/local/lib/node_modules/playwright \
     CHROMIUM=/usr/local/bin/chromium \
     RECON_CHROMIUM=/usr/local/bin/chromium \
-    NPM_CONFIG_UPDATE_NOTIFIER=false
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONSAFEPATH=1 \
+    PYTHONNOUSERSITE=1 \
+    GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_TERMINAL_PROMPT=0 \
+    GIT_ALLOW_PROTOCOL=http:https
 RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} @playwright/cli@${PLAYWRIGHT_CLI_VERSION} \
       playwright@${PLAYWRIGHT_VERSION} puppeteer-core wscat @electron/asar \
     && playwright-cli --help \

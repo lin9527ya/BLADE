@@ -924,9 +924,9 @@ func renderGraphOverview(data map[string]any, bounded bool) string {
 	if err != nil {
 		return "" // fall back to the model calling graph_overview itself
 	}
-	header := "\n\n【本轮完整态势】:\n"
+	header := "\n\n【本轮态势·完整】:\n"
 	if bounded {
-		header = "\n\n【本轮有界态势（按需查 graph_overview(detail=true) / list_facts）】:\n"
+		header = "\n\n【本轮态势·有界（按需查 graph_overview(detail=true) / list_facts）】:\n"
 	}
 	return header + string(b)
 }

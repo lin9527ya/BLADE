@@ -2446,6 +2446,8 @@ export interface Settings {
   observer_projector_llm_enabled?: boolean;
   /** 漏洞复测三要素独立证伪门禁（warn=默认告警放行并标记 partial_warn，block=缺项拒收）。 */
   retest_triad_gate_mode?: "warn" | "block";
+  /** 敌对目标/反制陷阱自动冻结（默认关：仅实时广播兄弟 Worker 并落黑板；开启后触发即暂停任务）。 */
+  hostile_target_auto_freeze?: boolean;
   /** 凭据明文保真：节点接口/战果台账直接带 secret（默认开）。 */
   credential_plaintext_fidelity?: boolean;
   oast_enabled: boolean; // 带外确认（OAST）总开关，默认关闭

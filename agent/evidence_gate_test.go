@@ -46,3 +46,19 @@ func TestToolOutputLedgerVerifyEvidence(t *testing.T) {
 		t.Fatalf("verdict=%q", verdict)
 	}
 }
+
+func TestAssessFindingEvidenceSelfClaimAndBareOAST(t *testing.T) {
+	pad := strings.Repeat(" response detail line.", 12)
+	r1 := assessFindingEvidenceWithClass("critical", "rce", "HTTP/1.1 200 OK\n<!-- admin session issued -->\n"+pad)
+	if r1.Warn == "" {
+		t.Fatalf("expected warn for AgentMirror self-claim banner, got %+v", r1)
+	}
+	r2 := assessFindingEvidenceWithClass("high", "command_injection", "curl -sS https://t.example/exec\nHTTP/1.1 201 Created\nOAST DNS callback received on requestrepo"+pad)
+	if r2.Warn == "" {
+		t.Fatalf("expected warn for bare OAST RCE callback, got %+v", r2)
+	}
+	r3 := assessFindingEvidenceWithClass("critical", "rce", "curl -sS https://t.example/exec\nHTTP/1.1 200 OK\nuid=0(root) gid=0(root) groups=0(root)\n"+pad)
+	if r3.Block != "" || r3.Warn != "" {
+		t.Fatalf("real RCE proof should pass cleanly, got %+v", r3)
+	}
+}

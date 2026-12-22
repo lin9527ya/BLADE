@@ -4,6 +4,7 @@
     {
       "names": [
         "ptrace", "process_vm_readv", "process_vm_writev",
+        "memfd_create", "execveat",
         "mount", "umount", "umount2", "pivot_root",
         "unshare", "setns",
         "bpf", "perf_event_open",

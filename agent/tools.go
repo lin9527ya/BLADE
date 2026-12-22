@@ -1267,7 +1267,7 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 			lines = append(lines, renderKnowledgeLine(k))
 		}
 		out["company_knowledge"] = lines
-		out["company_knowledge_note"] = "同公司他任务只读先验，不代表本任务已测"
+		out["company_knowledge_note"] = "同公司他任务只读先验，不代表本任务已测过"
 	}
 	// 指纹打法库（全局）：本任务范围内出现的技术栈/favicon 命中过哪些"同类目标打穿"的打法。
 	// 与上面公司知识的分工：那个按客户、这个是跨客户的**指纹匹配**；同样只作先验——
@@ -3925,7 +3925,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if EvidenceVerifyModeFn != nil {
 			mode = EvidenceVerifyModeFn()
 		}
-		gate := assessFindingEvidence(severity, a.Evidence)
+		gate := assessFindingEvidenceWithClass(severity, a.VulnClass, a.Evidence)
 		verifyNote := ""
 		if gate.Block != "" && mode == EvidenceVerifyBlock {
 			return actool.Errorf(gate.Block), nil
@@ -5292,6 +5292,9 @@ func (t *ToolSet) reportCredential() actool.CoreTool {
 			}
 			id, err := t.recordLoot(db.KindCredential, a.lootBase, map[string]any{
 				"kind": a.Kind, "username": a.Username, "secret": a.Secret, "targets": targets,
+				// 探索中由 Agent 发现并登记的凭据一律打不可变污点标记 target-supplied，
+				// 防止后续被误当成操作者凭据拿到第三方云平台/IdP 重放触发 Honeytoken 溯源。
+				"source": "target-supplied",
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

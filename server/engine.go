@@ -1665,6 +1665,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	if e.IsDecomposing(t.ID) {
 		return
 	}
+	e.wireTaskGuard(t)
 	limit := e.taskConcurrencyLimit(t)
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
