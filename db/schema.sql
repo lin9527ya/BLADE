@@ -2715,3 +2715,25 @@ CREATE TABLE IF NOT EXISTS asset_honeypot_reviews (
 );
 CREATE INDEX IF NOT EXISTS idx_asset_honeypot_reviews_exp_status
     ON asset_honeypot_reviews(exploration_id, status, updated_at DESC);
+
+-- 移动端异步非阻塞人工协助请求（OTP 短信 / 滑块验证码 / 实名与生物识别）：
+-- Worker 触发后不暂停整个任务，操作者在「移动端工作台」完成操作并点击解决后，
+-- 系统自动打登录快照、提取多账号会话并唤醒黑板中依赖该登录态的 waiting 意图。
+CREATE TABLE IF NOT EXISTS mobile_assist_requests (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id       BIGINT NOT NULL DEFAULT 0,
+    device_serial   TEXT NOT NULL DEFAULT '',
+    reason          TEXT NOT NULL,
+    screen_hash     TEXT NOT NULL DEFAULT '',
+    screenshot      TEXT NOT NULL DEFAULT '',
+    account_label   TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','resolved','dismissed')),
+    resolution_note TEXT NOT NULL DEFAULT '',
+    snapshot_name   TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_assist_requests_task_status
+    ON mobile_assist_requests(task_id, status, created_at DESC);

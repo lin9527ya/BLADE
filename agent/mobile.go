@@ -59,11 +59,14 @@ func (t *ToolSet) mobileDeviceStatus() actool.CoreTool {
 
 func (t *ToolSet) mobileAppCtrl() actool.CoreTool {
 	return writeTool("mobile_app_ctrl",
-		"在绑定安卓测试机上管理被测 APP 与执行存储/日志审计：action 支持 install / uninstall / clear_data / push_ca / list_sandbox / read_sandbox / sandbox_audit（一键查明文 Token 与未加密 SQLite）/ logcat_audit（截获敏感日志）/ static_audit（输出 SAST+ELF+签名体检报告）。",
+		"在绑定安卓测试机上管理被测 APP、快照基线、多账号会话提取与本地存储/日志审计：action 支持 install / uninstall / clear_data / push_ca / list_sandbox / read_sandbox / sandbox_audit / logcat_audit / static_audit / extract_session（从实时抓包提取认证头与 Cookie 并写入 http_request(session=<account_label>)）/ save_snapshot / reset_snapshot / list_snapshots（AVD 整机快照或 Root 真机应用沙箱 tar 快照）。",
 		obj(map[string]any{
-			"action":            str("操作类型：install | uninstall | clear_data | push_ca | list_sandbox | read_sandbox | sandbox_audit | logcat_audit | static_audit"),
+			"action":            str("操作类型：install | uninstall | clear_data | push_ca | list_sandbox | read_sandbox | sandbox_audit | logcat_audit | static_audit | extract_session | save_snapshot | reset_snapshot | list_snapshots"),
 			"package":           str("应用包名（可选；省略时使用任务默认 package_name）"),
 			"sample_or_subpath": str("install 时为样本路径；sandbox 时为 /data/data/<pkg>/ 下子路径"),
+			"account_label":     str("extract_session 时用于区分多账号（如 user_a / user_b），落盘为 http_request(session=<account_label>)"),
+			"host":              str("extract_session 可选主机过滤"),
+			"snapshot_name":     str("save_snapshot / reset_snapshot 的快照名称（字母数字下划线横线，如 auth_user_a / baseline）"),
 		}, "action"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			taskID, br, errRes, ok := t.requireMobileTask(ctx, "mobile_app_ctrl")
@@ -79,7 +82,8 @@ func (t *ToolSet) mobileAppCtrl() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			act := strings.ToLower(strings.TrimSpace(a.Action))
-			if act == "sandbox_audit" || act == "logcat_audit" || act == "static_audit" {
+			switch act {
+			case "sandbox_audit", "logcat_audit", "static_audit", "extract_session", "save_snapshot", "reset_snapshot", "list_snapshots":
 				out, err := br.Audit(ctx, taskID, act, in)
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
@@ -96,10 +100,10 @@ func (t *ToolSet) mobileAppCtrl() actool.CoreTool {
 
 func (t *ToolSet) mobileProxyCtrl() actool.CoreTool {
 	return writeTool("mobile_proxy_ctrl",
-		"一键管理绑定设备与 BLADE MITM 流量代理链路：enable_usb（adb reverse）/ enable_transparent（Root iptables 透明接管无视代理流量并阻断 QUIC UDP 443 降级回 TCP）/ enable_lan（Wi-Fi 认证代理）/ disable / pinning_alerts / clear_alerts。",
+		"一键管理绑定设备与 BLADE MITM 流量代理链路及三方 SDK 降噪策略：enable_usb / enable_transparent（Root iptables 透明接管+阻断 QUIC）/ enable_lan / disable / pinning_alerts / clear_alerts / set_scope_filter（mode=off|tag_noise|bypass_mitm，控制非授权三方 SDK 流量标噪或透明透传）。",
 		obj(map[string]any{
-			"action": str("enable_usb | enable_transparent | enable_lan | disable | pinning_alerts | clear_alerts"),
-			"mode":   str("可选附加参数（usb_reverse | transparent | lan）"),
+			"action": str("enable_usb | enable_transparent | enable_lan | disable | pinning_alerts | clear_alerts | set_scope_filter"),
+			"mode":   str("代理模式（usb_reverse | transparent | lan）或 set_scope_filter 策略（off | tag_noise | bypass_mitm）"),
 		}, "action"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			taskID, br, errRes, ok := t.requireMobileTask(ctx, "mobile_proxy_ctrl")
@@ -123,19 +127,28 @@ func (t *ToolSet) mobileProxyCtrl() actool.CoreTool {
 
 func (t *ToolSet) mobileUIExplore() actool.CoreTool {
 	return writeTool("mobile_ui_explore",
-		"与绑定安卓设备的 UI 交互或启动自主界面遍历爬虫：action=dump | screenshot（截图并落盘到任务 screenshots/ 目录附带控件摘要）| auto_crawl（状态机自主安全点穿页面触发 API 并统计抓包增量）| launch | deeplink | tap | input | swipe | back | home | force_stop。",
+		"与绑定安卓设备的双通道 UI 交互、持久化页面状态图、三路因果追踪与异步人工协助：优先用 dump 获取裁剪控件树并用 tap_node/input_node 语义定位交互（每次动作自动返回触发的 HTTP 流量 ID 与新接口）；遇 Flutter/Canvas/验证码或稀疏树时按需调 inspect_screen（Set-of-Mark 视觉识别）；遇 OTP/滑块/人脸等人工门槛时调 request_human_assist（非阻塞，不暂停其他并行探索）；另支持 screen_graph / action_traces / auto_crawl / screenshot / launch / deeplink / tap / input / swipe / back / home / force_stop。",
 		obj(map[string]any{
-			"action":    str("dump | screenshot | auto_crawl | launch | deeplink | tap | input | swipe | back | home | force_stop"),
-			"save_name": str("screenshot 可选输出文件名（默认按时间戳命名并保存至 tasks/<id>/screenshots/）"),
-			"x":         intp("点击或滑动起点 X 坐标"),
-			"y":         intp("点击或滑动起点 Y 坐标"),
-			"x2":        intp("滑动终点 X 坐标"),
-			"y2":        intp("滑动终点 Y 坐标"),
-			"text":      str("input 操作要输入的文本"),
-			"max_steps": intp("auto_crawl 最大步数（默认 12，上限 40）"),
-			"package":   str("目标包名（省略用默认包名）"),
-			"activity":  str("可选指定 Activity"),
-			"uri":       str("deeplink URI"),
+			"action":              str("dump | tap_node | input_node | inspect_screen | screen_graph | action_traces | request_human_assist | screenshot | auto_crawl | launch | deeplink | tap | input | swipe | back | home | force_stop"),
+			"node_index":          intp("tap_node / input_node 目标控件编号（来自 dump 或 SoM 编号）"),
+			"resource_id":         str("tap_node / input_node 目标控件 resource_id（支持短 ID 匹配）"),
+			"text_match":          str("tap_node / input_node 目标控件文案匹配"),
+			"content_desc":        str("tap_node / input_node 目标控件 content-desc 匹配"),
+			"question":            str("inspect_screen 可选视觉提问（如「找出登录按钮或验证码输入框位置与内容」）"),
+			"check_storage_delta": map[string]any{"type": "boolean", "description": "交互动作前后是否轻量比对 shared_prefs 变更（适合登录/支付等关键节点）"},
+			"reason":              str("request_human_assist 人工协助原因（如「需要短信验证码登录账号 user_a」）"),
+			"account_label":       str("request_human_assist 可选账号标签（如 user_a / user_b），协助完成后自动抽会话并唤醒 mobile_auth:<label>"),
+			"limit":               intp("action_traces 查询条数上限（默认 20）"),
+			"save_name":           str("screenshot 可选输出文件名（默认按时间戳命名并保存至 tasks/<id>/screenshots/）"),
+			"x":                   intp("点击或滑动起点 X 坐标"),
+			"y":                   intp("点击或滑动起点 Y 坐标"),
+			"x2":                  intp("滑动终点 X 坐标"),
+			"y2":                  intp("滑动终点 Y 坐标"),
+			"text":                str("input / input_node 要输入的文本"),
+			"max_steps":           intp("auto_crawl 最大步数（默认 12，上限 40）"),
+			"package":             str("目标包名（省略用默认包名）"),
+			"activity":            str("可选指定 Activity"),
+			"uri":                 str("deeplink URI"),
 		}, "action"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			taskID, br, errRes, ok := t.requireMobileTask(ctx, "mobile_ui_explore")
@@ -152,6 +165,18 @@ func (t *ToolSet) mobileUIExplore() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 				return actool.Text(out), nil
+			}
+			// Inject current intent_id into payload when omitted so ActionTrace & HITL bind accurately.
+			if ri := RunInfoFrom(ctx); ri.IntentID > 0 {
+				var rawMap map[string]any
+				if json.Unmarshal(in, &rawMap) == nil && rawMap != nil {
+					if _, exists := rawMap["intent_id"]; !exists {
+						rawMap["intent_id"] = ri.IntentID
+						if patched, perr := json.Marshal(rawMap); perr == nil {
+							in = patched
+						}
+					}
+				}
 			}
 			out, err := br.UIExplore(ctx, taskID, in)
 			if err != nil {
@@ -283,7 +308,7 @@ func mobilePlannerContextBlock(summary string, hasDevice bool) string {
 			b.WriteString("\n当前尚未绑定移动测试机：可依据 `mobile_decompile_audit`、静态 SAST/ELF/签名画像或 Bash (jadx / apktool / apksigner / radare2) 对工作目录 samples/ 下样本深化逆向并验证后端接口（XAPK/APKM/IPA/WXAPKG 亦自动支持解包审计）；如需动态测试，可提示操作者在任务详情「移动端工作台」绑定设备。")
 		}
 	} else {
-		b.WriteString("\n已绑定移动测试机：建议规划全覆盖闭环「① 先跑 mobile_decompile_audit 与 static_audit/ELF/签名画像 → ② 配置 Root 系统 CA 与抓包（遇无视系统代理流量/Flutter/Cronet 用 enable_transparent 或 native_tls_hook/flutter_ssl_bypass）→ ③ 用 mobile_ui_explore(auto_crawl / screenshot) 或人机登录后 extract-session（支持 account_label 区分账号 A/B）打通接口覆盖 → ④ 若 API 带签名，在 Frida 导出签名函数并直接用 http_request(mobile_sign_method=...) 批量跑越权/注入 → ⑤ 执行 mobile_ipc_probe(auto_fuzz) 与 mobile_app_ctrl(sandbox_audit/logcat_audit) → ⑥ 用 mobile_evidence_check 校验证据完整性后落库」。")
+		b.WriteString("\n已绑定移动测试机（端云并发分工提示，自主规划决策）：单台设备的操作会自动串行互斥，建议用单条设备腿负责 UI/Frida/本地存储探索（优先 tap_node/input_node + inspect_screen 视觉兜底 + screen_graph 防环路；登录完成后可 save_snapshot 留基线并通过 extract_session 抽取多账号 session）；遇到 OTP/滑块等人工卡点可发起 request_human_assist（非阻塞，可对依赖登录态的下游意图配置 requires: [{\"type\":\"fact\",\"key\":\"mobile_auth:<account_label>\"}]，操作者完成后会自动唤醒）。凡通过 ActionTrace 因果回执或静态解包发现的后端 API 与已保存 session（如 user_a/user_b），立即自由分叉为多条高并发无头 API 意图使用 http_request(session=..., mobile_sign_method=...) / diff_responses 深挖越权、注入与业务逻辑漏洞。")
 	}
 	return b.String()
 }
@@ -294,8 +319,8 @@ func mobileWorkerContextBlock(summary string, hasDevice bool) string {
 	b.WriteString(summary)
 	b.WriteString("\n可用静态与质量自检工具：mobile_decompile_audit（安全解压/质量门控反编译/白盒扫描，兼容 APK/IPA/WXAPKG）、miniapp_audit（小程序源码目录深度审计）、mobile_evidence_check（报告与 SRC 闭环自检）；深入逆向可读取 Skill `apk-reverse` 或 `mini-program`。")
 	if hasDevice {
-		b.WriteString("\n已绑定真机/模拟器动态工具：mobile_device_status / mobile_app_ctrl(含 sandbox_audit/logcat_audit/static_audit) / mobile_proxy_ctrl(含 enable_transparent) / mobile_ui_explore(含 screenshot/auto_crawl) / mobile_frida_hook(含 flutter_ssl_bypass/native_tls_hook/storage_crypto_audit/flag_secure_bypass/socket_traffic_tap 与 iOS 模板) / mobile_rpc_sign / mobile_ipc_probe(含 service/auto_fuzz)。")
-		b.WriteString(" 此外 http_request 支持 mobile_sign_method 自动调用活跃 Frida RPC 为接口测试重签参数；无视系统代理的流量可通过 enable_transparent 或 native_tls_hook 直接接入流量库。")
+		b.WriteString("\n已绑定真机/模拟器动态工具：mobile_device_status / mobile_app_ctrl(含 sandbox_audit/logcat_audit/static_audit/extract_session/save_snapshot/reset_snapshot/list_snapshots) / mobile_proxy_ctrl(含 enable_transparent/set_scope_filter) / mobile_ui_explore(含 dump/tap_node/input_node/inspect_screen/screen_graph/action_traces/request_human_assist/screenshot/auto_crawl) / mobile_frida_hook / mobile_rpc_sign / mobile_ipc_probe(含 service/auto_fuzz)。")
+		b.WriteString(" 此外 http_request(session=<account_label>, mobile_sign_method=...) 会自动注入 extract_session 保存的移动端认证 Header/Cookie 并按需调用 Frida RPC 签名。")
 	}
 	return b.String()
 }

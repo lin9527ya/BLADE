@@ -287,3 +287,150 @@ func normalizeMobileProxyMode(m string) string {
 		return "usb_reverse"
 	}
 }
+
+// MobileAssistRequest records an asynchronous non-blocking human-in-the-loop assist ticket
+// raised by a mobile worker (e.g. SMS OTP, slider captcha, biometric/KYC gate).
+type MobileAssistRequest struct {
+	ID             int64      `json:"id"`
+	TaskID         int64      `json:"task_id"`
+	IntentID       int64      `json:"intent_id,omitempty"`
+	DeviceSerial   string     `json:"device_serial"`
+	Reason         string     `json:"reason"`
+	ScreenHash     string     `json:"screen_hash,omitempty"`
+	Screenshot     string     `json:"screenshot,omitempty"`
+	AccountLabel   string     `json:"account_label,omitempty"`
+	Status         string     `json:"status"` // pending | resolved | dismissed
+	ResolutionNote string     `json:"resolution_note,omitempty"`
+	SnapshotName   string     `json:"snapshot_name,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`
+}
+
+// CreateMobileAssistRequest inserts a new pending mobile HITL assist ticket.
+func (d *DB) CreateMobileAssistRequest(req MobileAssistRequest) (MobileAssistRequest, error) {
+	if d == nil || req.TaskID <= 0 {
+		return MobileAssistRequest{}, fmt.Errorf("invalid task id %d", req.TaskID)
+	}
+	req.Reason = strings.TrimSpace(req.Reason)
+	if req.Reason == "" {
+		return MobileAssistRequest{}, fmt.Errorf("assist reason required")
+	}
+	if req.Status == "" {
+		req.Status = "pending"
+	}
+	err := d.QueryRow(`
+INSERT INTO mobile_assist_requests
+  (task_id, intent_id, device_serial, reason, screen_hash, screenshot, account_label, status)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+RETURNING id, created_at`,
+		req.TaskID, req.IntentID, strings.TrimSpace(req.DeviceSerial), req.Reason,
+		strings.TrimSpace(req.ScreenHash), strings.TrimSpace(req.Screenshot),
+		strings.TrimSpace(req.AccountLabel), req.Status,
+	).Scan(&req.ID, &req.CreatedAt)
+	return req, err
+}
+
+// ListMobileAssistRequests lists mobile HITL assist requests for a task (newest first).
+func (d *DB) ListMobileAssistRequests(taskID int64, statusFilter string) ([]MobileAssistRequest, error) {
+	if d == nil || taskID <= 0 {
+		return nil, nil
+	}
+	statusFilter = strings.ToLower(strings.TrimSpace(statusFilter))
+	var rows *Rows
+	var err error
+	if statusFilter != "" {
+		rows, err = d.Query(`
+SELECT id, task_id, intent_id, device_serial, reason, screen_hash, screenshot, account_label,
+       status, resolution_note, snapshot_name, created_at, resolved_at
+FROM mobile_assist_requests
+WHERE task_id=$1 AND status=$2
+ORDER BY created_at DESC, id DESC LIMIT 50`, taskID, statusFilter)
+	} else {
+		rows, err = d.Query(`
+SELECT id, task_id, intent_id, device_serial, reason, screen_hash, screenshot, account_label,
+       status, resolution_note, snapshot_name, created_at, resolved_at
+FROM mobile_assist_requests
+WHERE task_id=$1
+ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, created_at DESC, id DESC LIMIT 50`, taskID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MobileAssistRequest
+	for rows.Next() {
+		var r MobileAssistRequest
+		var resolved sql.NullTime
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.IntentID, &r.DeviceSerial, &r.Reason, &r.ScreenHash,
+			&r.Screenshot, &r.AccountLabel, &r.Status, &r.ResolutionNote, &r.SnapshotName, &r.CreatedAt, &resolved); err != nil {
+			return nil, err
+		}
+		if resolved.Valid {
+			ts := resolved.Time
+			r.ResolvedAt = &ts
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GetMobileAssistRequest loads a single mobile assist request belonging to taskID.
+func (d *DB) GetMobileAssistRequest(taskID, assistID int64) (MobileAssistRequest, error) {
+	var r MobileAssistRequest
+	if d == nil || taskID <= 0 || assistID <= 0 {
+		return r, sql.ErrNoRows
+	}
+	var resolved sql.NullTime
+	err := d.QueryRow(`
+SELECT id, task_id, intent_id, device_serial, reason, screen_hash, screenshot, account_label,
+       status, resolution_note, snapshot_name, created_at, resolved_at
+FROM mobile_assist_requests
+WHERE task_id=$1 AND id=$2`, taskID, assistID).Scan(
+		&r.ID, &r.TaskID, &r.IntentID, &r.DeviceSerial, &r.Reason, &r.ScreenHash,
+		&r.Screenshot, &r.AccountLabel, &r.Status, &r.ResolutionNote, &r.SnapshotName, &r.CreatedAt, &resolved,
+	)
+	if resolved.Valid {
+		ts := resolved.Time
+		r.ResolvedAt = &ts
+	}
+	return r, err
+}
+
+// ResolveMobileAssistRequest marks a mobile assist ticket resolved or dismissed.
+func (d *DB) ResolveMobileAssistRequest(taskID, assistID int64, status, note, snapshotName string) (MobileAssistRequest, error) {
+	var r MobileAssistRequest
+	if d == nil || taskID <= 0 || assistID <= 0 {
+		return r, fmt.Errorf("invalid task/assist id")
+	}
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st != "resolved" && st != "dismissed" {
+		st = "resolved"
+	}
+	var resolved sql.NullTime
+	err := d.QueryRow(`
+UPDATE mobile_assist_requests
+SET status=$3, resolution_note=$4, snapshot_name=CASE WHEN $5<>'' THEN $5 ELSE snapshot_name END, resolved_at=now()
+WHERE task_id=$1 AND id=$2
+RETURNING id, task_id, intent_id, device_serial, reason, screen_hash, screenshot, account_label,
+          status, resolution_note, snapshot_name, created_at, resolved_at`,
+		taskID, assistID, st, strings.TrimSpace(note), strings.TrimSpace(snapshotName),
+	).Scan(
+		&r.ID, &r.TaskID, &r.IntentID, &r.DeviceSerial, &r.Reason, &r.ScreenHash,
+		&r.Screenshot, &r.AccountLabel, &r.Status, &r.ResolutionNote, &r.SnapshotName, &r.CreatedAt, &resolved,
+	)
+	if resolved.Valid {
+		ts := resolved.Time
+		r.ResolvedAt = &ts
+	}
+	return r, err
+}
+
+// CountPendingMobileAssists returns the number of unresolved mobile HITL requests for taskID.
+func (d *DB) CountPendingMobileAssists(taskID int64) int {
+	if d == nil || taskID <= 0 {
+		return 0
+	}
+	var n int
+	_ = d.QueryRow(`SELECT COUNT(*) FROM mobile_assist_requests WHERE task_id=$1 AND status='pending'`, taskID).Scan(&n)
+	return n
+}

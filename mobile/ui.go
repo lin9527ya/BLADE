@@ -115,26 +115,34 @@ func (m *Manager) UIDump(ctx context.Context, serial string) (*UIDumpResult, err
 	}
 	elems, trunc := ParseUIHierarchyXML([]byte(rawOut), 120)
 	topOut, _, _, _ := m.runADBDevice(ctx, serial, "shell", `dumpsys activity activities 2>/dev/null | grep -m1 -E 'mResumedActivity|topResumedActivity'`)
+	fgPkg, fgAct := parseForegroundComponent(topOut)
 	return &UIDumpResult{
-		Serial:        serial,
-		ElementCount:  len(elems),
-		Elements:      elems,
-		RawTruncated:  trunc,
-		ForegroundPkg: parseForegroundPkg(topOut),
+		Serial:             serial,
+		ElementCount:       len(elems),
+		Elements:           elems,
+		RawTruncated:       trunc,
+		ForegroundPkg:      fgPkg,
+		ForegroundActivity: fgAct,
 	}, nil
 }
 
 func parseForegroundPkg(raw string) string {
+	pkg, _ := parseForegroundComponent(raw)
+	return pkg
+}
+
+func parseForegroundComponent(raw string) (string, string) {
 	for _, field := range strings.Fields(raw) {
 		if strings.Contains(field, "/") && !strings.HasPrefix(field, "/") {
 			parts := strings.SplitN(field, "/", 2)
 			pkg := strings.TrimPrefix(parts[0], "u0")
 			if rePkgName.MatchString(pkg) {
-				return pkg
+				act := strings.TrimRight(parts[1], "},")
+				return pkg, act
 			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // Screenshot captures a PNG screen snapshot from the connected Android device.
@@ -172,6 +180,33 @@ func (m *Manager) PerformUIAction(ctx context.Context, serial string, req UIActi
 			return "", fmt.Errorf("invalid tap coordinates (%d,%d)", req.X, req.Y)
 		}
 		args = []string{"shell", "input", "tap", strconv.Itoa(req.X), strconv.Itoa(req.Y)}
+	case "tap_node", "input_node":
+		dump, err := m.UIDump(ctx, serial)
+		if err != nil {
+			return "", fmt.Errorf("%s requires UIDump: %w", req.Action, err)
+		}
+		el, desc, err := ResolveUIElement(dump.Elements, req)
+		if err != nil {
+			return "", err
+		}
+		if el.CenterX <= 0 && el.CenterY <= 0 {
+			return "", fmt.Errorf("resolved element %s has zero coordinates (%s)", desc, el.Bounds)
+		}
+		out, stderr, code, tapErr := m.runADBDevice(ctx, serial, "shell", "input", "tap", strconv.Itoa(el.CenterX), strconv.Itoa(el.CenterY))
+		if tapErr != nil || code != 0 {
+			return strings.TrimSpace(out + " " + stderr), fmt.Errorf("adb tap on %s failed: %s %s (%v)", desc, out, stderr, tapErr)
+		}
+		if strings.EqualFold(strings.TrimSpace(req.Action), "input_node") {
+			if req.Text == "" {
+				return "", fmt.Errorf("text required for input_node action")
+			}
+			out2, stderr2, code2, inErr := m.runADBDevice(ctx, serial, "shell", "input", "text", escapeADBInputText(req.Text))
+			if inErr != nil || code2 != 0 {
+				return strings.TrimSpace(out2 + " " + stderr2), fmt.Errorf("adb input text on %s failed: %s %s (%v)", desc, out2, stderr2, inErr)
+			}
+			return fmt.Sprintf("input_node %s at (%d,%d)", desc, el.CenterX, el.CenterY), nil
+		}
+		return fmt.Sprintf("tap_node %s at (%d,%d)", desc, el.CenterX, el.CenterY), nil
 	case "input", "text":
 		if req.Text == "" {
 			return "", fmt.Errorf("text required for input action")

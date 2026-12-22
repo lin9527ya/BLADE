@@ -4785,6 +4785,65 @@ export interface DecompileAuditReport {
   sign_candidates?: DecompiledSignCandidate[];
 }
 
+export interface MobileScreenGraphSummary {
+  total_screens: number;
+  total_edges: number;
+  unexplored_targets: number;
+  current_hash?: string;
+  loop_warning?: string;
+  frontier_screens?: string[];
+}
+
+export interface MobileActionTraceTrafficRef {
+  id: string;
+  method: string;
+  host: string;
+  path: string;
+  status: number;
+  duration_ms?: number;
+}
+
+export interface MobileActionTrace {
+  action_id: string;
+  intent_id?: number;
+  timestamp: string;
+  screen_before?: string;
+  screen_after?: string;
+  action: string;
+  action_summary: string;
+  traffic_ids?: string[];
+  traffic_refs?: MobileActionTraceTrafficRef[];
+  new_endpoints?: string[];
+  storage_delta_summary?: string;
+  loop_warning?: string;
+}
+
+export interface MobileSnapshotInfo {
+  name: string;
+  mode: "avd" | "sandbox_tar" | string;
+  serial: string;
+  package?: string;
+  path?: string;
+  size_bytes?: number;
+  created_at?: string;
+}
+
+export interface MobileAssistRequest {
+  id: number;
+  task_id: number;
+  intent_id?: number;
+  device_serial: string;
+  reason: string;
+  screen_hash?: string;
+  screenshot?: string;
+  account_label?: string;
+  status: "pending" | "resolved" | "dismissed" | string;
+  resolution_note?: string;
+  snapshot_name?: string;
+  created_at: string;
+  resolved_at?: string;
+}
+
 export interface TaskMobileState {
   pending_samples?: AppUploadItem[];
   manual_source_review?: boolean;
@@ -4802,6 +4861,11 @@ export interface TaskMobileState {
   frida_sessions?: FridaSession[];
   pinning_alerts?: PinningAlert[];
   scope_hosts?: string[];
+  scope_filter_mode?: "off" | "tag_noise" | "bypass_mitm" | string;
+  snapshot_mode?: "avd" | "sandbox_tar" | string;
+  saved_sessions?: string[];
+  screen_graph_summary?: MobileScreenGraphSummary;
+  assists?: MobileAssistRequest[];
   setup_info?: MobileSetupInfo;
 }
 

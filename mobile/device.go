@@ -37,10 +37,11 @@ type Manager struct {
 	adbSocket    string
 	runner       ADBRunner
 	iosRunner    ADBRunner
-	deviceLocks  map[string]int64  // serial -> taskID (exclusive reservation)
-	origProxy    map[string]string // serial -> previous global http_proxy
-	activeProxy  map[string]string // serial -> mode (usb_reverse | lan)
-	reversePorts map[string]int    // serial -> remote tcp port reversed via adb reverse
+	deviceLocks  map[string]int64         // serial -> taskID (exclusive reservation)
+	deviceOpSem  map[string]chan struct{} // serial -> 1-slot semaphore for serializing UI/snapshot ops
+	origProxy    map[string]string        // serial -> previous global http_proxy
+	activeProxy  map[string]string        // serial -> mode (usb_reverse | lan)
+	reversePorts map[string]int           // serial -> remote tcp port reversed via adb reverse
 	fridaMu      sync.Mutex
 	fridaSess    map[string]*fridaSessionHandle
 	fridaByTask  map[int64]string // taskID -> latest active session ID
@@ -68,6 +69,7 @@ func NewManager(adbSocket string) *Manager {
 		adbSocket:    adbSocket,
 		runner:       defaultCommandRunner,
 		deviceLocks:  make(map[string]int64),
+		deviceOpSem:  make(map[string]chan struct{}),
 		origProxy:    make(map[string]string),
 		activeProxy:  make(map[string]string),
 		reversePorts: make(map[string]int),
@@ -121,6 +123,71 @@ func (m *Manager) runADBDevice(ctx context.Context, serial string, args ...strin
 	}
 	full := append([]string{"-s", serial}, args...)
 	return m.runADB(ctx, full...)
+}
+
+// WithDeviceLock serializes interactive UI/snapshot operations against the same mobile device
+// so concurrent blackboard workers cannot interleave taps or state transitions on one phone.
+// Waits up to 15s (or ctx deadline, whichever is shorter).
+func (m *Manager) WithDeviceLock(ctx context.Context, serial string, fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	if m == nil || strings.TrimSpace(serial) == "" {
+		return fn()
+	}
+	m.mu.Lock()
+	if m.deviceOpSem == nil {
+		m.deviceOpSem = make(map[string]chan struct{})
+	}
+	sem, ok := m.deviceOpSem[serial]
+	if !ok {
+		sem = make(chan struct{}, 1)
+		m.deviceOpSem[serial] = sem
+	}
+	m.mu.Unlock()
+
+	waitCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+		return fn()
+	case <-waitCtx.Done():
+		return fmt.Errorf("device %s is busy with another UI/snapshot operation (%v)", serial, waitCtx.Err())
+	}
+}
+
+// QuickPrefsFingerprint returns a lightweight map of shared_prefs filenames to size+mtime for
+// before/after storage-delta checks on rooted devices. Best-effort: returns nil if unrooted.
+func (m *Manager) QuickPrefsFingerprint(ctx context.Context, serial, pkg string) map[string]string {
+	if m == nil || ValidateDeviceSerial(serial) != nil || ValidatePackageName(pkg) != nil {
+		return nil
+	}
+	script := fmt.Sprintf(`if [ -d /data/data/%s/shared_prefs ]; then
+  for f in /data/data/%s/shared_prefs/*.xml; do
+    [ -f "$f" ] || continue
+    SZ=$(wc -c < "$f" 2>/dev/null || echo 0)
+    MT=$(stat -c '%%Y' "$f" 2>/dev/null || echo 0)
+    echo "$(basename "$f")|$SZ|$MT"
+  done
+fi
+`, pkg, pkg)
+	out, _, code, err := m.runRootShell(ctx, serial, script)
+	if err != nil || code != 0 {
+		return nil
+	}
+	res := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		parts := strings.SplitN(strings.TrimSpace(line), "|", 3)
+		if len(parts) == 3 && parts[0] != "" {
+			res[parts[0]] = parts[1] + "@" + parts[2]
+		}
+	}
+	return res
 }
 
 // ValidateDeviceSerial rejects malformed or shell-unsafe ADB serial identifiers.

@@ -3074,6 +3074,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       frida_sessions: [],
       pinning_alerts: [],
       scope_hosts: [],
+      scope_filter_mode: "tag_noise",
+      snapshot_mode: "",
+      saved_sessions: [],
+      screen_graph_summary: { total_screens: 0, total_edges: 0, unexplored_targets: 0 },
+      assists: [],
       setup_info: {
         enabled: false,
         usb_reverse_cmd: "adb reverse tcp:9899 tcp:9899",
@@ -3136,7 +3141,42 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "extract-session" && m === "POST") {
     const label = typeof b.account_label === "string" ? b.account_label : "";
-    return { ok: true, account_label: label, count: 0, extracted: [] };
+    return { ok: true, account_label: label, session_name: label || "mobile_default", count: 0, extracted: [] };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "screen-graph" && m === "GET") {
+    return { summary: { total_screens: 0, total_edges: 0, unexplored_targets: 0 }, graph: { screens: {}, edges: [] } };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "action-traces" && m === "GET") {
+    return { traces: [] };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "snapshots" && seg.length === 4 && m === "GET") {
+    return { mode: "sandbox_tar", snapshots: [] };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "snapshots" && seg.length === 4 && m === "POST") {
+    const name = typeof b.name === "string" && b.name ? b.name : "baseline";
+    return { ok: true, snapshot: { name, mode: "sandbox_tar", serial: "mock-usb" } };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "snapshots" && seg[4] === "reset" && m === "POST") {
+    const name = typeof b.name === "string" ? b.name : "baseline";
+    return { ok: true, restored: name, mode: "sandbox_tar" };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "assists" && seg.length === 4 && m === "GET") {
+    return { assists: [] };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "assists" && seg[5] === "resolve" && m === "POST") {
+    return {
+      ok: true,
+      assist: {
+        id: Number(seg[4]) || 1,
+        task_id: Number(seg[1]) || 1,
+        device_serial: "mock-usb",
+        reason: "mock assist",
+        status: typeof b.status === "string" ? b.status : "resolved",
+        created_at: new Date().toISOString(),
+      },
+      extracted_count: 0,
+      woken_intents: [],
+    };
   }
 
   if (path === "/verification-ledger" && m === "GET") {

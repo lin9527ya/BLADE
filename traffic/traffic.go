@@ -192,12 +192,15 @@ type Traffic struct {
 	upstreamErrMu sync.RWMutex
 	onUpstreamErr func(proxyURL string, err error)
 	// Mobile proxy source tracking & TLS certificate pinning telemetry.
-	mobileAddrMu  sync.RWMutex
-	mobileAddrs   map[string]struct{}
-	flowSrcMu     sync.Mutex
-	flowSrc       map[*mproxy.Flow]flowSrcEntry
-	pinningMu     sync.Mutex
-	pinningAlerts map[string]*PinningAlert
+	mobileAddrMu     sync.RWMutex
+	mobileAddrs      map[string]struct{}
+	flowSrcMu        sync.Mutex
+	flowSrc          map[*mproxy.Flow]flowSrcEntry
+	pinningMu        sync.Mutex
+	pinningAlerts    map[string]*PinningAlert
+	mobileScopeMu    sync.RWMutex
+	mobileScopeMode  string // off | tag_noise | bypass_mitm
+	mobileScopeHosts []string
 }
 
 type flowSrcEntry struct {
@@ -270,7 +273,11 @@ func Open(dir, addr string) (*Traffic, error) {
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
-		return !t.isPassthrough(hostOnly(req.Host))
+		h := hostOnly(req.Host)
+		if t.isPassthrough(h) || t.shouldBypassMobileHost(h) {
+			return false
+		}
+		return true
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
@@ -960,7 +967,7 @@ func (t *Traffic) record(f *mproxy.Flow) {
 
 	src := t.flowSource(f)
 	noise := 0
-	if IsNoiseHost(host) {
+	if t.isMobileExchangeNoise(host, src) {
 		noise = 1
 	}
 

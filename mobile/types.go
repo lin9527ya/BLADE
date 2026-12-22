@@ -202,25 +202,36 @@ type UIElement struct {
 
 // UIDumpResult contains a compact parsed UI tree for an Android screen.
 type UIDumpResult struct {
-	Serial        string      `json:"serial"`
-	ForegroundPkg string      `json:"foreground_pkg,omitempty"`
-	ElementCount  int         `json:"element_count"`
-	Elements      []UIElement `json:"elements"`
-	RawTruncated  bool        `json:"raw_truncated,omitempty"`
+	Serial             string      `json:"serial"`
+	ForegroundPkg      string      `json:"foreground_pkg,omitempty"`
+	ForegroundActivity string      `json:"foreground_activity,omitempty"`
+	ElementCount       int         `json:"element_count"`
+	Elements           []UIElement `json:"elements"`
+	RawTruncated       bool        `json:"raw_truncated,omitempty"`
 }
 
 // UIActionRequest triggers a UI automation event on a bound Android device.
 type UIActionRequest struct {
-	Action   string `json:"action"` // tap | input | swipe | back | home | keyevent | launch | deeplink | force_stop
-	X        int    `json:"x,omitempty"`
-	Y        int    `json:"y,omitempty"`
-	X2       int    `json:"x2,omitempty"`
-	Y2       int    `json:"y2,omitempty"`
-	Text     string `json:"text,omitempty"`
-	KeyCode  int    `json:"key_code,omitempty"`
-	Package  string `json:"package,omitempty"`
-	Activity string `json:"activity,omitempty"`
-	URI      string `json:"uri,omitempty"`
+	Action            string `json:"action"` // tap | tap_node | input | input_node | swipe | back | home | keyevent | launch | deeplink | force_stop
+	X                 int    `json:"x,omitempty"`
+	Y                 int    `json:"y,omitempty"`
+	X2                int    `json:"x2,omitempty"`
+	Y2                int    `json:"y2,omitempty"`
+	Text              string `json:"text,omitempty"`
+	KeyCode           int    `json:"key_code,omitempty"`
+	Package           string `json:"package,omitempty"`
+	Activity          string `json:"activity,omitempty"`
+	URI               string `json:"uri,omitempty"`
+	NodeIndex         *int   `json:"node_index,omitempty"`
+	ResourceID        string `json:"resource_id,omitempty"`
+	TextMatch         string `json:"text_match,omitempty"`
+	ContentDesc       string `json:"content_desc,omitempty"`
+	Question          string `json:"question,omitempty"`
+	AnnotateSoM       *bool  `json:"annotate_som,omitempty"`
+	CheckStorageDelta bool   `json:"check_storage_delta,omitempty"`
+	AccountLabel      string `json:"account_label,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	IntentID          int64  `json:"intent_id,omitempty"`
 }
 
 // FridaScriptSpec describes a built-in standardized Frida assessment hook module.
@@ -359,4 +370,115 @@ type UICrawlResult struct {
 	UniqueScreensVisited int             `json:"unique_screens_visited"`
 	TrafficDelta         int64           `json:"traffic_delta,omitempty"`
 	Screens              []CrawledScreen `json:"screens"`
+}
+
+// CompactUIElement is a low-token semantic summary of a single interactive or informative UI widget.
+type CompactUIElement struct {
+	Index      int    `json:"index"`
+	Class      string `json:"class"`
+	Label      string `json:"label,omitempty"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Clickable  bool   `json:"clickable,omitempty"`
+	Editable   bool   `json:"editable,omitempty"`
+	Password   bool   `json:"password,omitempty"`
+	Visited    bool   `json:"visited,omitempty"`
+	CenterX    int    `json:"center_x"`
+	CenterY    int    `json:"center_y"`
+}
+
+// CompactUIView is the pruned UI representation returned to LLM agents alongside sparse-UI hints.
+type CompactUIView struct {
+	ScreenHash         string             `json:"screen_hash"`
+	ForegroundPkg      string             `json:"foreground_pkg,omitempty"`
+	ForegroundActivity string             `json:"foreground_activity,omitempty"`
+	InteractiveCount   int                `json:"interactive_count"`
+	SparseWarning      bool               `json:"sparse_warning,omitempty"`
+	SparseHint         string             `json:"sparse_hint,omitempty"`
+	Elements           []CompactUIElement `json:"elements"`
+	FormattedText      string             `json:"formatted_text"`
+}
+
+// ScreenEdge captures a directed UI transition between two normalized screen hashes.
+type ScreenEdge struct {
+	FromHash     string    `json:"from_hash"`
+	Action       string    `json:"action"`
+	TargetLabel  string    `json:"target_label,omitempty"`
+	ToHash       string    `json:"to_hash"`
+	TrafficCount int       `json:"traffic_count,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// ScreenNode represents a deduplicated logical screen inside the persistent Screen State Graph.
+type ScreenNode struct {
+	ScreenHash         string       `json:"screen_hash"`
+	ForegroundPkg      string       `json:"foreground_pkg,omitempty"`
+	ForegroundActivity string       `json:"foreground_activity,omitempty"`
+	TitleSummary       string       `json:"title_summary,omitempty"`
+	InteractiveCount   int          `json:"interactive_count"`
+	AllTargets         []string     `json:"all_targets,omitempty"`
+	VisitedTargets     []string     `json:"visited_targets,omitempty"`
+	ShortestPath       []ScreenEdge `json:"shortest_path,omitempty"`
+	ScreenshotPath     string       `json:"screenshot_path,omitempty"`
+	HitCount           int          `json:"hit_count"`
+	FirstSeenAt        time.Time    `json:"first_seen_at"`
+	LastSeenAt         time.Time    `json:"last_seen_at"`
+}
+
+// ScreenGraphState is the persisted per-task mobile UI state machine graph.
+type ScreenGraphState struct {
+	TaskID       int64                  `json:"task_id,omitempty"`
+	PackageName  string                 `json:"package_name,omitempty"`
+	CurrentHash  string                 `json:"current_hash,omitempty"`
+	HomeHash     string                 `json:"home_hash,omitempty"`
+	Screens      map[string]*ScreenNode `json:"screens"`
+	Edges        []ScreenEdge           `json:"edges,omitempty"`
+	RecentHashes []string               `json:"recent_hashes,omitempty"`
+	UpdatedAt    time.Time              `json:"updated_at"`
+}
+
+// ScreenGraphSummary is a compact read-only projection injected into planner/worker dynamic prompts.
+type ScreenGraphSummary struct {
+	TotalScreens      int      `json:"total_screens"`
+	TotalEdges        int      `json:"total_edges"`
+	UnexploredTargets int      `json:"unexplored_targets"`
+	CurrentHash       string   `json:"current_hash,omitempty"`
+	LoopWarning       string   `json:"loop_warning,omitempty"`
+	FrontierScreens   []string `json:"frontier_screens,omitempty"`
+}
+
+// ActionTraceTrafficRef is a lightweight summary of an HTTP exchange causally tied to a UI action.
+type ActionTraceTrafficRef struct {
+	ID       string `json:"id"`
+	Method   string `json:"method"`
+	Host     string `json:"host"`
+	Path     string `json:"path"`
+	Status   int    `json:"status"`
+	Duration int64  `json:"duration_ms,omitempty"`
+}
+
+// ActionTraceRecord binds a UI action to its screen transition, triggered HTTP traffic, and optional local storage delta.
+type ActionTraceRecord struct {
+	ActionID            string                  `json:"action_id"`
+	IntentID            int64                   `json:"intent_id,omitempty"`
+	Timestamp           time.Time               `json:"timestamp"`
+	ScreenBefore        string                  `json:"screen_before,omitempty"`
+	ScreenAfter         string                  `json:"screen_after,omitempty"`
+	Action              string                  `json:"action"`
+	ActionSummary       string                  `json:"action_summary"`
+	TrafficIDs          []string                `json:"traffic_ids,omitempty"`
+	TrafficRefs         []ActionTraceTrafficRef `json:"traffic_refs,omitempty"`
+	NewEndpoints        []string                `json:"new_endpoints,omitempty"`
+	StorageDeltaSummary string                  `json:"storage_delta_summary,omitempty"`
+	LoopWarning         string                  `json:"loop_warning,omitempty"`
+}
+
+// SnapshotInfo describes an AVD emulator snapshot or a rooted device app-sandbox tarball snapshot.
+type SnapshotInfo struct {
+	Name      string    `json:"name"`
+	Mode      string    `json:"mode"` // avd | sandbox_tar
+	Serial    string    `json:"serial"`
+	Package   string    `json:"package,omitempty"`
+	Path      string    `json:"path,omitempty"`
+	SizeBytes int64     `json:"size_bytes,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }

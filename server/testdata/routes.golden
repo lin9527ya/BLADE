@@ -264,11 +264,15 @@ GET /api/tasks/{id}/intercept-rules	server.(*Server).taskInterceptListRules-fm
 GET /api/tasks/{id}/leads	server.(*Server).taskLeadTraces-fm
 GET /api/tasks/{id}/llm/preview	server.(*Server).taskModelPreview-fm
 GET /api/tasks/{id}/llm/resolution	server.(*Server).taskLLMResolutionHandler-fm
+GET /api/tasks/{id}/mobile/action-traces	server.(*Server).getTaskMobileActionTraces-fm
+GET /api/tasks/{id}/mobile/assists	server.(*Server).listTaskMobileAssists-fm
 GET /api/tasks/{id}/mobile/logcat	server.(*Server).getTaskMobileLogcat-fm
 GET /api/tasks/{id}/mobile/reports	server.(*Server).mobileReports-fm
 GET /api/tasks/{id}/mobile/sandbox	server.(*Server).browseTaskMobileSandbox-fm
 GET /api/tasks/{id}/mobile/screen	server.(*Server).getTaskMobileScreen-fm
+GET /api/tasks/{id}/mobile/screen-graph	server.(*Server).getTaskMobileScreenGraph-fm
 GET /api/tasks/{id}/mobile/screenshots/{name}	server.(*Server).getTaskMobileScreenshot-fm
+GET /api/tasks/{id}/mobile/snapshots	server.(*Server).listTaskMobileSnapshots-fm
 GET /api/tasks/{id}/mobile/state	server.(*Server).getTaskMobileState-fm
 GET /api/tasks/{id}/planner-state	server.(*Server).taskPlannerState-fm
 GET /api/tasks/{id}/planner/status	server.(*Server).plannerChatStatus-fm
@@ -505,6 +509,7 @@ POST /api/tasks/{id}/intents/{iid}/rerun	server.(*Server).rerunIntent-fm
 POST /api/tasks/{id}/intents/{iid}/side-questions	server.(*Server).registerSideRoutes.func1
 POST /api/tasks/{id}/intercept-rules	server.(*Server).taskInterceptCreateRule-fm
 POST /api/tasks/{id}/intercept-rules/{rid}/toggle	server.(*Server).taskInterceptToggleRule-fm
+POST /api/tasks/{id}/mobile/assists/{assistId}/resolve	server.(*Server).resolveTaskMobileAssist-fm
 POST /api/tasks/{id}/mobile/bind	server.(*Server).bindTaskMobileDevice-fm
 POST /api/tasks/{id}/mobile/ca-push	server.(*Server).pushTaskMobileCA-fm
 POST /api/tasks/{id}/mobile/decompile-audit	server.(*Server).handleTaskMobileDecompileAudit-fm
@@ -519,6 +524,8 @@ POST /api/tasks/{id}/mobile/ipc-probe	server.(*Server).runTaskMobileIPCProbe-fm
 POST /api/tasks/{id}/mobile/proxy	server.(*Server).toggleTaskMobileProxy-fm
 POST /api/tasks/{id}/mobile/samples/register	server.(*Server).retryMobileRegistration-fm
 POST /api/tasks/{id}/mobile/scope-approve	server.(*Server).approveTaskMobileScope-fm
+POST /api/tasks/{id}/mobile/snapshots	server.(*Server).saveTaskMobileSnapshot-fm
+POST /api/tasks/{id}/mobile/snapshots/reset	server.(*Server).resetTaskMobileSnapshot-fm
 POST /api/tasks/{id}/mobile/static-audit	server.(*Server).handleTaskMobileStaticAudit-fm
 POST /api/tasks/{id}/mobile/storage-audit	server.(*Server).runTaskMobileStorageAudit-fm
 POST /api/tasks/{id}/mobile/ui	server.(*Server).runTaskMobileUI-fm

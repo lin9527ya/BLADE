@@ -359,3 +359,56 @@ func TestMobileProxyStripsInternalHeaderAndNeutralCA(t *testing.T) {
 		t.Fatalf("req_head retained stripped internal header:\n%s", reqHead)
 	}
 }
+
+func TestTrafficListSinceAndMobileScopeFilter(t *testing.T) {
+	tr, err := Open(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer tr.Close()
+
+	// Configure scope filter in bypass_mitm mode with api.target.test as authorized scope.
+	if err := tr.SetMobileScopeHosts([]string{"*.target.test", "https://auth.target.test:8443"}, "bypass_mitm"); err != nil {
+		t.Fatalf("SetMobileScopeHosts: %v", err)
+	}
+	mode, hosts := tr.MobileScopeFilter()
+	if mode != "bypass_mitm" || len(hosts) != 2 {
+		t.Fatalf("unexpected MobileScopeFilter: mode=%s hosts=%v", mode, hosts)
+	}
+
+	// Known 3rd-party SDK noise outside scope -> bypass MITM & noise=true.
+	if !tr.shouldBypassMobileHost("xmpush.xiaomi.com") {
+		t.Fatal("expected known SDK noise host to bypass MITM in bypass_mitm mode")
+	}
+	if !tr.isMobileExchangeNoise("xmpush.xiaomi.com", "mobile") {
+		t.Fatal("expected SDK host to be tagged noise")
+	}
+	// Out-of-scope non-SDK host -> still MITM-captured (not bypassed), but tagged noise for mobile.
+	if tr.shouldBypassMobileHost("cdn.other-vendor.com") {
+		t.Fatal("non-SDK unknown host must not be MITM-bypassed silently")
+	}
+	if !tr.isMobileExchangeNoise("cdn.other-vendor.com", "mobile") {
+		t.Fatal("out-of-scope mobile host should be tagged noise when scope hosts configured")
+	}
+	// In-scope business host -> never bypassed, never noise.
+	if tr.shouldBypassMobileHost("api.target.test") || tr.isMobileExchangeNoise("api.target.test", "mobile") {
+		t.Fatal("in-scope host must never be bypassed or marked noise")
+	}
+
+	// Record synthetic exchanges and verify ListSince returns causal window cleanly.
+	t0 := time.Now().Unix() - 1
+	tr.recordSyntheticExchange("api.target.test", "POST", "/v1/order", "https://api.target.test/v1/order", 200, "application/json", "mobile", "POST /v1/order HTTP/1.1\r\nHost: api.target.test\r\n\r\n", []byte("{}"), "HTTP/1.1 200 OK\r\n\r\n", []byte(`{"ok":true}`))
+	tr.recordSyntheticExchange("cdn.other-vendor.com", "GET", "/a.js", "https://cdn.other-vendor.com/a.js", 200, "application/javascript", "mobile", "GET /a.js HTTP/1.1\r\nHost: cdn.other-vendor.com\r\n\r\n", nil, "HTTP/1.1 200 OK\r\n\r\n", []byte("var x=1;"))
+
+	cleanRows, err := tr.ListSince(t0, "mobile", true, 20)
+	if err != nil {
+		t.Fatalf("ListSince excludeNoise: %v", err)
+	}
+	if len(cleanRows) != 1 || cleanRows[0].Host != "api.target.test" {
+		t.Fatalf("expected only in-scope non-noise exchange api.target.test, got %+v", cleanRows)
+	}
+	allRows, err := tr.ListSince(t0, "mobile", false, 20)
+	if err != nil || len(allRows) != 2 {
+		t.Fatalf("expected 2 total mobile exchanges, got %d err=%v", len(allRows), err)
+	}
+}

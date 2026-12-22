@@ -396,9 +396,13 @@ func (s *Server) prepareTaskMobileSamples(t *Task, draftPaths, extraHosts []stri
 		}
 	}
 
-	// Emit a structured mobile static summary fact right under origin so Planner sees it cleanly.
+	// Emit a compact cold/hot-separated mobile static summary fact under origin:
+	// full manifest JSON is spilled to tasks/<id>/mobile_audit/static_manifest.json so large
+	// manifests never bloat the blackboard context window on turn 1.
 	if primaryMeta != nil && t.Store != nil {
 		manRaw, _ := json.Marshal(primaryMeta)
+		taskDir := filepath.Join(s.m.dir, "tasks", strconv.FormatInt(taskID, 10))
+		artifactPath := spillStaticManifestToDisk(taskDir, manRaw)
 		highCount, medCount := 0, 0
 		var topTitles []string
 		for _, sf := range primaryMeta.StaticFindings {
@@ -415,15 +419,47 @@ func (s *Server) prepareTaskMobileSamples(t *Task, draftPaths, extraHosts []stri
 				}
 			}
 		}
+		clipSlice := func(in []string, n int) []string {
+			if len(in) <= n {
+				return in
+			}
+			return in[:n]
+		}
 		summary := fmt.Sprintf("移动样本预解析完成：%s (%s v%s)，签名=%v，原生库=%d，SAST 发现高=%d/中=%d，框架=%v，壳=%v，候选域名=%v，DeepLink=%v",
 			primaryMeta.PackageName, primaryMeta.Platform, primaryMeta.VersionName,
 			primaryMeta.SignatureSchemes, len(primaryMeta.NativeBinaries), highCount, medCount,
-			primaryMeta.Frameworks, primaryMeta.Packers, primaryMeta.CandidateDomains, primaryMeta.URLSchemes)
+			primaryMeta.Frameworks, primaryMeta.Packers, clipSlice(primaryMeta.CandidateDomains, 8), clipSlice(primaryMeta.URLSchemes, 8))
+		var topExported []string
+		for _, comp := range primaryMeta.ExportedComponents {
+			if len(topExported) >= 10 {
+				break
+			}
+			topExported = append(topExported, comp.Type+":"+comp.Name)
+		}
+		compactDetail, _ := json.Marshal(map[string]any{
+			"package_name":            primaryMeta.PackageName,
+			"platform":                primaryMeta.Platform,
+			"version_name":            primaryMeta.VersionName,
+			"sha256":                  primaryMeta.SHA256,
+			"debuggable":              primaryMeta.Debuggable,
+			"signature_schemes":       primaryMeta.SignatureSchemes,
+			"frameworks":              primaryMeta.Frameworks,
+			"packers":                 primaryMeta.Packers,
+			"exported_component_cnt":  len(primaryMeta.ExportedComponents),
+			"top_exported_components": topExported,
+			"top_url_schemes":         clipSlice(primaryMeta.URLSchemes, 8),
+			"top_candidate_domains":   clipSlice(primaryMeta.CandidateDomains, 10),
+			"native_binary_count":     len(primaryMeta.NativeBinaries),
+			"static_finding_high":     highCount,
+			"static_finding_medium":   medCount,
+			"artifact_path":           artifactPath,
+		})
 		_, _ = t.Store.AddLinkedNode(db.KindFact, map[string]any{
-			"summary":  summary,
-			"detail":   string(manRaw),
-			"category": "mobile_manifest",
-			"sample":   primaryMeta.SamplePath,
+			"summary":       summary,
+			"detail":        string(compactDetail),
+			"artifact_path": artifactPath,
+			"category":      "mobile_manifest",
+			"sample":        primaryMeta.SamplePath,
 		}, 0, "confirmed", "system", nil, beginFact, db.RelYields)
 		if len(topTitles) > 0 {
 			_, _ = t.Store.AddLinkedNode(db.KindFact, map[string]any{

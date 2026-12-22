@@ -718,6 +718,15 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 	if strings.TrimSpace(a.BodyJSON) != "" {
 		body = a.BodyJSON
 	}
+	// Load optional per-host auth headers saved alongside the named session jar
+	// (e.g. mobile Bearer/Token headers extracted via extract_session / HITL resolve).
+	// Explicit headers in a.Headers always take precedence.
+	var sessionHdrs map[string]string
+	if strings.TrimSpace(a.Session) != "" {
+		if root := t.taskRootDir(); root != "" {
+			sessionHdrs = LoadSessionHeadersForHost(root, a.Session, u.Hostname())
+		}
+	}
 	// Optional Frida RPC request auto-signing middleware when testing mobile APIs with signatures.
 	if signMethod := strings.TrimSpace(a.MobileSignMethod); signMethod != "" {
 		if Mobile == nil {
@@ -729,6 +738,9 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 			tid = t.taskID
 		}
 		hdrMap := map[string]string{}
+		for k, v := range sessionHdrs {
+			hdrMap[k] = v
+		}
 		for _, kv := range parseHeaderLines(a.Headers) {
 			hdrMap[kv[0]] = kv[1]
 		}
@@ -785,6 +797,21 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 			continue
 		}
 		customHeaders[strings.ToLower(kv[0])] = true
+	}
+	// Inject saved session auth headers (for mobile token sessions) unless explicitly overridden.
+	if len(sessionHdrs) > 0 {
+		for k, v := range sessionHdrs {
+			kl := strings.ToLower(strings.TrimSpace(k))
+			if kl == "" || kl == "host" || customHeaders[kl] {
+				continue
+			}
+			// If Cookie jar already owns Cookie and session header is Cookie, only apply when no jar cookies exist.
+			if kl == "cookie" && jar != nil && len(jar.Cookies(u)) > 0 {
+				continue
+			}
+			req.Header.Set(k, v)
+			customHeaders[kl] = true
+		}
 	}
 	lowPath := strings.ToLower(u.Path)
 	apiStyle := a.BodyJSON != "" ||

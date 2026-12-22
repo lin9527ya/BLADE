@@ -37,12 +37,14 @@ import {
 import type {
   AppUploadItem,
   FridaScriptSpec,
+  MobileActionTrace,
   MobileDevice,
   MobileIPCFuzzReport,
   MobileIPCProbeResult,
   MobileLogcatAuditReport,
   MobileReportHistory,
   MobileSandboxEntry,
+  MobileSnapshotInfo,
   MobileStorageAuditReport,
   MobileUICrawlResult,
   MobileUIElement,
@@ -142,9 +144,16 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
   const [storageAudit, setStorageAudit] = React.useState<MobileStorageAuditReport | null>(null);
   const [logcatAudit, setLogcatAudit] = React.useState<MobileLogcatAuditReport | null>(null);
 
+  // Snapshots, causal ActionTraces, and async HITL assists
+  const [snapshots, setSnapshots] = React.useState<MobileSnapshotInfo[]>([]);
+  const [snapshotName, setSnapshotName] = React.useState("auth_user_a");
+  const [selectedSnapshot, setSelectedSnapshot] = React.useState("");
+  const [actionTraces, setActionTraces] = React.useState<MobileActionTrace[]>([]);
+  const [assistNote, setAssistNote] = React.useState("");
+
   const refreshState = React.useCallback(async () => {
     try {
-      const [st, devRes, sc] = await Promise.all([
+      const [st, devRes, sc, traceRes, snapRes] = await Promise.all([
         api.taskMobileState(taskId, true),
         api.mobileDevices().catch(() => ({
           devices: [] as MobileDevice[],
@@ -152,11 +161,19 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
           ios_warning: "",
         })),
         api.fridaScripts().catch(() => []),
+        api.taskMobileActionTraces(taskId, 12).catch(() => ({ traces: [] as MobileActionTrace[] })),
+        api.taskMobileSnapshots(taskId).catch(() => ({ mode: "", snapshots: [] as MobileSnapshotInfo[] })),
       ]);
       setState(st);
       setDevices(devRes.devices ?? []);
       setAdbWarn([devRes.adb_warning, devRes.ios_warning].filter(Boolean).join(" · "));
       setScripts(sc);
+      setActionTraces(traceRes.traces ?? []);
+      setSnapshots(snapRes.snapshots ?? []);
+      if (snapRes.snapshots?.length) {
+        const firstSnap = snapRes.snapshots[0].name;
+        setSelectedSnapshot((prev) => prev || firstSnap);
+      }
       if (st.mobile_device_id) {
         setSelectedSerial(st.mobile_device_id);
       } else if (!selectedSerial && devRes.devices?.length) {
@@ -268,6 +285,7 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
     ? (activeAudit?.manifest_meta ?? latestManifest)
     : (latestManifest ?? activeAudit?.manifest_meta);
   const bound = state?.bound_device;
+  const pendingAssists = (state?.assists ?? []).filter((a) => a.status === "pending");
   const scopeSet = new Set((state?.scope_hosts ?? []).map((h) => h.toLowerCase()));
   const displayedCheckedDomains = (manifest?.candidate_domains ?? []).filter(
     (domain) => checkedDomains.includes(domain) && !scopeSet.has(domain.toLowerCase()),
@@ -279,6 +297,93 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
 
   return (
     <div className="grid gap-4 lg:grid-cols-12">
+      {/* Pending Async HITL Assist Banner (non-blocking: API workers keep running in parallel) */}
+      {pendingAssists.length > 0 && (
+        <div className="grid gap-2 lg:col-span-12">
+          {pendingAssists.map((assist) => (
+            <Card key={assist.id} className="border-amber-500/60 bg-amber-500/5">
+              <CardContent className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  {assist.screenshot && (
+                    <a
+                      href={api.taskMobileScreenshotUrl(taskId, assist.screenshot)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="shrink-0 overflow-hidden rounded border bg-black/5"
+                    >
+                      <img
+                        src={api.taskMobileScreenshotUrl(taskId, assist.screenshot)}
+                        alt={`assist-${assist.id}`}
+                        className="h-20 w-12 object-cover"
+                      />
+                    </a>
+                  )}
+                  <div className="grid gap-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-amber-700 dark:text-amber-300">
+                      <ShieldAlertIcon className="size-4" />
+                      <span>需要人工协助 #{assist.id}（非阻塞：其余无头 API 探索仍在并行推进）</span>
+                      {assist.account_label && <Badge variant="outline">账号: {assist.account_label}</Badge>}
+                    </div>
+                    <div className="text-foreground">{assist.reason}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      请在真机或右侧「实时交互画面」完成验证码/登录后点击完成；系统将自动保存登录快照、提取会话并唤醒黑板中等待该登录态的意图。
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Input
+                    className="h-7 w-40 text-xs"
+                    placeholder="备注（可选）"
+                    value={assistNote}
+                    onChange={(e) => setAssistNote(e.target.value)}
+                  />
+                  <Button
+                    size="xs"
+                    variant="default"
+                    disabled={busy !== ""}
+                    onClick={() =>
+                      void runAction("完成人工协助", async () => {
+                        const res = await api.resolveTaskMobileAssist(taskId, assist.id, {
+                          status: "resolved",
+                          note: assistNote.trim() || "操作者已在移动端完成验证",
+                          account_label: assist.account_label || accountLabel,
+                          save_snapshot: true,
+                          extract_session: true,
+                        });
+                        setAssistNote("");
+                        const parts = [
+                          `协助 #${assist.id} 已完成`,
+                          res.snapshot_name ? `快照=${res.snapshot_name}` : "",
+                          res.session_name ? `会话=${res.session_name}(${res.extracted_count ?? 0}条)` : "",
+                          res.woken_intents?.length ? `已唤醒 ${res.woken_intents.length} 条等待意图` : "",
+                        ].filter(Boolean);
+                        toast.success(parts.join(" · "));
+                        if (res.warnings?.length) toast.info(res.warnings.join("；"));
+                      })
+                    }
+                  >
+                    <CheckCircle2Icon className="size-3.5" />
+                    已完成协助并保存登录基线
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy !== ""}
+                    onClick={() =>
+                      void runAction("忽略协助请求", async () => {
+                        await api.resolveTaskMobileAssist(taskId, assist.id, { status: "dismissed" });
+                        toast.info(`已忽略协助请求 #${assist.id}`);
+                      })
+                    }
+                  >
+                    忽略
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
       {/* Left column: Sample Static Profile & Candidate Scope + Frida + Sandbox */}
       <div className="grid gap-4 lg:col-span-7">
         {/* 1. Package & Static Assessment */}
@@ -1336,6 +1441,91 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
                     一键还原手机代理
                   </Button>
                 </div>
+
+                {/* Scope-aware 3rd-party SDK noise filter */}
+                <div className="mt-1 flex items-center justify-between gap-2 border-t pt-2">
+                  <span className="text-muted-foreground">三方 SDK 流量降噪</span>
+                  <NativeSelect
+                    size="sm"
+                    aria-label="三方 SDK 流量降噪策略"
+                    className="h-7 w-40 text-xs"
+                    value={state?.scope_filter_mode ?? "tag_noise"}
+                    disabled={busy !== ""}
+                    onChange={(e) => {
+                      const mode = e.target.value;
+                      void runAction("切换 SDK 降噪策略", async () => {
+                        const r = await api.toggleTaskMobileProxy(taskId, "set_scope_filter", mode);
+                        toast.success(r.message);
+                      });
+                    }}
+                  >
+                    <NativeSelectOption value="tag_noise">域外标噪（推荐）</NativeSelectOption>
+                    <NativeSelectOption value="bypass_mitm">三方 SDK 透传（不拆 TLS）</NativeSelectOption>
+                    <NativeSelectOption value="off">关闭作用域降噪</NativeSelectOption>
+                  </NativeSelect>
+                </div>
+
+                {/* Device / App Sandbox Snapshot Save & Rollback */}
+                <div className="grid gap-1.5 border-t pt-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium">
+                      登录基线快照 ({state?.snapshot_mode === "avd" ? "AVD 整机快照" : "Root 应用沙箱 tar"})
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">{snapshots.length} 个快照</span>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <Input
+                      className="h-7 flex-1 font-mono text-xs"
+                      placeholder="快照名（如 auth_user_a）"
+                      value={snapshotName}
+                      onChange={(e) => setSnapshotName(e.target.value)}
+                    />
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!snapshotName.trim() || busy !== ""}
+                      onClick={() =>
+                        void runAction("保存快照", async () => {
+                          const r = await api.saveTaskMobileSnapshot(taskId, snapshotName.trim());
+                          setSelectedSnapshot(r.snapshot.name);
+                          toast.success(`已保存快照 ${r.snapshot.name} (${r.snapshot.mode})`);
+                        })
+                      }
+                    >
+                      保存基线
+                    </Button>
+                  </div>
+                  {snapshots.length > 0 && (
+                    <div className="flex gap-1.5">
+                      <NativeSelect
+                        size="sm"
+                        aria-label="选择回滚快照"
+                        className="h-7 flex-1 font-mono text-xs"
+                        value={selectedSnapshot}
+                        onChange={(e) => setSelectedSnapshot(e.target.value)}
+                      >
+                        {snapshots.map((sn) => (
+                          <NativeSelectOption key={sn.name} value={sn.name}>
+                            {sn.name} ({sn.mode})
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        disabled={!selectedSnapshot || busy !== ""}
+                        onClick={() =>
+                          void runAction("回滚快照", async () => {
+                            const r = await api.resetTaskMobileSnapshot(taskId, selectedSnapshot, true);
+                            toast.success(`已回滚至快照 ${r.restored}`);
+                          })
+                        }
+                      >
+                        一键回滚
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </CardContent>
@@ -1443,6 +1633,66 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
               <div className="rounded border bg-muted/20 p-2 font-mono text-[11px]">
                 UI 状态机覆盖：执行 {crawlResult.steps_executed} 步 · 不重复页面 {crawlResult.unique_screens_visited} 个
                 · 新增流量 {crawlResult.traffic_delta ?? 0} 条
+              </div>
+            )}
+
+            {/* Saved A/B Sessions & Persistent Screen Graph / Causal ActionTraces Summary */}
+            {((state?.saved_sessions?.length ?? 0) > 0 ||
+              (state?.screen_graph_summary?.total_screens ?? 0) > 0 ||
+              actionTraces.length > 0) && (
+              <div className="grid gap-2 rounded-md border bg-muted/20 p-2.5">
+                {state?.saved_sessions && state.saved_sessions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-muted-foreground">已桥接无头会话 (http_request session):</span>
+                    {state.saved_sessions.map((sName) => (
+                      <Badge key={sName} variant="secondary" className="font-mono text-[10px]">
+                        {sName}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {state?.screen_graph_summary && state.screen_graph_summary.total_screens > 0 && (
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    持久化状态图：{state.screen_graph_summary.total_screens} 页 ·{" "}
+                    {state.screen_graph_summary.total_edges} 条跳转边 · {state.screen_graph_summary.unexplored_targets}{" "}
+                    个未探交互点
+                    {state.screen_graph_summary.loop_warning ? ` · ⚠ ${state.screen_graph_summary.loop_warning}` : ""}
+                  </div>
+                )}
+                {actionTraces.length > 0 && (
+                  <div className="grid max-h-36 gap-1 overflow-auto">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      最近 UI ↔ HTTP 因果追踪 ({actionTraces.length})
+                    </div>
+                    {actionTraces.slice(0, 6).map((tr) => (
+                      <div
+                        key={tr.action_id}
+                        className="rounded border bg-background/60 px-2 py-1 font-mono text-[10px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium">
+                            [{tr.action}] {tr.action_summary}
+                          </span>
+                          <span className="shrink-0 text-muted-foreground">
+                            {tr.screen_before || "?"} → {tr.screen_after || "?"}
+                          </span>
+                        </div>
+                        {tr.traffic_refs && tr.traffic_refs.length > 0 && (
+                          <div className="mt-0.5 truncate text-muted-foreground">
+                            触发流量 ({tr.traffic_refs.length}):{" "}
+                            {tr.traffic_refs
+                              .slice(0, 3)
+                              .map((r) => `${r.method} ${r.path} [${r.status}]`)
+                              .join(" · ")}
+                          </div>
+                        )}
+                        {tr.storage_delta_summary && (
+                          <div className="mt-0.5 text-amber-600 dark:text-amber-400">{tr.storage_delta_summary}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

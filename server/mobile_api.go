@@ -227,7 +227,20 @@ func (s *Server) taskMobilePromptSummary(taskID int64) (string, bool, bool) {
 		}
 	}
 	if hasDevice {
-		fmt.Fprintf(&b, "- 已绑定测试机: %s (代理模式=%s)\n", cfg.MobileDeviceID, cfg.MobileProxyMode)
+		fmt.Fprintf(&b, "- 已绑定测试机: %s (代理模式=%s, 快照模式=%s)\n", cfg.MobileDeviceID, cfg.MobileProxyMode, mobile.SnapshotMode(cfg.MobileDeviceID))
+	}
+	if sum := s.taskScreenGraph(taskID, cfg.AppPackageName).Summary(); sum.TotalScreens > 0 {
+		fmt.Fprintf(&b, "- 持久化 UI 状态图: 已探 %d 页 / %d 条跳转边 / %d 个未探交互点", sum.TotalScreens, sum.TotalEdges, sum.UnexploredTargets)
+		if len(sum.FrontierScreens) > 0 {
+			fmt.Fprintf(&b, " (前沿: %s)", strings.Join(sum.FrontierScreens, ", "))
+		}
+		b.WriteString("\n")
+	}
+	if sessions := s.listTaskSavedSessions(taskID); len(sessions) > 0 {
+		fmt.Fprintf(&b, "- 已落盘移动端会话档案 (可直接用于 http_request(session=...)): %s\n", strings.Join(sessions, ", "))
+	}
+	if pendingAssists := s.m.pg.CountPendingMobileAssists(taskID); pendingAssists > 0 {
+		fmt.Fprintf(&b, "- 待处理人工协助请求: %d 条（非阻塞，等待操作者在移动端工作台完成验证后自动唤醒依赖意图）\n", pendingAssists)
 	}
 	return strings.TrimSpace(b.String()), hasApp, hasDevice
 }
@@ -382,6 +395,12 @@ func (a *mobileBridgeAdapter) ProxyControl(ctx context.Context, taskID int64, ac
 			tr.ClearPinningAlerts()
 		}
 		return "已清空 Pinning 告警缓存", nil
+	case "set_scope_filter":
+		effMode, effHosts, err := a.s.syncTaskMobileScopeFilter(taskID, mode)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("已更新移动端三方 SDK 降噪策略：mode=%s，授权作用域主机=%d 个", effMode, len(effHosts)), nil
 	default:
 		return "", fmt.Errorf("不支持的 mobile_proxy_ctrl action: %q", action)
 	}
@@ -398,47 +417,15 @@ func (a *mobileBridgeAdapter) UIExplore(ctx context.Context, taskID int64, reqJS
 	}
 	var extra struct {
 		SaveName string `json:"save_name"`
+		Limit    int    `json:"limit"`
 	}
 	_ = json.Unmarshal(reqJSON, &extra)
-	mob := a.s.m.Mobile()
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
-	case "dump":
-		dump, err := mob.UIDump(ctx, cfg.MobileDeviceID)
-		if err != nil {
-			return "", err
-		}
-		b, _ := json.Marshal(dump)
-		return string(b), nil
-	case "screenshot":
-		pngBytes, err := mob.Screenshot(ctx, cfg.MobileDeviceID)
-		if err != nil {
-			return "", err
-		}
-		fileName := sanitizeScreenshotName(extra.SaveName)
-		taskDir := filepath.Join(a.s.m.dir, "tasks", strconv.FormatInt(taskID, 10))
-		shotDir := filepath.Join(taskDir, "screenshots")
-		if err := safefs.MkdirAll(shotDir, 0o755); err != nil {
-			return "", err
-		}
-		target := filepath.Join(shotDir, fileName)
-		if err := safefs.WriteFile(target, pngBytes, 0o600); err != nil {
-			return "", err
-		}
-		out := map[string]any{
-			"screenshot_path": filepath.ToSlash(filepath.Join("screenshots", fileName)),
-			"bytes":           len(pngBytes),
-		}
-		if dump, derr := mob.UIDump(ctx, cfg.MobileDeviceID); derr == nil && dump != nil {
-			out["foreground_pkg"] = dump.ForegroundPkg
-			out["element_count"] = dump.ElementCount
-		}
-		b, _ := json.Marshal(out)
-		return string(b), nil
+	res, err := a.s.performTrackedMobileUIAction(ctx, taskID, cfg, req, extra.SaveName, extra.Limit)
+	if err != nil {
+		return "", err
 	}
-	if req.Package == "" {
-		req.Package = cfg.AppPackageName
-	}
-	return mob.PerformUIAction(ctx, cfg.MobileDeviceID, req)
+	b, _ := json.Marshal(res)
+	return string(b), nil
 }
 
 func (a *mobileBridgeAdapter) FridaHook(ctx context.Context, taskID int64, action, pkg, mode, sessionID string, modules []string, customJS string) (string, error) {
@@ -499,15 +486,18 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 		return "", err
 	}
 	var params struct {
-		Package     string `json:"package"`
-		AppID       string `json:"appid"`
-		SamplePath  string `json:"sample_path"`
-		Mode        string `json:"mode"`
-		SkipApktool bool   `json:"skip_apktool"`
-		MaxProbes   int    `json:"max_probes"`
-		MaxSteps    int    `json:"max_steps"`
-		StepDelayMs int    `json:"step_delay_ms"`
-		Lines       int    `json:"lines"`
+		Package      string `json:"package"`
+		AppID        string `json:"appid"`
+		SamplePath   string `json:"sample_path"`
+		Mode         string `json:"mode"`
+		SkipApktool  bool   `json:"skip_apktool"`
+		MaxProbes    int    `json:"max_probes"`
+		MaxSteps     int    `json:"max_steps"`
+		StepDelayMs  int    `json:"step_delay_ms"`
+		Lines        int    `json:"lines"`
+		AccountLabel string `json:"account_label"`
+		Host         string `json:"host"`
+		SnapshotName string `json:"snapshot_name"`
 	}
 	if len(opts) > 0 {
 		_ = json.Unmarshal(opts, &params)
@@ -593,16 +583,84 @@ func (a *mobileBridgeAdapter) Audit(ctx context.Context, taskID int64, kind stri
 			}
 			return 0
 		}
-		rep, err := mob.CrawlUI(ctx, cfg.MobileDeviceID, mobile.UICrawlRequest{
-			Package:     pkg,
-			MaxSteps:    params.MaxSteps,
-			StepDelayMs: params.StepDelayMs,
-			SafeMode:    true,
-		}, trCount)
+		graph := a.s.taskScreenGraph(taskID, pkg)
+		var rep *mobile.UICrawlResult
+		err := mob.WithDeviceLock(ctx, cfg.MobileDeviceID, func() error {
+			var cerr error
+			rep, cerr = mob.CrawlUIWithGraph(ctx, cfg.MobileDeviceID, mobile.UICrawlRequest{
+				Package:     pkg,
+				MaxSteps:    params.MaxSteps,
+				StepDelayMs: params.StepDelayMs,
+				SafeMode:    true,
+			}, trCount, graph)
+			return cerr
+		})
 		if err != nil {
 			return "", err
 		}
-		b, _ := json.Marshal(rep)
+		b, _ := json.Marshal(map[string]any{
+			"crawl":         rep,
+			"graph_summary": graph.Summary(),
+		})
+		return string(b), nil
+	case "extract_session":
+		t, ok := a.s.m.Task(strconv.FormatInt(taskID, 10))
+		if !ok {
+			return "", fmt.Errorf("task %d not found", taskID)
+		}
+		found, sName, sPath, woken, err := a.s.extractTaskMobileSessionCore(t, params.Host, params.AccountLabel)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(map[string]any{
+			"ok":            true,
+			"session_name":  sName,
+			"session_path":  sPath,
+			"count":         len(found),
+			"extracted":     found,
+			"woken_intents": woken,
+		})
+		return string(b), nil
+	case "save_snapshot":
+		if strings.TrimSpace(cfg.MobileDeviceID) == "" {
+			return "", fmt.Errorf("任务 #%d 未绑定移动测试机", taskID)
+		}
+		snapName := strings.TrimSpace(params.SnapshotName)
+		if snapName == "" {
+			snapName = "baseline_" + time.Now().Format("150405")
+		}
+		var info *mobile.SnapshotInfo
+		err := mob.WithDeviceLock(ctx, cfg.MobileDeviceID, func() error {
+			var serr error
+			info, serr = mob.SaveSnapshot(ctx, cfg.MobileDeviceID, pkg, snapName)
+			return serr
+		})
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(map[string]any{"ok": true, "snapshot": info})
+		return string(b), nil
+	case "reset_snapshot":
+		if strings.TrimSpace(cfg.MobileDeviceID) == "" {
+			return "", fmt.Errorf("任务 #%d 未绑定移动测试机", taskID)
+		}
+		err := mob.WithDeviceLock(ctx, cfg.MobileDeviceID, func() error {
+			return mob.ResetSnapshot(ctx, cfg.MobileDeviceID, pkg, params.SnapshotName)
+		})
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(map[string]any{"ok": true, "restored": params.SnapshotName, "mode": mobile.SnapshotMode(cfg.MobileDeviceID)})
+		return string(b), nil
+	case "list_snapshots":
+		if strings.TrimSpace(cfg.MobileDeviceID) == "" {
+			return "", fmt.Errorf("任务 #%d 未绑定移动测试机", taskID)
+		}
+		list, err := mob.ListSnapshots(ctx, cfg.MobileDeviceID, pkg)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(map[string]any{"ok": true, "mode": mobile.SnapshotMode(cfg.MobileDeviceID), "snapshots": list})
 		return string(b), nil
 	default:
 		return "", fmt.Errorf("不支持的移动审计动作 %q", kind)
@@ -678,6 +736,13 @@ func (s *Server) registerMobileRoutes(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/tasks/{id}/mobile/logcat", s.getTaskMobileLogcat)
 	mux.HandleFunc("POST /api/tasks/{id}/mobile/extract-session", s.extractTaskMobileSession)
 	mux.HandleFunc("POST /api/tasks/{id}/mobile/scope-approve", s.approveTaskMobileScope)
+	mux.HandleFunc("GET /api/tasks/{id}/mobile/screen-graph", s.getTaskMobileScreenGraph)
+	mux.HandleFunc("GET /api/tasks/{id}/mobile/action-traces", s.getTaskMobileActionTraces)
+	mux.HandleFunc("GET /api/tasks/{id}/mobile/snapshots", s.listTaskMobileSnapshots)
+	mux.HandleFunc("POST /api/tasks/{id}/mobile/snapshots", s.saveTaskMobileSnapshot)
+	mux.HandleFunc("POST /api/tasks/{id}/mobile/snapshots/reset", s.resetTaskMobileSnapshot)
+	mux.HandleFunc("GET /api/tasks/{id}/mobile/assists", s.listTaskMobileAssists)
+	mux.HandleFunc("POST /api/tasks/{id}/mobile/assists/{assistId}/resolve", s.resolveTaskMobileAssist)
 }
 
 func (s *Server) listMobileDevices(w http.ResponseWriter, r *http.Request) {
@@ -859,6 +924,19 @@ func (s *Server) getTaskMobileState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	screenshots := s.listTaskScreenshots(taskID)
+	graphSummary := s.taskScreenGraph(taskID, cfg.AppPackageName).Summary()
+	assists, _ := s.m.pg.ListMobileAssistRequests(taskID, "")
+	if assists == nil {
+		assists = []db.MobileAssistRequest{}
+	}
+	scopeFilterMode := "tag_noise"
+	if tr := s.m.Traffic(); tr != nil {
+		scopeFilterMode, _ = tr.MobileScopeFilter()
+	}
+	snapshotMode := ""
+	if cfg.MobileDeviceID != "" {
+		snapshotMode = mobile.SnapshotMode(cfg.MobileDeviceID)
+	}
 	writeJSON(w, 200, map[string]any{
 		"task_id":              t.ID,
 		"app_mode":             cfg.AppMode,
@@ -876,6 +954,11 @@ func (s *Server) getTaskMobileState(w http.ResponseWriter, r *http.Request) {
 		"frida_sessions":       s.m.Mobile().ListFridaSessions(taskID),
 		"pinning_alerts":       alerts,
 		"scope_hosts":          scopeHosts,
+		"scope_filter_mode":    scopeFilterMode,
+		"snapshot_mode":        snapshotMode,
+		"saved_sessions":       s.listTaskSavedSessions(taskID),
+		"screen_graph_summary": graphSummary,
+		"assists":              assists,
 		"setup_info":           s.buildMobileSetupInfo(r.Host),
 	})
 }
@@ -980,13 +1063,14 @@ func (s *Server) toggleTaskMobileProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Action string `json:"action"` // enable_usb | enable_lan | disable
+		Action string `json:"action"` // enable_usb | enable_lan | enable_transparent | disable | set_scope_filter
+		Mode   string `json:"mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json")
 		return
 	}
-	msg, err := (&mobileBridgeAdapter{s: s}).ProxyControl(r.Context(), taskID, req.Action, "")
+	msg, err := (&mobileBridgeAdapter{s: s}).ProxyControl(r.Context(), taskID, req.Action, req.Mode)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -1101,7 +1185,12 @@ func (s *Server) runTaskMobileUI(w http.ResponseWriter, r *http.Request) {
 	if req.Package == "" {
 		req.Package = cfg.AppPackageName
 	}
-	msg, err := s.m.Mobile().PerformUIAction(r.Context(), cfg.MobileDeviceID, req)
+	var msg string
+	err := s.m.Mobile().WithDeviceLock(r.Context(), cfg.MobileDeviceID, func() error {
+		var perr error
+		msg, perr = s.m.Mobile().PerformUIAction(r.Context(), cfg.MobileDeviceID, req)
+		return perr
+	})
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -1171,7 +1260,7 @@ func (s *Server) browseTaskMobileSandbox(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-var reHeaderAuthLine = regexp.MustCompile(`(?im)^(?:Authorization|Cookie|X-Auth-Token|X-Token|Token|Access-Token|X-Session-Id):\s*([^\r\n]+)$`)
+var reHeaderAuthLine = regexp.MustCompile(`(?im)^(?:Authorization|Cookie|X-Auth-Token|X-Token|Token|Access-Token|X-Session-Id):\s*([^\r\n]+)\r?$`)
 
 // extractTaskMobileSession inspects recent captured mobile traffic headers and writes verified tokens
 // directly into the task's exploration credential & fact graph for Planner/Worker reuse.
@@ -1187,107 +1276,19 @@ func (s *Server) extractTaskMobileSession(w http.ResponseWriter, r *http.Request
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	accountLabel := normalizeAccountLabel(req.AccountLabel)
-
-	tr := s.m.Traffic()
-	if tr == nil {
-		writeErr(w, 400, "流量录制代理未启用")
-		return
-	}
-	rows, _, err := tr.Page(traffic.PageQuery{
-		Host:         strings.TrimSpace(req.HostFilter),
-		Source:       "mobile",
-		ExcludeNoise: true,
-		RespMin:      -1,
-		RespMax:      -1,
-	}, 0, 40)
+	found, sessionName, sessionPath, woken, err := s.extractTaskMobileSessionCore(t, req.HostFilter, accountLabel)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 400, err.Error())
 		return
-	}
-	// Fall back to recent non-noise exchanges if mobile source filter had none (e.g. adb reverse flows go to loopback as "web").
-	if len(rows) == 0 {
-		rows, _, _ = tr.Page(traffic.PageQuery{
-			Host:         strings.TrimSpace(req.HostFilter),
-			ExcludeNoise: true,
-			RespMin:      -1,
-			RespMax:      -1,
-		}, 0, 25)
-	}
-
-	type extractedCred struct {
-		Host   string `json:"host"`
-		Header string `json:"header"`
-		Value  string `json:"value"`
-		ExID   string `json:"exchange_id"`
-	}
-	seen := map[string]bool{}
-	var found []extractedCred
-	beginFact, _ := t.Store.OriginFactID()
-	for _, ex := range rows {
-		rawReq, _, err := tr.Get(ex.ID)
-		if err != nil {
-			continue
-		}
-		matches := reHeaderAuthLine.FindAllString(rawReq, 10)
-		for _, line := range matches {
-			k, v, has := strings.Cut(line, ":")
-			if !has {
-				continue
-			}
-			key := strings.TrimSpace(k)
-			val := strings.TrimSpace(v)
-			if len(val) < 8 || seen[ex.Host+"\x00"+key+"\x00"+val] {
-				continue
-			}
-			seen[ex.Host+"\x00"+key+"\x00"+val] = true
-			found = append(found, extractedCred{Host: ex.Host, Header: key, Value: val, ExID: ex.ID})
-			ident := key + "@" + ex.Host
-			credSummary := fmt.Sprintf("移动端人工登录提取会话头 %s (%s)", key, ex.Host)
-			if accountLabel != "" {
-				ident = "[" + accountLabel + "] " + ident
-				credSummary = fmt.Sprintf("移动端人工登录[%s]提取会话头 %s (%s)", accountLabel, key, ex.Host)
-			}
-			credPayload := map[string]any{
-				"kind":        "token",
-				"identity":    ident,
-				"secret":      val,
-				"summary":     credSummary,
-				"targets":     []string{ex.Host},
-				"exchange_id": ex.ID,
-			}
-			if accountLabel != "" {
-				credPayload["account_label"] = accountLabel
-			}
-			_, _ = t.Store.AddLinkedNode(db.KindCredential, credPayload, 0, db.StateLootActive, "human", nil, beginFact, db.RelYields)
-			if len(found) >= 12 {
-				break
-			}
-		}
-		if len(found) >= 12 {
-			break
-		}
-	}
-
-	if len(found) > 0 {
-		factSummary := fmt.Sprintf("操作者从移动端提取了 %d 条实时会话凭据，可直接用于后续越权与业务接口测试", len(found))
-		if accountLabel != "" {
-			factSummary = fmt.Sprintf("操作者从移动端（账号：%s）提取了 %d 条实时会话凭据，可用于多账号越权对比测试", accountLabel, len(found))
-		}
-		factPayload := map[string]any{
-			"summary": factSummary,
-			"tokens":  found,
-		}
-		if accountLabel != "" {
-			factPayload["account_label"] = accountLabel
-		}
-		factID, _ := t.Store.AddLinkedNode(db.KindFact, factPayload, 0, "confirmed", "human", nil, beginFact, db.RelYields)
-		t.NotifyFact("credential", 0, factID, factSummary, nil)
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":            true,
 		"account_label": accountLabel,
+		"session_name":  sessionName,
+		"session_path":  sessionPath,
 		"extracted":     found,
 		"count":         len(found),
+		"woken_intents": woken,
 	})
 }
 
@@ -1327,6 +1328,9 @@ func (s *Server) approveTaskMobileScope(w http.ResponseWriter, r *http.Request) 
 				added++
 			}
 		}
+	}
+	if added > 0 {
+		_, _, _ = s.syncTaskMobileScopeFilter(taskID, "")
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "added": added})
 }
@@ -1801,7 +1805,13 @@ func (s *Server) runTaskMobileUICrawl(w http.ResponseWriter, r *http.Request) {
 		}
 		return 0
 	}
-	rep, err := s.m.Mobile().CrawlUI(r.Context(), cfg.MobileDeviceID, req, trCount)
+	graph := s.taskScreenGraph(taskID, req.Package)
+	var rep *mobile.UICrawlResult
+	err := s.m.Mobile().WithDeviceLock(r.Context(), cfg.MobileDeviceID, func() error {
+		var cerr error
+		rep, cerr = s.m.Mobile().CrawlUIWithGraph(r.Context(), cfg.MobileDeviceID, req, trCount, graph)
+		return cerr
+	})
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

@@ -149,6 +149,8 @@ import type {
   MCPTestResult,
   MCPTool,
   MissingSkill,
+  MobileActionTrace,
+  MobileAssistRequest,
   MobileDevice,
   MobileIPCFuzzReport,
   MobileIPCProbeResult,
@@ -156,7 +158,9 @@ import type {
   MobilePackageMetadata,
   MobileReportHistory,
   MobileSandboxEntry,
+  MobileScreenGraphSummary,
   MobileSetupInfo,
+  MobileSnapshotInfo,
   MobileStorageAuditReport,
   MobileUICrawlResult,
   ModelTokenStat,
@@ -3324,8 +3328,11 @@ export const api = {
     post<{ ok: boolean; message: string }>(`/tasks/${encodeURIComponent(taskId)}/mobile/install`, {}),
   pushTaskMobileCA: (taskId: string) =>
     post<{ ok: boolean; message: string }>(`/tasks/${encodeURIComponent(taskId)}/mobile/ca-push`, {}),
-  toggleTaskMobileProxy: (taskId: string, action: "enable_usb" | "enable_transparent" | "enable_lan" | "disable") =>
-    post<{ ok: boolean; message: string }>(`/tasks/${encodeURIComponent(taskId)}/mobile/proxy`, { action }),
+  toggleTaskMobileProxy: (
+    taskId: string,
+    action: "enable_usb" | "enable_transparent" | "enable_lan" | "disable" | "set_scope_filter",
+    mode?: string,
+  ) => post<{ ok: boolean; message: string }>(`/tasks/${encodeURIComponent(taskId)}/mobile/proxy`, { action, mode }),
   runTaskMobileStaticAudit: (taskId: string, samplePath = "", appid?: string) =>
     post<{ ok: boolean; manifest: MobilePackageMetadata }>(`/tasks/${encodeURIComponent(taskId)}/mobile/static-audit`, {
       sample_path: samplePath,
@@ -3404,9 +3411,53 @@ export const api = {
     post<{
       ok: boolean;
       account_label?: string;
+      session_name?: string;
+      session_path?: string;
       count: number;
       extracted: { host: string; header: string; value: string; exchange_id: string }[];
     }>(`/tasks/${encodeURIComponent(taskId)}/mobile/extract-session`, { host, account_label: accountLabel }),
+  taskMobileScreenGraph: (taskId: string) =>
+    get<{ summary: MobileScreenGraphSummary; graph: Record<string, unknown> }>(
+      `/tasks/${encodeURIComponent(taskId)}/mobile/screen-graph`,
+    ),
+  taskMobileActionTraces: (taskId: string, limit = 20) =>
+    get<{ traces: MobileActionTrace[] }>(`/tasks/${encodeURIComponent(taskId)}/mobile/action-traces?limit=${limit}`),
+  taskMobileSnapshots: (taskId: string) =>
+    get<{ mode: string; snapshots: MobileSnapshotInfo[] }>(`/tasks/${encodeURIComponent(taskId)}/mobile/snapshots`),
+  saveTaskMobileSnapshot: (taskId: string, name: string, pkg = "") =>
+    post<{ ok: boolean; snapshot: MobileSnapshotInfo }>(`/tasks/${encodeURIComponent(taskId)}/mobile/snapshots`, {
+      name,
+      package: pkg,
+    }),
+  resetTaskMobileSnapshot: (taskId: string, name: string, relaunch = true, pkg = "") =>
+    post<{ ok: boolean; restored: string; mode: string }>(
+      `/tasks/${encodeURIComponent(taskId)}/mobile/snapshots/reset`,
+      { name, relaunch, package: pkg },
+    ),
+  taskMobileAssists: (taskId: string, status = "") =>
+    get<{ assists: MobileAssistRequest[] }>(
+      `/tasks/${encodeURIComponent(taskId)}/mobile/assists${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ),
+  resolveTaskMobileAssist: (
+    taskId: string,
+    assistId: number,
+    input: {
+      status?: "resolved" | "dismissed";
+      note?: string;
+      account_label?: string;
+      save_snapshot?: boolean;
+      extract_session?: boolean;
+    },
+  ) =>
+    post<{
+      ok: boolean;
+      assist: MobileAssistRequest;
+      snapshot_name?: string;
+      session_name?: string;
+      extracted_count?: number;
+      woken_intents?: number[];
+      warnings?: string[];
+    }>(`/tasks/${encodeURIComponent(taskId)}/mobile/assists/${assistId}/resolve`, input),
   approveTaskMobileScope: (taskId: string, domains: string[]) =>
     post<{ ok: boolean; added: number }>(`/tasks/${encodeURIComponent(taskId)}/mobile/scope-approve`, { domains }),
   trafficMobileSetup: () => get<MobileSetupInfo>(`/traffic/mobile-setup`),

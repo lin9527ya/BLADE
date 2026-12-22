@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	actool "github.com/lin9527ya/Norma/tool"
 
 	"github.com/lin9527ya/blade/db"
-	"os"
-	"path/filepath"
 )
 
 // 凭据复用工具：把「资产上已经登记的凭据」变成「可直接执行的带认证请求」。
@@ -282,12 +285,10 @@ func buildAuthCurl(rawURL, method, body, extraHeader string, e authEntry, prof O
 // 编译期确认 db 包被使用（authEntry 的字段与 db.Asset.Auth 对应）。
 var _ = db.Asset{}
 
-// sessionJarPath 返回任务级 cookie jar 路径（tasks/<id>/shared/sessions/<name>.jar）。
-// 空/无法识别的任务根或非法会话名返回空串。跨意图复用同一任务目录，登录一次即可多处使用。
-// （红队版 v0.7.0 同款实现，随 http_request/session_login 一并下放。）
-func (t *ToolSet) sessionJarPath(name string) string {
+// SanitizeSessionName normalizes a session identifier to [a-zA-Z0-9_-] (max 64 chars).
+func SanitizeSessionName(name string) string {
 	name = strings.TrimSpace(name)
-	if name == "" || t.runDir == "" {
+	if name == "" {
 		return ""
 	}
 	clean := strings.Map(func(r rune) rune {
@@ -298,6 +299,199 @@ func (t *ToolSet) sessionJarPath(name string) string {
 		return -1
 	}, name)
 	if clean == "" || len(clean) > 64 {
+		return ""
+	}
+	return clean
+}
+
+// SessionHeadersPath returns the per-task persistent auth-headers JSON path for a named session
+// (tasks/<id>/shared/sessions/<clean>.headers.json), sibling to the Netscape cookie jar.
+func SessionHeadersPath(taskRoot, name string) string {
+	clean := SanitizeSessionName(name)
+	if clean == "" || strings.TrimSpace(taskRoot) == "" {
+		return ""
+	}
+	return filepath.Join(taskRoot, "shared", "sessions", clean+".headers.json")
+}
+
+// SessionCookieJarPath returns the per-task Netscape cookie jar path for a named session.
+func SessionCookieJarPath(taskRoot, name string) string {
+	clean := SanitizeSessionName(name)
+	if clean == "" || strings.TrimSpace(taskRoot) == "" {
+		return ""
+	}
+	return filepath.Join(taskRoot, "shared", "sessions", clean+".jar")
+}
+
+// SessionHeaderStore persists per-host auth headers (Authorization, X-Auth-Token, Token, etc.)
+// alongside a session's cookie jar so mobile token-based sessions work seamlessly with http_request(session=...).
+type SessionHeaderStore struct {
+	Hosts     map[string]map[string]string `json:"hosts"`
+	UpdatedAt string                       `json:"updated_at"`
+}
+
+// SaveSessionHeaders merges per-host auth headers into tasks/<id>/shared/sessions/<name>.headers.json
+// and syncs any Cookie header pairs into the companion <name>.jar so headless HTTP workers can replay
+// mobile sessions directly via http_request(session="<name>").
+func SaveSessionHeaders(taskRoot, name, host string, headers map[string]string) (string, error) {
+	path := SessionHeadersPath(taskRoot, name)
+	if path == "" {
+		return "", fmt.Errorf("invalid session name %q or task directory", name)
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if i := strings.IndexByte(host, ':'); i > 0 {
+		host = host[:i]
+	}
+	if host == "" {
+		host = "*"
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+
+	var store SessionHeaderStore
+	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+		_ = json.Unmarshal(raw, &store)
+	}
+	if store.Hosts == nil {
+		store.Hosts = make(map[string]map[string]string)
+	}
+	if store.Hosts[host] == nil {
+		store.Hosts[host] = make(map[string]string)
+	}
+
+	var cookiePairs []*http.Cookie
+	for k, v := range headers {
+		k = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(k, "\r", ""), "\n", ""))
+		v = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(v, "\r", ""), "\n", ""))
+		if k == "" || v == "" {
+			continue
+		}
+		if strings.EqualFold(k, "Cookie") {
+			for _, part := range strings.Split(v, ";") {
+				cn, cv, ok := strings.Cut(strings.TrimSpace(part), "=")
+				cn = strings.TrimSpace(cn)
+				cv = strings.TrimSpace(cv)
+				if ok && cn != "" {
+					cookiePairs = append(cookiePairs, &http.Cookie{Name: cn, Value: cv, Path: "/"})
+				}
+			}
+			// Keep Cookie in headers store too in case target uses non-standard cookie formatting.
+		}
+		store.Hosts[host][k] = v
+	}
+	store.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	raw, err := json.MarshalIndent(store, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+
+	if len(cookiePairs) > 0 && host != "*" {
+		if jarPath := SessionCookieJarPath(taskRoot, name); jarPath != "" {
+			jar := newJarStore(jarPath)
+			if u, perr := url.Parse("https://" + host + "/"); perr == nil {
+				jar.SetCookies(u, cookiePairs)
+			}
+		}
+	}
+	return path, nil
+}
+
+// LoadSessionHeadersForHost loads saved per-host auth headers for a session (exact host -> parent domain -> "*").
+func LoadSessionHeadersForHost(taskRoot, name, host string) map[string]string {
+	path := SessionHeadersPath(taskRoot, name)
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var store SessionHeaderStore
+	if json.Unmarshal(raw, &store) != nil || len(store.Hosts) == 0 {
+		return nil
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if i := strings.IndexByte(h, ':'); i > 0 {
+		h = h[:i]
+	}
+	out := make(map[string]string)
+	// Apply wildcard first, then parent domains, then exact host (most specific wins).
+	if wild, ok := store.Hosts["*"]; ok {
+		for k, v := range wild {
+			out[k] = v
+		}
+	}
+	if h != "" {
+		for storedHost, hdrs := range store.Hosts {
+			sh := strings.ToLower(strings.TrimSpace(storedHost))
+			if sh == "" || sh == "*" || sh == h {
+				continue
+			}
+			if strings.HasSuffix(h, "."+sh) {
+				for k, v := range hdrs {
+					out[k] = v
+				}
+			}
+		}
+		if exact, ok := store.Hosts[h]; ok {
+			for k, v := range exact {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
+// ListSavedSessionNames returns sorted session names that have saved jars or header stores under taskRoot.
+func ListSavedSessionNames(taskRoot string) []string {
+	if strings.TrimSpace(taskRoot) == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(taskRoot, "shared", "sessions"))
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		n := e.Name()
+		switch {
+		case strings.HasSuffix(n, ".headers.json"):
+			n = strings.TrimSuffix(n, ".headers.json")
+		case strings.HasSuffix(n, ".jar"):
+			n = strings.TrimSuffix(n, ".jar")
+		default:
+			continue
+		}
+		if n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// sessionJarPath 返回任务级 cookie jar 路径（tasks/<id>/shared/sessions/<name>.jar）。
+// 空/无法识别的任务根或非法会话名返回空串。跨意图复用同一任务目录，登录一次即可多处使用。
+// （红队版 v0.7.0 同款实现，随 http_request/session_login 一并下放。）
+func (t *ToolSet) sessionJarPath(name string) string {
+	if t.runDir == "" {
+		return ""
+	}
+	clean := SanitizeSessionName(name)
+	if clean == "" {
 		return ""
 	}
 	root := t.taskRootDir()

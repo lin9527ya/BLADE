@@ -58,6 +58,167 @@ var mobileNoiseHostSuffixes = []string{
 	"mesu.apple.com",
 	"init.ess.apple.com",
 	"metrics.icloud.com",
+	"igexin.com",
+	"xmpush.xiaomi.com",
+	"tracking.miui.com",
+	"push.heytapmobi.com",
+	"push.vivo.com.cn",
+	"push.hicloud.com",
+	"metrics.data.hicloud.com",
+	"pglstatp-toutiao.com",
+	"snssdk.com",
+	"pangolin-sdk-toutiao.com",
+	"logs.amap.com",
+	"dualstack-logs.amap.com",
+	"hm.baidu.com",
+	"mobads.baidu.com",
+	"gtimg.cn",
+	"beacon.qq.com",
+	"tpns.tencent.com",
+	"rqd.qq.com",
+}
+
+// SetMobileScopeHosts configures scope-aware 3rd-party SDK noise filtering for mobile captures.
+// mode:
+//   - "off": only static IsNoiseHost tagging applies.
+//   - "tag_noise": out-of-scope mobile exchanges are tagged is_noise=1 while still recorded.
+//   - "bypass_mitm": known 3rd-party SDK noise hosts outside scope are transparently tunneled
+//     without TLS MITM interception (reducing noise and preventing SDK pinning crashes), and
+//     other out-of-scope mobile hosts are tagged is_noise=1.
+func (t *Traffic) SetMobileScopeHosts(hosts []string, mode string) error {
+	if t == nil {
+		return fmt.Errorf("traffic proxy disabled")
+	}
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" {
+		m = "tag_noise"
+	}
+	switch m {
+	case "off", "tag_noise", "bypass_mitm":
+	default:
+		return fmt.Errorf("invalid mobile scope filter mode %q (allowed: off | tag_noise | bypass_mitm)", mode)
+	}
+	seen := make(map[string]bool, len(hosts))
+	clean := make([]string, 0, len(hosts))
+	for _, raw := range hosts {
+		h := strings.ToLower(strings.TrimSpace(hostOnly(raw)))
+		h = strings.TrimPrefix(h, "*.")
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		clean = append(clean, h)
+	}
+	sort.Strings(clean)
+	t.mobileScopeMu.Lock()
+	t.mobileScopeMode = m
+	t.mobileScopeHosts = clean
+	t.mobileScopeMu.Unlock()
+	return nil
+}
+
+// MobileScopeFilter returns the active mobile scope filter mode and normalized host allowlist.
+func (t *Traffic) MobileScopeFilter() (mode string, hosts []string) {
+	if t == nil {
+		return "off", nil
+	}
+	t.mobileScopeMu.RLock()
+	defer t.mobileScopeMu.RUnlock()
+	mode = t.mobileScopeMode
+	if mode == "" {
+		mode = "tag_noise"
+	}
+	if len(t.mobileScopeHosts) > 0 {
+		hosts = append([]string(nil), t.mobileScopeHosts...)
+	}
+	return mode, hosts
+}
+
+func hostMatchesScopeList(host string, scopeHosts []string) bool {
+	h := strings.ToLower(strings.TrimSpace(hostOnly(host)))
+	if h == "" || len(scopeHosts) == 0 {
+		return false
+	}
+	for _, s := range scopeHosts {
+		if h == s || strings.HasSuffix(h, "."+s) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Traffic) shouldBypassMobileHost(host string) bool {
+	if t == nil || host == "" {
+		return false
+	}
+	t.mobileScopeMu.RLock()
+	mode := t.mobileScopeMode
+	hosts := t.mobileScopeHosts
+	t.mobileScopeMu.RUnlock()
+	if mode != "bypass_mitm" {
+		return false
+	}
+	if hostMatchesScopeList(host, hosts) {
+		return false
+	}
+	return IsNoiseHost(host)
+}
+
+func (t *Traffic) isMobileExchangeNoise(host, source string) bool {
+	if IsNoiseHost(host) {
+		return true
+	}
+	if t == nil || !strings.EqualFold(source, "mobile") {
+		return false
+	}
+	t.mobileScopeMu.RLock()
+	mode := t.mobileScopeMode
+	hosts := t.mobileScopeHosts
+	t.mobileScopeMu.RUnlock()
+	if mode == "off" || len(hosts) == 0 {
+		return false
+	}
+	return !hostMatchesScopeList(host, hosts)
+}
+
+// ListSince returns exchanges recorded at or after sinceUnix (Unix seconds), ordered oldest-first
+// for causal UI-action -> HTTP-traffic correlation. Uses idx_ex_ts.
+func (t *Traffic) ListSince(sinceUnix int64, sourceFilter string, excludeNoise bool, limit int) ([]ExchangeMeta, error) {
+	if t == nil || t.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 30
+	}
+	where := " WHERE ts >= ?"
+	args := []any{sinceUnix}
+	if sf := strings.TrimSpace(sourceFilter); sf != "" {
+		where += " AND COALESCE(source,'web') = ?"
+		args = append(args, sf)
+	}
+	if excludeNoise {
+		where += " AND COALESCE(is_noise,0) = 0"
+	}
+	args = append(args, limit)
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,req_state,resp_state,req_stored_len,resp_stored_len,COALESCE(source,'web'),COALESCE(is_noise,0),path FROM exchanges` +
+		where + ` ORDER BY ts ASC, id ASC LIMIT ?`
+	rs, err := t.db.Query(sel, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+	var rows []ExchangeMeta
+	for rs.Next() {
+		var m ExchangeMeta
+		var noiseInt int
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType,
+			&m.ReqLen, &m.RespLen, &m.ReqState, &m.RespState, &m.ReqStoredLen, &m.RespStoredLen, &m.Source, &noiseInt, &m.Path); err != nil {
+			return nil, err
+		}
+		m.IsNoise = noiseInt != 0
+		rows = append(rows, m)
+	}
+	return rows, rs.Err()
 }
 
 // IsNoiseHost reports whether host is a well-known mobile OS telemetry/analytics/push host.
@@ -473,7 +634,7 @@ func (t *Traffic) recordSyntheticExchange(host, method, tmpl, urlStr string, sta
 		defer t.retainInflightBlob(respB.hash, -1)
 	}
 	noise := 0
-	if IsNoiseHost(host) {
+	if t.isMobileExchangeNoise(host, src) {
 		noise = 1
 	}
 

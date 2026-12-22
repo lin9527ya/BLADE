@@ -2,8 +2,6 @@ package mobile
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
@@ -378,6 +376,12 @@ func (m *Manager) CaptureLogcatAudit(ctx context.Context, serial, pkg string, li
 
 // CrawlUI performs a bounded state-machine traversal across Android screens using UIDump + safe tap/back.
 func (m *Manager) CrawlUI(ctx context.Context, serial string, req UICrawlRequest, trafficCountFn func() int64) (*UICrawlResult, error) {
+	return m.CrawlUIWithGraph(ctx, serial, req, trafficCountFn, nil)
+}
+
+// CrawlUIWithGraph performs a bounded state-machine traversal across Android screens and persists
+// observed nodes and edges into an optional ScreenGraphStore.
+func (m *Manager) CrawlUIWithGraph(ctx context.Context, serial string, req UICrawlRequest, trafficCountFn func() int64, graph *ScreenGraphStore) (*UICrawlResult, error) {
 	if err := ValidateDeviceSerial(serial); err != nil {
 		return nil, err
 	}
@@ -434,6 +438,9 @@ func (m *Manager) CrawlUI(ctx context.Context, serial string, req UICrawlRequest
 		}
 
 		screenHash := hashUIScreen(dump)
+		if graph != nil {
+			graph.ObserveDump(dump, "")
+		}
 		if !seenScreens[screenHash] {
 			seenScreens[screenHash] = true
 			sampleText := ""
@@ -462,7 +469,7 @@ func (m *Manager) CrawlUI(ctx context.Context, serial string, req UICrawlRequest
 			if isUnsafeUIElement(el) {
 				continue
 			}
-			k := fmt.Sprintf("%s|%s|%d,%d", screenHash, el.ResourceID, el.CenterX, el.CenterY)
+			k := fmt.Sprintf("%s|%s", screenHash, ElementTargetKey(*el))
 			if clickedKeys[k] {
 				continue
 			}
@@ -471,18 +478,31 @@ func (m *Manager) CrawlUI(ctx context.Context, serial string, req UICrawlRequest
 			break
 		}
 
+		var prevTraffic int64
+		if graph != nil && trafficCountFn != nil {
+			prevTraffic = trafficCountFn()
+		}
 		if picked == nil {
 			_, _ = m.PerformUIAction(ctx, serial, UIActionRequest{Action: "back"})
 			result.StepsExecuted++
+			if graph != nil {
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+				}
+				afterDump, _ := m.UIDump(ctx, serial)
+				delta := 0
+				if trafficCountFn != nil {
+					if d := trafficCountFn() - prevTraffic; d > 0 {
+						delta = int(d)
+					}
+				}
+				graph.RecordTransition(dump, "back", "", "back", afterDump, delta, "")
+				continue
+			}
 		} else {
 			clickedKeys[pickKey] = true
-			lbl := picked.Text
-			if lbl == "" {
-				lbl = picked.ContentDesc
-			}
-			if lbl == "" {
-				lbl = picked.ResourceID
-			}
+			lbl := bestElementLabel(*picked)
 			if len(result.Screens) > 0 {
 				last := &result.Screens[len(result.Screens)-1]
 				if last.ClickedLabel == "" {
@@ -491,6 +511,21 @@ func (m *Manager) CrawlUI(ctx context.Context, serial string, req UICrawlRequest
 			}
 			_, _ = m.PerformUIAction(ctx, serial, UIActionRequest{Action: "tap", X: picked.CenterX, Y: picked.CenterY})
 			result.StepsExecuted++
+			if graph != nil {
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+				}
+				afterDump, _ := m.UIDump(ctx, serial)
+				delta := 0
+				if trafficCountFn != nil {
+					if d := trafficCountFn() - prevTraffic; d > 0 {
+						delta = int(d)
+					}
+				}
+				graph.RecordTransition(dump, "tap", ElementTargetKey(*picked), lbl, afterDump, delta, "")
+				continue
+			}
 		}
 
 		select {
@@ -510,17 +545,7 @@ func (m *Manager) CrawlUI(ctx context.Context, serial string, req UICrawlRequest
 }
 
 func hashUIScreen(d *UIDumpResult) string {
-	h := sha1.New()
-	_, _ = h.Write([]byte(d.ForegroundPkg))
-	limit := len(d.Elements)
-	if limit > 30 {
-		limit = 30
-	}
-	for i := 0; i < limit; i++ {
-		el := d.Elements[i]
-		_, _ = fmt.Fprintf(h, "|%s:%s:%s:%d,%d", el.Class, el.ResourceID, el.Text, el.CenterX, el.CenterY)
-	}
-	return hex.EncodeToString(h.Sum(nil))[:12]
+	return NormalizeScreenHash(d)
 }
 
 func isUnsafeUIElement(el *UIElement) bool {
