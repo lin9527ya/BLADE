@@ -10,7 +10,7 @@ import (
 
 func (t *ToolSet) readArtifactOutput() actool.CoreTool {
 	return t.readExpTool("read_artifact",
-		"按内容哈希（output_sha256）读取本任务某次托管执行输出的一小段原文（默认 4KB，上限 16KB，可传 offset 分片）。先看 list_execution_events 返回的 output_sha256/execution_id，再按需取片段，避免把大输出整体拉进上下文。只读，不改变状态。",
+		"按内容哈希（sha256）读取本任务任意已归档大输出（run_execution / Bash / http_request / WebFetch / MCP 溢出产物）的一小段原文（默认 4KB，上限 16KB，可传 offset 分片）。校验文件真实 SHA-256 防篡改，只读，不改变状态。",
 		obj(map[string]any{
 			"sha256": str("执行输出的 SHA-256（64 位十六进制）"),
 			"offset": intp("可选：字节偏移，默认 0"),

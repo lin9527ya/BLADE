@@ -322,6 +322,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.onTaskSettled = func(taskID string) {
 		s.closeHotSessionFor(taskID)
 	}
+	s.engine.SetObserverProjector(s.runFastModelProjector)
 	s.engine.SetBudgetPauseHandler(func(t *Task) error {
 		_, err := s.applyTaskControlWithCause(t, "pause", agent.AbortBudgetExhausted)
 		return err

@@ -1398,6 +1398,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	plannerSID := PlannerSessionID(ts.ID(), contextSeg)
 	ctx = llmpool.WithCacheAffinity(ctx, plannerSID)
+	ctx = WithArtifactArchiver(ctx, ts, taskDir, 0)
 	opts := agentcore.Options{
 		Provider:                p.prov,
 		SystemPrompt:            system,

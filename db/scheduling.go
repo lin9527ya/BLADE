@@ -21,14 +21,15 @@ type ScheduleComponents struct {
 	// while an actionable goal gap exists. Ordinary goal relevance is the
 	// score-only Goal component (soft +40); it must not outrank a P8 explicitly
 	// declared exploration branch.
-	GoalTier      int     `json:"goal_tier"`
-	YieldMomentum float64 `json:"yield_momentum"`
-	Dependency    float64 `json:"dependency"`
-	Restart       float64 `json:"restart"`
-	Congestion    float64 `json:"congestion"`
-	Route         float64 `json:"route"`
-	Aging         float64 `json:"aging"`
-	Retries       float64 `json:"retries"`
+	GoalTier       int     `json:"goal_tier"`
+	YieldMomentum  float64 `json:"yield_momentum"`
+	CostEfficiency float64 `json:"cost_efficiency,omitempty"`
+	Dependency     float64 `json:"dependency"`
+	Restart        float64 `json:"restart"`
+	Congestion     float64 `json:"congestion"`
+	Route          float64 `json:"route"`
+	Aging          float64 `json:"aging"`
+	Retries        float64 `json:"retries"`
 }
 
 type IntentScheduleExplanation struct {
@@ -286,6 +287,102 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 	return out
 }
 
+// TopicAffinityHint describes the route and target assets of the intent most
+// recently finished in a task, used for soft topic-affine routing (KV cache &
+// run-dir warmth) without ever overriding BreadthReserveSlots, GoalGap, or FairWait.
+type TopicAffinityHint struct {
+	Route    string
+	AssetIDs []int64
+}
+
+func topicAffinityMatches(cand *Node, hint TopicAffinityHint) bool {
+	if cand == nil {
+		return false
+	}
+	if hint.Route != "" && cand.Schedule != nil && strings.EqualFold(cand.Schedule.Route, hint.Route) {
+		return true
+	}
+	if len(hint.AssetIDs) == 0 {
+		return false
+	}
+	var p map[string]any
+	if json.Unmarshal(cand.Payload, &p) != nil {
+		return false
+	}
+	candAssets := payloadAssetIDs(p)
+	if len(candAssets) == 0 {
+		return false
+	}
+	want := make(map[int64]bool, len(hint.AssetIDs))
+	for _, id := range hint.AssetIDs {
+		if id > 0 {
+			want[id] = true
+		}
+	}
+	for _, id := range candAssets {
+		if want[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyTopicAffinity softly promotes the highest-ranked candidate matching hint
+// (same route or overlapping asset_ids) when its score is within maxScoreGap of
+// ranked[0]. It strictly yields to breadth_slot_reserve, GoalGap, and FairWait.
+func ApplyTopicAffinity(ranked []*Node, hint TopicAffinityHint, maxScoreGap float64) []*Node {
+	if len(ranked) <= 1 || ranked[0] == nil || ranked[0].Schedule == nil {
+		return ranked
+	}
+	if hint.Route == "" && len(hint.AssetIDs) == 0 {
+		return ranked
+	}
+	if maxScoreGap <= 0 {
+		maxScoreGap = 25
+	}
+	head := ranked[0]
+	// Never override explicit breadth slot reservation, starving goal gaps, or fair wait.
+	if head.Schedule.SelectionReason == "breadth_slot_reserve" ||
+		head.Schedule.FairWait ||
+		head.Schedule.Components.GoalGap > 0 {
+		return ranked
+	}
+	// Head already matches the warm topic — keep it.
+	if topicAffinityMatches(head, hint) {
+		return ranked
+	}
+	pick := -1
+	for i := 1; i < len(ranked); i++ {
+		cand := ranked[i]
+		if cand == nil || cand.Schedule == nil {
+			continue
+		}
+		if cand.Schedule.Components.Dependency < 0 {
+			continue
+		}
+		if head.Schedule.Score-cand.Schedule.Score > maxScoreGap {
+			continue
+		}
+		if topicAffinityMatches(cand, hint) {
+			pick = i
+			break
+		}
+	}
+	if pick < 0 {
+		return ranked
+	}
+	out := make([]*Node, 0, len(ranked))
+	picked := ranked[pick]
+	picked.Schedule.SelectionReason = "topic_affine_routing"
+	out = append(out, picked)
+	for i, n := range ranked {
+		if i != pick {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 func payloadAssetIDs(p map[string]any) []int64 {
 	raw, ok := p["asset_ids"].([]any)
 	if !ok || len(raw) == 0 {
@@ -381,6 +478,9 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		}
 	}
 	c.YieldMomentum = signals.AncestryBonus[n.ID] + signals.RouteMomentum[route]
+	if signals.RouteCostPenalty != nil {
+		c.CostEfficiency = signals.RouteCostPenalty[route]
+	}
 	// While a goal is starving, halve (not zero) the lineage/momentum pull of
 	// drifted unlinked branches: genuine side discoveries keep their upside but
 	// stop outbidding work that serves an open goal.
@@ -405,7 +505,7 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if attempts, ok := p["attempts"].(float64); ok {
 		c.Retries = -attempts * 12
 	}
-	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
+	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.YieldMomentum + c.CostEfficiency + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
 	// Quantize structural value into 100-pt tiers so same-tier FairWait imposes a
 	// strict weak order without ever allowing stale low-priority items to preempt
 	// focused or high-priority deep-exploitation steps. Excess per-route running

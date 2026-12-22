@@ -235,24 +235,41 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
-		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。",
+		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。reproduced/fixed 必须提供本次独立复测观察，推荐同时填齐 baseline_evidence、proof_evidence、control_evidence 三要素。",
 			objSchema(map[string]any{
-				"verdict":  map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
-				"summary":  strParam("本次复测结论摘要"),
-				"evidence": strParam("Markdown：本次实际步骤、观察、对照、结论依据；无法确认则列出已检查内容和阻塞原因"),
+				"verdict":           map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
+				"summary":           strParam("本次复测结论摘要"),
+				"evidence":          strParam("Markdown：本次实际步骤、观察、对照、结论依据；无法确认则列出已检查内容和阻塞原因"),
+				"baseline_evidence": strParam("可选（强烈推荐）：正常对照基线响应（未触发或合法身份下接口的正常行为）"),
+				"proof_evidence":    strParam("可选（强烈推荐）：本次独立复现的最小触发请求与关键回显（或原触发已失效的证据）"),
+				"control_evidence":  strParam("可选（强烈推荐）：负对照证伪（排除 WAF 统一拦截、缓存伪造、空壳 200 或普通报错的反证）"),
 			}, "verdict", "summary", "evidence"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
-					Verdict  string `json:"verdict"`
-					Summary  string `json:"summary"`
-					Evidence string `json:"evidence"`
+					Verdict          string `json:"verdict"`
+					Summary          string `json:"summary"`
+					Evidence         string `json:"evidence"`
+					BaselineEvidence string `json:"baseline_evidence"`
+					ProofEvidence    string `json:"proof_evidence"`
+					ControlEvidence  string `json:"control_evidence"`
 				}
 				if err := json.Unmarshal(in, &a); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence); err != nil {
+				triad := db.RetestTriad{
+					BaselineEvidence: a.BaselineEvidence,
+					ProofEvidence:    a.ProofEvidence,
+					ControlEvidence:  a.ControlEvidence,
+				}
+				triadStatus, warnings, err := s.m.pg.RecordFindingRetestResultWithTriad(
+					ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence, triad, s.retestTriadBlockEnabled())
+				if err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				return jsonResult(map[string]any{"saved": true, "verdict": a.Verdict})
+				out := map[string]any{"saved": true, "verdict": a.Verdict, "triad_status": triadStatus}
+				if len(warnings) > 0 {
+					out["warnings"] = warnings
+				}
+				return jsonResult(out)
 			}),
 	}
 }

@@ -199,6 +199,15 @@ func (s *Server) settingsPayload() map[string]any {
 		"planner_bounded_view":             s.plannerBoundedView(),
 		// 压缩摘要独立模型（0 = 跟随任务链/角色绑定）。
 		"compactor_llm_profile_id": s.compactorLLMProfileID(),
+		// 异步快模型观察者 Projector（复用 compactor_llm_profile_id，默认关；0-Token 确定性 Observer 常开）。
+		"observer_projector_llm_enabled": s.observerProjectorLLMEnabled(),
+		// 漏洞复测三要素独立证伪门禁（warn=默认告警，block=缺项拦截）。
+		"retest_triad_gate_mode": func() string {
+			if s.retestTriadBlockEnabled() {
+				return "block"
+			}
+			return "warn"
+		}(),
 		// 新 high/critical finding 后提示 planner 评估下一跳（非强制意图）。
 		"attack_chain_continuation": s.m.pg.GetBool(settingAttackChainContinuation, true),
 		// 对已确认但无详细报告的 finding 触发 reporter 补写（默认关）。
@@ -473,30 +482,32 @@ type settingsRequest struct {
 	StorageRetentionNoa        *int `json:"storage_retention_noa_days"`
 	StorageRetentionBinary     *int `json:"storage_retention_binary_days"`
 	// 数据库侧保留天数（同一套 0 = 不清理）。改完由后台清理器按日生效。
-	RetentionLLMUsage       *int `json:"storage_retention_llm_usage_days"`
-	RetentionActivity       *int `json:"storage_retention_activity_days"`
-	RetentionServerLogs     *int `json:"storage_retention_server_logs_days"`
-	RetentionLLMRecordBodys *int `json:"storage_retention_llm_record_bodies_days"`
-	RetentionLLMRecords     *int `json:"storage_retention_llm_records_days"`
-	RetentionTraffic        *int `json:"storage_retention_traffic_days"`
-	RetentionToolExecs      *int `json:"storage_retention_tool_executions_days"`
-	RetentionCredAttempts   *int `json:"storage_retention_credential_attempts_days"`
-	RetentionNotifyEvents   *int `json:"storage_retention_notify_events_days"`
-	RetentionConvActivity   *int `json:"storage_retention_conversation_activity_days"`
-	RetentionInterceptPend  *int `json:"storage_retention_intercept_pending_days"`
-	RetentionAuditEvents    *int `json:"storage_retention_audit_events_days"`
-	RetentionBBEventDays    *int `json:"storage_retention_blackboard_events_days"`
-	RetentionBBOpsDays      *int `json:"storage_retention_blackboard_operations_days"`
-	RetentionTaskTimeoutDay *int `json:"storage_retention_task_timeout_events_days"`
-	RetentionAggReqDays     *int `json:"storage_retention_aggregate_requests_days"`
-	RetentionSideQuestions  *int `json:"storage_retention_side_question_sessions_days"`
-	ExecMemoryMB            *int `json:"exec_memory_mb"`
-	ExecMaxProcs            *int `json:"exec_max_procs"`
-	ExecMaxActive           *int `json:"exec_max_active"`
-	ExecMaxAge              *int `json:"exec_max_age_minutes"`
-	MCPMaxConcurrent        *int `json:"mcp_max_concurrent_per_server"`
-	MCPBreakerFails         *int `json:"mcp_breaker_threshold"`
-	MCPBreakerCooldown      *int `json:"mcp_breaker_cooldown_sec"`
+	RetentionLLMUsage       *int    `json:"storage_retention_llm_usage_days"`
+	RetentionActivity       *int    `json:"storage_retention_activity_days"`
+	RetentionServerLogs     *int    `json:"storage_retention_server_logs_days"`
+	RetentionLLMRecordBodys *int    `json:"storage_retention_llm_record_bodies_days"`
+	RetentionLLMRecords     *int    `json:"storage_retention_llm_records_days"`
+	RetentionTraffic        *int    `json:"storage_retention_traffic_days"`
+	RetentionToolExecs      *int    `json:"storage_retention_tool_executions_days"`
+	RetentionCredAttempts   *int    `json:"storage_retention_credential_attempts_days"`
+	RetentionNotifyEvents   *int    `json:"storage_retention_notify_events_days"`
+	RetentionConvActivity   *int    `json:"storage_retention_conversation_activity_days"`
+	RetentionInterceptPend  *int    `json:"storage_retention_intercept_pending_days"`
+	RetentionAuditEvents    *int    `json:"storage_retention_audit_events_days"`
+	RetentionBBEventDays    *int    `json:"storage_retention_blackboard_events_days"`
+	RetentionBBOpsDays      *int    `json:"storage_retention_blackboard_operations_days"`
+	RetentionTaskTimeoutDay *int    `json:"storage_retention_task_timeout_events_days"`
+	RetentionAggReqDays     *int    `json:"storage_retention_aggregate_requests_days"`
+	RetentionSideQuestions  *int    `json:"storage_retention_side_question_sessions_days"`
+	ExecMemoryMB            *int    `json:"exec_memory_mb"`
+	ExecMaxProcs            *int    `json:"exec_max_procs"`
+	ExecMaxActive           *int    `json:"exec_max_active"`
+	ExecMaxAge              *int    `json:"exec_max_age_minutes"`
+	MCPMaxConcurrent        *int    `json:"mcp_max_concurrent_per_server"`
+	MCPBreakerFails         *int    `json:"mcp_breaker_threshold"`
+	MCPBreakerCooldown      *int    `json:"mcp_breaker_cooldown_sec"`
+	ObserverProjectorLLM    *bool   `json:"observer_projector_llm_enabled"`
+	RetestTriadGateMode     *string `json:"retest_triad_gate_mode"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -861,6 +872,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		pending[settingCompactorLLMProfile] = strconv.FormatInt(v, 10)
 		changed = true // cold-node compactor provider is captured in the task bundle
+	}
+	if req.ObserverProjectorLLM != nil {
+		pending[settingObserverProjectorLLM] = strconv.FormatBool(*req.ObserverProjectorLLM)
+	}
+	if req.RetestTriadGateMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.RetestTriadGateMode))
+		if mode != "warn" && mode != "block" {
+			writeErr(w, 400, "retest_triad_gate_mode 只能是 warn 或 block")
+			return
+		}
+		pending[settingRetestTriadGateMode] = mode
 	}
 	if req.AttackChainContinuation != nil {
 		pending[settingAttackChainContinuation] = strconv.FormatBool(*req.AttackChainContinuation)

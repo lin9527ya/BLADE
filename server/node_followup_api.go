@@ -235,6 +235,107 @@ func (s *Server) setIntentTechniques(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "techniques": techs})
 }
 
+// setTaskNodePinned toggles HITL Pin protection on a blackboard node so it is
+// never folded into a cold digest and prioritized during budget trimming.
+func (s *Server) setTaskNodePinned(w http.ResponseWriter, r *http.Request) {
+	if s.pg(w) == nil {
+		return
+	}
+	t := s.taskFromPath(w, r)
+	if t == nil {
+		return
+	}
+	nid, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("nid")), 10, 64)
+	if err != nil || nid <= 0 {
+		writeErr(w, 400, "节点 id 非法")
+		return
+	}
+	var req struct {
+		Pinned bool `json:"pinned"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	node, err := t.Store.GetNode(nid)
+	if err != nil || node == nil {
+		writeErr(w, 404, "节点不存在或不属于该任务")
+		return
+	}
+	if err := t.Store.SetNodePinned(nid, req.Pinned); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "node_id": nid, "pinned": req.Pinned})
+}
+
+// vetoTaskNode performs HITL Veto on a fact or hypothesis node: marks the node
+// dismissed/refuted, reopens goals if sole proof, parks dependent open intents,
+// and actively steers any running workers relying on the vetoed premise.
+func (s *Server) vetoTaskNode(w http.ResponseWriter, r *http.Request) {
+	if s.pg(w) == nil {
+		return
+	}
+	t := s.taskFromPath(w, r)
+	if t == nil {
+		return
+	}
+	nid, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("nid")), 10, 64)
+	if err != nil || nid <= 0 {
+		writeErr(w, 400, "节点 id 非法")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if len([]rune(reason)) > 1000 {
+		writeErr(w, 400, "reason 最多 1000 个字符")
+		return
+	}
+	if reason == "" {
+		reason = "操作者人工证伪（Veto）"
+	}
+	node, err := t.Store.GetNode(nid)
+	if err != nil || node == nil {
+		writeErr(w, 404, "节点不存在或不属于该任务")
+		return
+	}
+	if node.Kind != db.KindFact && node.Kind != db.KindHypothesis {
+		writeErr(w, 400, "Veto 仅支持 fact 或 hypothesis 节点（当前为 "+node.Kind+"）")
+		return
+	}
+	cascade, err := t.Store.VetoNode(nid, reason)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	steered := make([]int64, 0, len(cascade.ImpactedRunning))
+	if len(cascade.ImpactedRunning) > 0 && s.engine != nil {
+		msg := fmt.Sprintf("操作者已人工证伪（Veto）你依赖的前置节点 #%d（理由：%s）。请立刻核对并调整攻击方向，或调用 conclude_intent 止损，不要基于已否决的前提继续探测。", nid, reason)
+		for _, intentID := range cascade.ImpactedRunning {
+			if s.engine.SteerWorkHuman(intentID, msg) == nil {
+				steered = append(steered, intentID)
+			}
+		}
+	}
+	t.Notify()
+	writeJSON(w, 200, map[string]any{
+		"ok":               true,
+		"node_id":          nid,
+		"kind":             node.Kind,
+		"reason":           reason,
+		"reopened_goals":   cascade.ReopenedGoals,
+		"parked_intents":   cascade.ParkedIntents,
+		"steered_intents":  steered,
+		"impacted_running": cascade.ImpactedRunning,
+	})
+}
+
 // taskFromPath 解析 {id} 并取运行中的任务；失败时已写响应。
 func (s *Server) taskFromPath(w http.ResponseWriter, r *http.Request) *Task {
 	id := strings.TrimSpace(r.PathValue("id"))

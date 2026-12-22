@@ -57,65 +57,98 @@ func factHasStructuredAnchor(payload map[string]any) bool {
 	return false
 }
 
+// FactWriteCascade captures the full TMS side effects of inserting a fact or
+// linking an evidence invalidation edge (supersedes/contradicts) in one transaction.
+type FactWriteCascade struct {
+	FactID          int64
+	WokenIntents    []int64
+	ParkedIntents   []int64
+	ReopenedGoals   []int64
+	ImpactedRunning []int64
+}
+
 // AddFactGraph keeps fact, anchors and provenance in one guarded transaction.
 // It discards the woken-intent ids; callers that need to queue wake triggers
-// (agent/worker write paths) use AddFactGraphWake.
+// (agent/worker write paths) use AddFactGraphWake or AddFactGraphCascade.
 func (s *ExplorationStore) AddFactGraph(payload map[string]any, origin string, anchors []int64, intent int64, relations []IntentEdge) (int64, error) {
-	id, _, err := s.AddFactGraphWake(payload, origin, anchors, intent, relations)
-	return id, err
+	res, err := s.AddFactGraphCascade(payload, origin, anchors, intent, relations)
+	return res.FactID, err
 }
 
 // AddFactGraphWake is AddFactGraph plus the ids of waiting intents whose
 // requirements this fact just satisfied. The UPDATE runs in the same transaction
 // as the insert, so a fact can never be visible while its watchers stay asleep.
 func (s *ExplorationStore) AddFactGraphWake(payload map[string]any, origin string, anchors []int64, intent int64, relations []IntentEdge) (int64, []int64, error) {
+	res, err := s.AddFactGraphCascade(payload, origin, anchors, intent, relations)
+	return res.FactID, res.WokenIntents, err
+}
+
+// AddFactGraphCascade writes the fact, anchors, and relations, then runs the
+// complete TMS cascade in the same transaction:
+//  1. RecomputeGoalProofTx on superseded facts (reopens goals whose sole proof was superseded).
+//  2. awakenWaitingTx for waiting intents newly satisfied by this fact.
+//  3. cascadeInvalidatedIntentsTx to park open intents and surface impacted running intents.
+func (s *ExplorationStore) AddFactGraphCascade(payload map[string]any, origin string, anchors []int64, intent int64, relations []IntentEdge) (FactWriteCascade, error) {
+	var out FactWriteCascade
 	if err := validateFactPayloadConfidence(payload); err != nil {
-		return 0, nil, err
+		return out, err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, nil, err
+		return out, err
 	}
 	defer tx.Rollback()
-	sort.Slice(relations, func(i, j int) bool { return relations[i].To < relations[j].To })
-	for _, edge := range relations {
+	rels := append([]IntentEdge(nil), relations...)
+	sort.Slice(rels, func(i, j int) bool { return rels[i].To < rels[j].To })
+	var supersededIDs, invalidatedIDs []int64
+	seenSup, seenInv := map[int64]bool{}, map[int64]bool{}
+	for _, edge := range rels {
 		if edge.Rel != RelContradicts && edge.Rel != RelSupersedes {
-			return 0, nil, fmt.Errorf("unsupported fact relation")
+			return out, fmt.Errorf("unsupported fact relation")
 		}
 		var kind string
 		if err := tx.QueryRow(`SELECT kind FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, edge.To, s.expID).Scan(&kind); err != nil {
-			return 0, nil, err
+			return out, err
 		}
 		if kind != KindFact {
-			return 0, nil, fmt.Errorf("fact relation requires a fact in this exploration")
+			return out, fmt.Errorf("fact relation requires a fact in this exploration")
+		}
+		if edge.Rel == RelSupersedes && !seenSup[edge.To] {
+			seenSup[edge.To] = true
+			supersededIDs = append(supersededIDs, edge.To)
+		}
+		if !seenInv[edge.To] {
+			seenInv[edge.To] = true
+			invalidatedIDs = append(invalidatedIDs, edge.To)
 		}
 	}
 	if intent > 0 {
 		var kind string
 		if err := tx.QueryRow(`SELECT kind FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, intent, s.expID).Scan(&kind); err != nil {
-			return 0, nil, err
+			return out, err
 		}
 		if kind != KindIntent {
-			return 0, nil, fmt.Errorf("fact origin must be an intent")
+			return out, fmt.Errorf("fact origin must be an intent")
 		}
 	}
 	raw, err := marshalNodePayload(KindFact, payload)
 	if err != nil {
-		return 0, nil, err
+		return out, err
 	}
 	var id int64
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin) VALUES($1,'fact',$2,5,'confirmed',$3) RETURNING id`, s.expID, string(raw), origin).Scan(&id); err != nil {
-		return 0, nil, err
+		return out, err
 	}
+	out.FactID = id
 	for _, asset := range anchors {
 		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id,asset_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, asset); err != nil {
-			return 0, nil, err
+			return out, err
 		}
 	}
 	if intent > 0 {
-		relations = append(relations, IntentEdge{From: intent, Rel: RelYields})
+		rels = append(rels, IntentEdge{From: intent, Rel: RelYields})
 	}
-	for _, edge := range relations {
+	for _, edge := range rels {
 		from, to := edge.From, edge.To
 		if from == 0 {
 			from = id
@@ -124,17 +157,50 @@ func (s *ExplorationStore) AddFactGraphWake(payload map[string]any, origin strin
 			to = id
 		}
 		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, s.expID, from, edge.Rel, to); err != nil {
-			return 0, nil, err
+			return out, err
 		}
+	}
+	if len(supersededIDs) > 0 {
+		reopened, err := RecomputeGoalProofTx(tx, s.expID, supersededIDs, "evidence_superseded")
+		if err != nil {
+			return out, err
+		}
+		out.ReopenedGoals = reopened
 	}
 	woken, err := s.awakenWaitingTx(tx)
 	if err != nil {
-		return 0, nil, err
+		return out, err
 	}
+	if len(invalidatedIDs) > 0 {
+		reason := "premise_contested"
+		if len(supersededIDs) > 0 {
+			reason = "premise_superseded"
+		}
+		parked, impacted, err := s.cascadeInvalidatedIntentsTx(tx, invalidatedIDs, reason)
+		if err != nil {
+			return out, err
+		}
+		out.ParkedIntents = parked
+		out.ImpactedRunning = impacted
+		if len(parked) > 0 && len(woken) > 0 {
+			parkedSet := make(map[int64]bool, len(parked))
+			for _, pid := range parked {
+				parkedSet[pid] = true
+			}
+			filtered := woken[:0]
+			for _, wid := range woken {
+				if !parkedSet[wid] {
+					filtered = append(filtered, wid)
+				}
+			}
+			woken = filtered
+		}
+	}
+	out.WokenIntents = woken
 	if err := tx.Commit(); err != nil {
-		return 0, nil, err
+		return out, err
 	}
-	return id, woken, nil
+	return out, nil
 }
 
 // AddLinkedNode keeps a knowledge node, its asset anchors and its single lineage

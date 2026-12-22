@@ -397,7 +397,7 @@ func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, err
 	cgNodes := make([]cgNode, 0, len(nodes))
 	byID := make(map[int64]*db.Node, len(nodes))
 	for _, n := range nodes {
-		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
+		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State, Pinned: nodePayloadPinned(n)})
 		byID[n.ID] = n
 	}
 	cgEdges := make([]cgEdge, 0, len(edges))
@@ -513,6 +513,16 @@ func nodeEvidenceExcerpt(n *db.Node, max int) string {
 		return string(r[:max]) + "…"
 	}
 	return text
+}
+
+func nodePayloadPinned(n *db.Node) bool {
+	if n == nil || len(n.Payload) == 0 {
+		return false
+	}
+	var p struct {
+		Pinned bool `json:"pinned"`
+	}
+	return json.Unmarshal(n.Payload, &p) == nil && p.Pinned
 }
 
 func nodeConfidence(n *db.Node) string {

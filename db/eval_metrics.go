@@ -102,3 +102,32 @@ FROM activity WHERE exploration_id=$1`, s.expID).Scan(&e.InputTokens, &e.OutputT
 	}
 	return e, nil
 }
+
+// TaskEvalDiff compares two TaskEvaluation snapshots (e.g. before vs. after a
+// scheduling/projection change on a recorded benchmark task).
+type TaskEvalDiff struct {
+	CacheHitRateDelta             float64 `json:"cache_hit_rate_delta"`
+	ZeroYieldDoneIntentsDelta     int     `json:"zero_yield_done_intents_delta"`
+	StaleOrContestedFactsDelta    int     `json:"stale_or_contested_facts_delta"`
+	ProofsOnStaleEvidenceDelta    int     `json:"proofs_on_stale_evidence_delta"`
+	FactsObservedUnanchoredDelta  int     `json:"facts_observed_unanchored_delta"`
+	ContradictionsUnresolvedDelta int     `json:"contradictions_unresolved_delta"`
+	TotalTokensDelta              int64   `json:"total_tokens_delta"`
+}
+
+func CompareEvaluations(before, after *TaskEvaluation) TaskEvalDiff {
+	if before == nil || after == nil {
+		return TaskEvalDiff{}
+	}
+	bTok := before.InputTokens + before.OutputTokens + before.CacheReadTokens + before.CacheWriteTokens
+	aTok := after.InputTokens + after.OutputTokens + after.CacheReadTokens + after.CacheWriteTokens
+	return TaskEvalDiff{
+		CacheHitRateDelta:             after.CacheHitRate - before.CacheHitRate,
+		ZeroYieldDoneIntentsDelta:     after.ZeroYieldDoneIntents - before.ZeroYieldDoneIntents,
+		StaleOrContestedFactsDelta:    after.StaleOrContestedFacts - before.StaleOrContestedFacts,
+		ProofsOnStaleEvidenceDelta:    after.ProofsOnStaleEvidence - before.ProofsOnStaleEvidence,
+		FactsObservedUnanchoredDelta:  after.FactsObservedUnanchored - before.FactsObservedUnanchored,
+		ContradictionsUnresolvedDelta: after.ContradictionsUnresolved - before.ContradictionsUnresolved,
+		TotalTokensDelta:              aTok - bTok,
+	}
+}

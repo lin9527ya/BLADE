@@ -19,8 +19,9 @@ type IntentRequirement struct {
 }
 
 type EvidenceSource struct {
-	Type string `json:"type"`
-	ID   int64  `json:"id"`
+	Type   string `json:"type"`
+	ID     int64  `json:"id,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 type EvidenceMetadata struct {
 	ClaimKey      string           `json:"claim_key,omitempty"`
@@ -102,17 +103,45 @@ func (s *ExplorationStore) ValidateEvidenceMetadata(meta *EvidenceMetadata) erro
 		}
 	}
 	for _, ref := range meta.Sources {
-		if ref.ID <= 0 {
-			return fmt.Errorf("证据引用id无效")
-		}
 		var exists bool
 		switch ref.Type {
 		case "activity":
+			if ref.ID <= 0 {
+				return fmt.Errorf("证据引用id无效")
+			}
 			err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity WHERE id=$1 AND exploration_id IN (SELECT exploration_id FROM tasks WHERE exploration_id=$2 AND deleted_at IS NULL UNION SELECT source.exploration_id FROM task_relations rel JOIN tasks current ON current.id=rel.task_id AND current.exploration_id=$2 AND current.deleted_at IS NULL JOIN tasks source ON source.id=rel.source_task_id AND source.deleted_at IS NULL))`, ref.ID, s.expID).Scan(&exists)
 		case "execution":
+			if ref.ID <= 0 {
+				return fmt.Errorf("证据引用id无效")
+			}
 			err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text WHERE e.id=$1 AND t.exploration_id IN (SELECT exploration_id FROM tasks WHERE exploration_id=$2 AND deleted_at IS NULL UNION SELECT source.exploration_id FROM task_relations rel JOIN tasks current ON current.id=rel.task_id AND current.exploration_id=$2 AND current.deleted_at IS NULL JOIN tasks source ON source.id=rel.source_task_id AND source.deleted_at IS NULL))`, ref.ID, s.expID).Scan(&exists)
 		case "finding_binding":
+			if ref.ID <= 0 {
+				return fmt.Errorf("证据引用id无效")
+			}
 			err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_traffic_bindings WHERE id=$1 AND exploration_id IN (SELECT exploration_id FROM tasks WHERE exploration_id=$2 AND deleted_at IS NULL UNION SELECT source.exploration_id FROM task_relations rel JOIN tasks current ON current.id=rel.task_id AND current.exploration_id=$2 AND current.deleted_at IS NULL JOIN tasks source ON source.id=rel.source_task_id AND source.deleted_at IS NULL))`, ref.ID, s.expID).Scan(&exists)
+		case "artifact":
+			sha := strings.ToLower(strings.TrimSpace(ref.SHA256))
+			if len(sha) != 64 {
+				return fmt.Errorf("artifact 证据引用需要 64 位 sha256")
+			}
+			err = s.db.QueryRow(`SELECT EXISTS(
+				SELECT 1 FROM content_artifacts ca
+				WHERE ca.sha256=$1 AND ca.exploration_id IN (
+					SELECT $2::bigint
+					UNION SELECT source.exploration_id FROM task_relations rel
+					JOIN tasks current ON current.id=rel.task_id AND current.exploration_id=$2 AND current.deleted_at IS NULL
+					JOIN tasks source ON source.id=rel.source_task_id AND source.deleted_at IS NULL
+				)
+				UNION ALL
+				SELECT 1 FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
+				WHERE e.output_sha256=$1 AND t.exploration_id IN (
+					SELECT $2::bigint
+					UNION SELECT source.exploration_id FROM task_relations rel
+					JOIN tasks current ON current.id=rel.task_id AND current.exploration_id=$2 AND current.deleted_at IS NULL
+					JOIN tasks source ON source.id=rel.source_task_id AND source.deleted_at IS NULL
+				)
+			)`, sha, s.expID).Scan(&exists)
 		default:
 			return fmt.Errorf("source_refs type无效")
 		}

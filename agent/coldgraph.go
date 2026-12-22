@@ -24,9 +24,10 @@ import (
 
 // cgNode is the minimal node view the cold-graph algorithms need.
 type cgNode struct {
-	ID    int64
-	Kind  string
-	State string
+	ID     int64
+	Kind   string
+	State  string
+	Pinned bool
 }
 
 // cgEdge is one exploration edge (From = parent/upstream, To = child/downstream).
@@ -133,12 +134,14 @@ func (g *coldGraph) hotSet() map[int64]bool {
 
 // structuralCold is the set of foldable nodes that are currently not hot — i.e.
 // settled + blood-inactive (§2 rules 1+2), before the ≥R debounce is applied.
+// Operator-pinned nodes (Pinned=true) are permanently exempt from cold folding.
 func (g *coldGraph) structuralCold(hot map[int64]bool) map[int64]bool {
 	cold := map[int64]bool{}
 	for id, n := range g.nodes {
 		// deleted 意图保留节点与血缘做审计，但不应被压缩进 cold digest 的
 		// 摘要正文——否则规划者丢弃的方向会以摘要形式重新进入上下文。
-		if foldableKind(n.Kind) && n.State != db.StateIntentDeleted && !hot[id] {
+		// pinned 节点由操作者显式锁定，永久跳过冷区折叠。
+		if foldableKind(n.Kind) && n.State != db.StateIntentDeleted && !n.Pinned && !hot[id] {
 			cold[id] = true
 		}
 	}

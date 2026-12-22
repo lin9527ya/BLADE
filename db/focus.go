@@ -732,9 +732,10 @@ GROUP BY LOWER(`+intentRouteSQL+`)`, s.expID)
 
 // IntentDispatchSignals holds bounded runtime scoring signals for candidate ranking.
 type IntentDispatchSignals struct {
-	AncestryBonus  map[int64]float64
-	RouteMomentum  map[string]float64
-	RunningByRoute map[string]int
+	AncestryBonus    map[int64]float64
+	RouteMomentum    map[string]float64
+	RouteCostPenalty map[string]float64
+	RunningByRoute   map[string]int
 	// GoalOpen marks intents with a host-verified link (goal --spawns--> intent
 	// and goal_link_verified != false) to a goal that is still open. Unverified
 	// goal labels are excluded from all goal-derived signals.
@@ -776,6 +777,7 @@ func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]s
 	sig := IntentDispatchSignals{
 		AncestryBonus:      map[int64]float64{},
 		RouteMomentum:      map[string]float64{},
+		RouteCostPenalty:   map[string]float64{},
 		RunningByRoute:     map[string]int{},
 		GoalOpen:           map[int64]bool{},
 		GoalDemand:         map[int64]bool{},
@@ -1065,6 +1067,25 @@ GROUP BY r.route`, s.expID)
 			sig.RouteMomentum[route] = 80
 		}
 		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
+	}
+	// Cost-aware information-gain damping (InfoGain / Cost): routes that have
+	// already spent >= 100k tokens without producing any breakthrough or positive
+	// momentum receive a gentle, capped score penalty (max -30).
+	if costs, cerr := s.RouteCostStats(20); cerr == nil && len(costs) > 0 {
+		for _, c := range costs {
+			if c.Route == "" || sig.RouteMomentum[c.Route] > 0 {
+				continue
+			}
+			totalTokens := c.InputTokens + c.OutputTokens + c.CacheRead + c.CacheWrite
+			if totalTokens < 100_000 {
+				continue
+			}
+			penalty := -float64(totalTokens/50_000) * 5.0
+			if penalty < -30 {
+				penalty = -30
+			}
+			sig.RouteCostPenalty[c.Route] = penalty
+		}
 	}
 	return sig, rrows.Err()
 }

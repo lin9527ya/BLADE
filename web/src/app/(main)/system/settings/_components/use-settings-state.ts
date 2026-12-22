@@ -137,6 +137,20 @@ export function useSettingsState(initialSection?: SectionId) {
   );
   const [llmProfiles, setLlmProfiles] = React.useState<LLMProfile[]>([]);
   const [savingCompactorProfile, setSavingCompactorProfile] = React.useState(false);
+  const [observerProjectorLLM, setObserverProjectorLLM] = useSettingsField(
+    drafts,
+    "observerProjectorLLM",
+    ["observer_projector_llm_enabled"],
+    false,
+  );
+  const [savingObserverProjectorLLM, setSavingObserverProjectorLLM] = React.useState(false);
+  const [retestTriadGateMode, setRetestTriadGateMode] = useSettingsField<"warn" | "block">(
+    drafts,
+    "retestTriadGateMode",
+    ["retest_triad_gate_mode"],
+    "warn",
+  );
+  const [savingRetestTriadGate, setSavingRetestTriadGate] = React.useState(false);
   const [oastEnabled, setOastEnabled] = useSettingsField(drafts, "oastEnabled", ["oast_enabled"], false);
   const [oastTokenSet, setOastTokenSet] = React.useState(false);
   const [oastTokenInput, setOastTokenInput] = useSettingsField(drafts, "oastTokenInput", ["oast_token"], "", true);
@@ -411,6 +425,8 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("emptyReportPatrol", !!s.empty_report_patrol, ticket);
       drafts.applyField("credentialPlaintext", s.credential_plaintext_fidelity !== false, ticket);
       drafts.applyField("compactorProfileID", String(s.compactor_llm_profile_id ?? 0), ticket);
+      drafts.applyField("observerProjectorLLM", !!s.observer_projector_llm_enabled, ticket);
+      drafts.applyField("retestTriadGateMode", s.retest_triad_gate_mode === "block" ? "block" : "warn", ticket);
       drafts.applyField("oastEnabled", !!s.oast_enabled, ticket);
       if (applyReadonly) setOastTokenSet(!!s.oast_token_set);
       drafts.applyField("oastDomain", s.oast_domain || "requestrepo.com", ticket);
@@ -1027,6 +1043,43 @@ export function useSettingsState(initialSection?: SectionId) {
       .finally(() => setSavingCompactorProfile(false));
   };
 
+  const toggleObserverProjectorLLM = (v: boolean) => {
+    setObserverProjectorLLM(v);
+    setSavingObserverProjectorLLM(true);
+    saveSettings({ observer_projector_llm_enabled: v })
+      .then(() => {
+        toast.success(
+          v
+            ? "已开启快模型异步 Projector（复用压缩摘要模型，需先配置独立压缩模型）"
+            : "已关闭快模型异步 Projector（0-Token 确定性 Observer 保持运行）",
+        );
+      })
+      .catch((e) => {
+        setObserverProjectorLLM(!v);
+        toast.error(`保存失败：${(e as Error).message}`);
+      })
+      .finally(() => setSavingObserverProjectorLLM(false));
+  };
+
+  const saveRetestTriadGateMode = (v: "warn" | "block") => {
+    const prev = retestTriadGateMode;
+    setRetestTriadGateMode(v);
+    setSavingRetestTriadGate(true);
+    saveSettings({ retest_triad_gate_mode: v })
+      .then(() => {
+        toast.success(
+          v === "block"
+            ? "复测三要素门禁已切到拦截模式：缺少基线/证明/负对照将拒收"
+            : "复测三要素门禁已切到告警模式（默认）",
+        );
+      })
+      .catch((e) => {
+        setRetestTriadGateMode(prev);
+        toast.error(`保存失败：${(e as Error).message}`);
+      })
+      .finally(() => setSavingRetestTriadGate(false));
+  };
+
   const saveNoiseLevel = (v: string) => {
     const prev = noiseLevel;
     setNoiseLevel(v);
@@ -1556,6 +1609,12 @@ export function useSettingsState(initialSection?: SectionId) {
     llmProfiles,
     savingCompactorProfile,
     saveCompactorProfile,
+    observerProjectorLLM,
+    savingObserverProjectorLLM,
+    toggleObserverProjectorLLM,
+    retestTriadGateMode,
+    savingRetestTriadGate,
+    saveRetestTriadGateMode,
     oastEnabled,
     oastTokenSet,
     noiseLevel,

@@ -128,3 +128,126 @@ WHERE t.exploration_id=$1 AND e.intent_id=$2`, s.expID, intentID).Scan(&sig.Exec
 ) x`, s.expID, intentID).Scan(&sig.MaxSameOutput)
 	return sig, nil
 }
+
+// IntentYieldCount returns how many knowledge nodes (facts, findings, footholds,
+// credentials, artifacts) an intent has yielded so far. Used by the deterministic
+// observer to verify true zero-progress before steering a repeating worker.
+func (s *ExplorationStore) IntentYieldCount(intentID int64) (int, error) {
+	if s == nil || s.db == nil || intentID <= 0 {
+		return 0, nil
+	}
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_edges
+WHERE exploration_id=$1 AND src_id=$2 AND rel='yields'`, s.expID, intentID).Scan(&n)
+	return n, err
+}
+
+// BreakthroughNode is a newly recorded credential, foothold, or human hint
+// anchored to one or more assets, used by the event-driven observer to actively
+// steer sibling running workers operating on those same assets.
+type BreakthroughNode struct {
+	ID         int64
+	Kind       string
+	Summary    string
+	AssetIDs   []int64
+	ProducerID int64
+}
+
+// RecentBreakthroughsAfter returns active credentials, footholds, or human hints
+// created after afterNodeID in this exploration (ascending by id).
+func (s *ExplorationStore) RecentBreakthroughsAfter(afterNodeID int64, limit int) ([]BreakthroughNode, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`SELECT n.id, n.kind,
+  COALESCE(NULLIF(n.payload->>'summary',''), NULLIF(n.payload->>'text',''), ''),
+  COALESCE((SELECT array_agg(a.asset_id ORDER BY a.asset_id) FROM exploration_anchors a WHERE a.node_id=n.id), '{}'::bigint[]),
+  COALESCE((SELECT e.src_id FROM exploration_edges e WHERE e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='yields' ORDER BY e.src_id LIMIT 1), 0)
+FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.id > $2
+  AND (
+    (n.kind IN ('credential','foothold') AND n.state='active')
+    OR (n.kind='hint' AND n.state='active')
+  )
+ORDER BY n.id ASC LIMIT $3`, s.expID, afterNodeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BreakthroughNode
+	for rows.Next() {
+		var b BreakthroughNode
+		if err := rows.Scan(&b.ID, &b.Kind, &b.Summary, &b.AssetIDs, &b.ProducerID); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// RunningIntentsForAssets returns currently running intents anchored to any of
+// assetIDs (via exploration_anchors or payload.asset_ids), excluding excludeIntentID.
+func (s *ExplorationStore) RunningIntentsForAssets(assetIDs []int64, excludeIntentID int64) ([]int64, error) {
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT n.id
+FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='running'
+  AND n.id <> $3
+  AND (
+    EXISTS (SELECT 1 FROM exploration_anchors a WHERE a.node_id=n.id AND a.asset_id=ANY($2::bigint[]))
+    OR (jsonb_typeof(n.payload->'asset_ids')='array' AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(n.payload->'asset_ids') AS elem(v)
+      WHERE elem.v ~ '^[0-9]+$' AND elem.v::bigint = ANY($2::bigint[])
+    ))
+  )
+ORDER BY n.id`, s.expID, assetIDs, excludeIntentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ZeroYieldTerminalIntentsAfter returns recently completed intents that finished
+// with zero yielded facts/findings (candidate inputs for the optional async LLM projector).
+func (s *ExplorationStore) ZeroYieldTerminalIntentsAfter(afterIntentID int64, limit int) ([]int64, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	rows, err := s.db.Query(`SELECT n.id FROM exploration_nodes n
+WHERE n.exploration_id=$1 AND n.kind='intent' AND n.id > $2
+  AND n.state IN ('done','exhausted','blocked')
+  AND COALESCE(n.payload->>'last_outcome','') IN ('','no_output','exhausted')
+  AND NOT EXISTS (SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=n.id AND e.rel='yields')
+  AND (SELECT COUNT(*) FROM activity a WHERE a.exploration_id=$1 AND a.node_id=n.id AND a.kind='tool_use') >= 4
+ORDER BY n.id ASC LIMIT $3`, s.expID, afterIntentID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

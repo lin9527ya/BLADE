@@ -521,6 +521,16 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		if from != *body.Status && db.FindingConfirmedForDisplay(*body.Status) && !db.FindingConfirmedForDisplay(from) {
 			s.notifyFindingConfirmed(id)
 		}
+		if from != *body.Status && (*body.Status == db.FindingRetracted || *body.Status == db.FindingFalsePositive || *body.Status == db.FindingRuledOut) {
+			if f, ferr := s.m.pg.GetFinding(id); ferr == nil && f != nil && f.NodeID != nil && *f.NodeID > 0 {
+				if runningIDs, rerr := s.m.pg.RunningPlaybookValidationIntentsBySourceNode(*f.NodeID); rerr == nil && len(runningIDs) > 0 {
+					steerText := fmt.Sprintf("你正在执行的打法卡片来源漏洞 #%d 已被标为 %s，对应 Playbook 已自动废弃。请立即调用 conclude_intent(outcome=\"negative\") 止损收尾，不要继续基于已作废打法试错。", id, *body.Status)
+					for _, intentID := range runningIDs {
+						_ = s.engine.SteerWork(intentID, steerText)
+					}
+				}
+			}
+		}
 	}
 	if body.Severity != nil {
 		if !db.ValidSeverity(*body.Severity) {

@@ -641,6 +641,151 @@ func (s *AssetStore) SetPlaybookStatus(id int64, status, reason string) (int64, 
 	return res.RowsAffected()
 }
 
+// ExperienceRevocation summarizes the cross-task side effects when a source
+// finding node is retracted, marked false_positive, or ruled_out.
+type ExperienceRevocation struct {
+	DeprecatedPlaybooks        []int64
+	DeprecatedKnowledge        []int64
+	DroppedValidationIntents   []int64
+	ImpactedRunningValidations []int64
+}
+
+// DeprecateDerivedExperienceBySourceNodeTx revokes active attack_playbooks and
+// company_knowledge entries derived from sourceNodeID inside tx, drops any
+// queued (open/waiting) playbook_validation intents for the revoked playbooks,
+// and returns running validation intent IDs so the server can SteerWork them.
+func DeprecateDerivedExperienceBySourceNodeTx(tx *sql.Tx, sourceNodeID int64, reason string) (ExperienceRevocation, error) {
+	var out ExperienceRevocation
+	if tx == nil || sourceNodeID <= 0 {
+		return out, nil
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "source_finding_invalidated"
+	}
+
+	// 1. Deprecate active playbooks sourced from this node.
+	pbRows, err := tx.Query(`UPDATE attack_playbooks
+SET status='deprecated', deprecated_reason=$2, updated_at=now()
+WHERE source_node_id=$1 AND status='active'
+RETURNING id`, sourceNodeID, reason)
+	if err != nil {
+		return out, err
+	}
+	for pbRows.Next() {
+		var id int64
+		if err := pbRows.Scan(&id); err != nil {
+			pbRows.Close()
+			return out, err
+		}
+		out.DeprecatedPlaybooks = append(out.DeprecatedPlaybooks, id)
+	}
+	if err := pbRows.Err(); err != nil {
+		pbRows.Close()
+		return out, err
+	}
+	pbRows.Close()
+
+	// 2. Deprecate active company_knowledge sourced from this node.
+	ckRows, err := tx.Query(`UPDATE company_knowledge
+SET status='deprecated', deprecated_at=now(), deprecated_reason=$2
+WHERE source_node_id=$1 AND status='active'
+RETURNING id`, sourceNodeID, reason)
+	if err != nil {
+		return out, err
+	}
+	for ckRows.Next() {
+		var id int64
+		if err := ckRows.Scan(&id); err != nil {
+			ckRows.Close()
+			return out, err
+		}
+		out.DeprecatedKnowledge = append(out.DeprecatedKnowledge, id)
+	}
+	if err := ckRows.Err(); err != nil {
+		ckRows.Close()
+		return out, err
+	}
+	ckRows.Close()
+
+	if len(out.DeprecatedPlaybooks) == 0 {
+		return out, nil
+	}
+
+	// 3. Drop queued (open/waiting) playbook_validation intents for revoked playbooks.
+	dropRows, err := tx.Query(`UPDATE exploration_nodes
+SET state='deleted', delete_reason=$2, content_version=content_version+1
+WHERE kind='intent' AND state IN ('open','waiting')
+  AND payload->>'intent_kind'=$3
+  AND COALESCE(payload->>'playbook_id','') ~ '^[0-9]+$'
+  AND (payload->>'playbook_id')::bigint = ANY($1::bigint[])
+RETURNING id`, out.DeprecatedPlaybooks, "playbook_deprecated:"+reason, IntentKindPlaybookValidation)
+	if err != nil {
+		return out, err
+	}
+	for dropRows.Next() {
+		var id int64
+		if err := dropRows.Scan(&id); err != nil {
+			dropRows.Close()
+			return out, err
+		}
+		out.DroppedValidationIntents = append(out.DroppedValidationIntents, id)
+	}
+	if err := dropRows.Err(); err != nil {
+		dropRows.Close()
+		return out, err
+	}
+	dropRows.Close()
+
+	// 4. Identify currently running validation intents executing those playbooks.
+	runRows, err := tx.Query(`SELECT id FROM exploration_nodes
+WHERE kind='intent' AND state='running'
+  AND payload->>'intent_kind'=$2
+  AND COALESCE(payload->>'playbook_id','') ~ '^[0-9]+$'
+  AND (payload->>'playbook_id')::bigint = ANY($1::bigint[])
+ORDER BY id`, out.DeprecatedPlaybooks, IntentKindPlaybookValidation)
+	if err != nil {
+		return out, err
+	}
+	defer runRows.Close()
+	for runRows.Next() {
+		var id int64
+		if err := runRows.Scan(&id); err != nil {
+			return out, err
+		}
+		out.ImpactedRunningValidations = append(out.ImpactedRunningValidations, id)
+	}
+	return out, runRows.Err()
+}
+
+// RunningPlaybookValidationIntentsBySourceNode lists running playbook_validation
+// intents whose playbook originated from sourceNodeID (for post-commit SteerWork).
+func (d *DB) RunningPlaybookValidationIntentsBySourceNode(sourceNodeID int64) ([]int64, error) {
+	if d == nil || sourceNodeID <= 0 {
+		return nil, nil
+	}
+	rows, err := d.Query(`SELECT n.id FROM exploration_nodes n
+JOIN attack_playbooks p ON p.source_node_id=$1
+WHERE n.kind='intent' AND n.state='running'
+  AND n.payload->>'intent_kind'=$2
+  AND COALESCE(n.payload->>'playbook_id','') ~ '^[0-9]+$'
+  AND (n.payload->>'playbook_id')::bigint = p.id
+ORDER BY n.id`, sourceNodeID, IntentKindPlaybookValidation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // TouchPlaybookUses 给被 lookup 命中的卡片累加使用次数。
 func (s *AssetStore) TouchPlaybookUses(ids []int64) {
 	if len(ids) == 0 {

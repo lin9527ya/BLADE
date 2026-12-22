@@ -164,6 +164,24 @@ func (t *ToolSet) populateCoverageSummary(out map[string]any) {
 	if len(m) > 0 {
 		out["coverage"] = m
 	}
+	// Explicit coverage frontier for universal (∀) coverage goals: surface up to
+	// 8 untested in-scope assets directly in the Planner view so it can turn
+	// uncovered buckets into target-bound intents instead of guessing.
+	if t.worker == "planner" && !t.coverageDisabled {
+		if untested, total, err := t.as.ListUntestedAssetsWithSources(t.taskID, "", 8, 0); err == nil && len(untested) > 0 {
+			frontier := make([]map[string]any, 0, len(untested))
+			for _, a := range untested {
+				frontier = append(frontier, map[string]any{
+					"asset_id": a.ID,
+					"type":     a.Type,
+					"target":   a.Label,
+					"status":   "untested",
+				})
+			}
+			out["coverage_frontier"] = frontier
+			out["coverage_frontier_total"] = total
+		}
+	}
 }
 
 func (t *ToolSet) populateActiveTunnels(out map[string]any) {
@@ -229,7 +247,9 @@ func (t *ToolSet) workerSituationData() map[string]any {
 	}
 	out["finding_list"] = findingList
 
-	// Recent facts slice solely for capabilities & proven dead-ends (ruled_out).
+	// Recent facts slice solely for capabilities; area-specific dead-ends are
+	// injected per-intent at the tail via ScopedWorkerContext so the shared
+	// task-level KV cache prefix stays lean and cross-asset noise stays out.
 	factNodes, _ := t.ts.ListByKind(db.KindFact, 60)
 	if total, err := t.ts.CountByKind(db.KindFact); err == nil {
 		out["facts"] = total
@@ -237,7 +257,6 @@ func (t *ToolSet) workerSituationData() map[string]any {
 		out["facts"] = len(factNodes)
 	}
 	capCounts := map[string]int{}
-	ruled := make([]map[string]any, 0, 8)
 	for _, n := range factNodes {
 		var fp map[string]any
 		if json.Unmarshal(n.Payload, &fp) != nil {
@@ -250,25 +269,9 @@ func (t *ToolSet) workerSituationData() map[string]any {
 				}
 			}
 		}
-		if len(ruled) < 6 && asText(fp["polarity"]) == factPolarityNeg {
-			ruled = append(ruled, map[string]any{"id": n.ID, "kind": "fact", "summary": clipLine(asText(fp["summary"]), 100)})
-		}
-	}
-	if fs, err := t.ts.ListByKindState(db.KindFinding, "ruled_out", 4); err == nil {
-		for _, n := range fs {
-			if len(ruled) >= 8 {
-				break
-			}
-			var fp map[string]any
-			_ = json.Unmarshal(n.Payload, &fp)
-			ruled = append(ruled, map[string]any{"id": n.ID, "kind": "finding", "summary": clipLine(asText(fp["summary"]), 100)})
-		}
 	}
 	if len(capCounts) > 0 {
 		out["capabilities"] = capCounts
-	}
-	if len(ruled) > 0 {
-		out["ruled_out"] = ruled
 	}
 
 	// Active loot (footholds & credentials) so workers reuse existing access instead of re-exploiting.
@@ -389,7 +392,73 @@ func slimIntentSummary(in map[string]any) map[string]any {
 	if v, ok := in["capability_produces_missing"]; ok && v != nil {
 		out["capability_produces_missing"] = v
 	}
+	if p, _ := in["pinned"].(bool); p {
+		out["pinned"] = true
+	}
+	if cp, ok := compactIntentCheckpoint(in["checkpoint"]); ok {
+		out["checkpoint"] = cp
+	}
+	if res, ok := compactIntentResult(in["result"]); ok {
+		out["result"] = res
+	}
 	return out
+}
+
+func compactIntentCheckpoint(raw any) (map[string]any, bool) {
+	m, ok := raw.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil, false
+	}
+	out := map[string]any{}
+	if s := clipLine(asText(m["summary"]), 200); s != "" {
+		out["summary"] = s
+	}
+	if ns, ok := m["next_steps"].([]any); ok && len(ns) > 0 {
+		if len(ns) > 4 {
+			ns = ns[:4]
+		}
+		out["next_steps"] = ns
+	}
+	if oq, ok := m["open_questions"].([]any); ok && len(oq) > 0 {
+		if len(oq) > 4 {
+			oq = oq[:4]
+		}
+		out["open_questions"] = oq
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func compactIntentResult(raw any) (map[string]any, bool) {
+	m, ok := raw.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil, false
+	}
+	out := map[string]any{}
+	if st := strings.TrimSpace(asText(m["status"])); st != "" {
+		out["status"] = st
+	}
+	if s := clipLine(asText(m["summary"]), 240); s != "" {
+		out["summary"] = s
+	}
+	if oq, ok := m["open_questions"].([]any); ok && len(oq) > 0 {
+		if len(oq) > 4 {
+			oq = oq[:4]
+		}
+		out["open_questions"] = oq
+	}
+	if ev, ok := m["evidence_ids"].([]any); ok && len(ev) > 0 {
+		if len(ev) > 6 {
+			ev = ev[:6]
+		}
+		out["evidence_ids"] = ev
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
 }
 
 // blackboardDeltaCore builds a genuinely lightweight incremental projection for

@@ -2434,6 +2434,10 @@ export interface Settings {
   empty_report_patrol?: boolean;
   /** 压缩摘要使用的独立 LLM 配置 id；0/未设为跟随任务链/角色绑定。 */
   compactor_llm_profile_id?: number;
+  /** 异步快模型观察者 Projector（复用压缩摘要模型，默认关；0-Token 确定性 Observer 常开）。 */
+  observer_projector_llm_enabled?: boolean;
+  /** 漏洞复测三要素独立证伪门禁（warn=默认告警放行并标记 partial_warn，block=缺项拒收）。 */
+  retest_triad_gate_mode?: "warn" | "block";
   /** 凭据明文保真：节点接口/战果台账直接带 secret（默认开）。 */
   credential_plaintext_fidelity?: boolean;
   oast_enabled: boolean; // 带外确认（OAST）总开关，默认关闭

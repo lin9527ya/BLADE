@@ -1695,6 +1695,18 @@ export const api = {
       `/tasks/${taskId}/nodes/${nodeId}/follow-up-intent`,
       { description },
     ),
+  pinTaskNode: (taskId: string, nodeId: number, pinned: boolean) =>
+    post<{ ok: boolean; node_id: number; pinned: boolean }>(`/tasks/${taskId}/nodes/${nodeId}/pin`, { pinned }),
+  vetoTaskNode: (taskId: string, nodeId: number, reason: string) =>
+    post<{
+      ok: boolean;
+      node_id: number;
+      kind: string;
+      reason: string;
+      reopened_goals?: number[];
+      parked_intents?: number[];
+      steered_intents?: number[];
+    }>(`/tasks/${taskId}/nodes/${nodeId}/veto`, { reason }),
   setADObjectOwned: (
     taskId: string,
     oid: number,

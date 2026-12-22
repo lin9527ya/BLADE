@@ -17,22 +17,35 @@ var ErrRetestNotRunning = errors.New("本次复测已结束或尚未开始，请
 // FindingRetest is an immutable historical test once its conversation turn ends.
 // Snapshot is only loaded for the agent, never sent with the history list.
 type FindingRetest struct {
-	ID             int64           `json:"id"`
-	FindingID      int64           `json:"finding_id"`
-	ConversationID *int64          `json:"conversation_id"`
-	Status         string          `json:"status"`
-	Verdict        string          `json:"verdict"`
-	Notes          string          `json:"notes"`
-	Snapshot       json.RawMessage `json:"snapshot,omitempty"`
-	Summary        string          `json:"summary"`
-	Evidence       string          `json:"evidence"`
-	Error          string          `json:"error"`
-	CreatedAt      time.Time       `json:"created_at"`
-	StartedAt      *time.Time      `json:"started_at"`
-	FinishedAt     *time.Time      `json:"finished_at"`
+	ID               int64           `json:"id"`
+	FindingID        int64           `json:"finding_id"`
+	ConversationID   *int64          `json:"conversation_id"`
+	Status           string          `json:"status"`
+	Verdict          string          `json:"verdict"`
+	Notes            string          `json:"notes"`
+	Snapshot         json.RawMessage `json:"snapshot,omitempty"`
+	Summary          string          `json:"summary"`
+	Evidence         string          `json:"evidence"`
+	BaselineEvidence string          `json:"baseline_evidence,omitempty"`
+	ProofEvidence    string          `json:"proof_evidence,omitempty"`
+	ControlEvidence  string          `json:"control_evidence,omitempty"`
+	TriadStatus      string          `json:"triad_status,omitempty"`
+	Error            string          `json:"error"`
+	CreatedAt        time.Time       `json:"created_at"`
+	StartedAt        *time.Time      `json:"started_at"`
+	FinishedAt       *time.Time      `json:"finished_at"`
 }
 
-const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, error, created_at, started_at, finished_at`
+// RetestTriad carries structured 3-part independent falsification evidence:
+// baseline (normal/control request), proof (minimal trigger + echo), and
+// control (negative control ruling out WAF/cache/generic responses).
+type RetestTriad struct {
+	BaselineEvidence string `json:"baseline_evidence,omitempty"`
+	ProofEvidence    string `json:"proof_evidence,omitempty"`
+	ControlEvidence  string `json:"control_evidence,omitempty"`
+}
+
+const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, COALESCE(baseline_evidence,''), COALESCE(proof_evidence,''), COALESCE(control_evidence,''), COALESCE(triad_status,''), error, created_at, started_at, finished_at`
 
 // ActiveFindingRetest is the small status payload polled by the findings list.
 // Finding IDs use the same string representation as the findings API.
@@ -64,7 +77,8 @@ func (d *DB) ListActiveFindingRetests(ctx context.Context) ([]ActiveFindingRetes
 func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 	r := &FindingRetest{}
 	err := row.Scan(&r.ID, &r.FindingID, &r.ConversationID, &r.Status, &r.Verdict, &r.Notes,
-		&r.Summary, &r.Evidence, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.Summary, &r.Evidence, &r.BaselineEvidence, &r.ProofEvidence, &r.ControlEvidence, &r.TriadStatus,
+		&r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -199,19 +213,82 @@ func (d *DB) StartFindingRetest(ctx context.Context, id int64) (bool, error) {
 // RecordFindingRetestResult never accepts a finding ID: ownership comes from the
 // runtime conversation. Identical retries are safe; a second verdict is refused.
 func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64, verdict, summary, evidence string) error {
+	_, _, err := d.RecordFindingRetestResultWithTriad(ctx, conversationID, verdict, summary, evidence, RetestTriad{}, false)
+	return err
+}
+
+// evaluateRetestTriad checks structured 3-part independent falsification
+// completeness (baseline + proof + negative control) for reproduced/fixed verdicts.
+func evaluateRetestTriad(verdict string, triad RetestTriad) (status string, warnings []string) {
+	if verdict == "inconclusive" {
+		return "not_required", nil
+	}
+	hasBase := strings.TrimSpace(triad.BaselineEvidence) != ""
+	hasProof := strings.TrimSpace(triad.ProofEvidence) != ""
+	hasCtrl := strings.TrimSpace(triad.ControlEvidence) != ""
+	if verdict == "reproduced" {
+		if !hasBase {
+			warnings = append(warnings, "缺少 baseline_evidence（未触发/正常对照基线响应）")
+		}
+		if !hasProof {
+			warnings = append(warnings, "缺少 proof_evidence（本次独立复现的最小触发请求与回显）")
+		}
+		if !hasCtrl {
+			warnings = append(warnings, "缺少 control_evidence（负对照反证：排除 WAF 统一拦截/缓存/空壳 200）")
+		}
+	} else if verdict == "fixed" {
+		if !hasBase {
+			warnings = append(warnings, "缺少 baseline_evidence（正常请求/合法路径仍可用的对照）")
+		}
+		if !hasCtrl && !hasProof {
+			warnings = append(warnings, "缺少 control_evidence/proof_evidence（原触发条件已失效的实测对比）")
+		}
+	}
+	if len(warnings) == 0 {
+		return "complete", nil
+	}
+	return "partial_warn", warnings
+}
+
+// RecordFindingRetestResultWithTriad validates evidence freshness, rejects
+// verbatim self-copy of original finding evidence, and checks structured 3-part
+// falsification evidence (warn or block depending on blockOnMissing).
+func (d *DB) RecordFindingRetestResultWithTriad(ctx context.Context, conversationID int64, verdict, summary, evidence string, triad RetestTriad, blockOnMissing bool) (string, []string, error) {
 	if verdict != "reproduced" && verdict != "fixed" && verdict != "inconclusive" {
-		return errors.New("verdict 必须为 reproduced / fixed / inconclusive")
+		return "", nil, errors.New("verdict 必须为 reproduced / fixed / inconclusive")
 	}
 	summary, evidence = strings.TrimSpace(summary), strings.TrimSpace(evidence)
+	triad.BaselineEvidence = strings.TrimSpace(triad.BaselineEvidence)
+	triad.ProofEvidence = strings.TrimSpace(triad.ProofEvidence)
+	triad.ControlEvidence = strings.TrimSpace(triad.ControlEvidence)
 	if summary == "" || evidence == "" {
-		return errors.New("summary 与 evidence 不能为空；无法确认时说明实际检查及阻塞原因")
+		return "", nil, errors.New("summary 与 evidence 不能为空；无法确认时说明实际检查及阻塞原因")
 	}
-	if len(summary) > 16000 || len(evidence) > 128000 {
-		return errors.New("复测结论过长（summary ≤ 16KB，evidence ≤ 128KB）")
+	if len(summary) > 16000 || len(evidence) > 128000 ||
+		len(triad.BaselineEvidence) > 32000 || len(triad.ProofEvidence) > 32000 || len(triad.ControlEvidence) > 32000 {
+		return "", nil, errors.New("复测结论过长（summary ≤ 16KB，evidence ≤ 128KB，三要素字段各 ≤ 32KB）")
+	}
+	triadStatus, warnings := evaluateRetestTriad(verdict, triad)
+	if blockOnMissing && len(warnings) > 0 {
+		return triadStatus, warnings, fmt.Errorf("独立三要素复核门禁未通过：%s（请补齐结构化字段，或如实记录 inconclusive）", strings.Join(warnings, "；"))
 	}
 	err := d.withRetestMutation(ctx, "conversation_id", conversationID, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE finding_retests SET verdict=$2,summary=$3,evidence=$4
-	WHERE conversation_id=$1 AND status='running' AND (verdict='' OR (verdict=$2 AND summary=$3 AND evidence=$4))`, conversationID, verdict, summary, evidence)
+		var retestID int64
+		var origEvidence string
+		if err := tx.QueryRowContext(ctx, `SELECT id, COALESCE(snapshot->'finding'->>'evidence','') FROM finding_retests WHERE conversation_id=$1 AND status='running'`, conversationID).Scan(&retestID, &origEvidence); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrRetestNotRunning
+			}
+			return err
+		}
+		// Reject verbatim copy-paste of original finding evidence on reproduced/fixed verdicts.
+		if (verdict == "reproduced" || verdict == "fixed") && len(strings.TrimSpace(origEvidence)) >= 60 && strings.TrimSpace(origEvidence) == evidence {
+			return errors.New("独立复测禁止直接照搬原漏洞 evidence 作为复测结论，必须提供本次独立复测的新观察")
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE finding_retests
+SET verdict=$2, summary=$3, evidence=$4, baseline_evidence=$5, proof_evidence=$6, control_evidence=$7, triad_status=$8
+WHERE conversation_id=$1 AND status='running' AND (verdict='' OR (verdict=$2 AND summary=$3 AND evidence=$4))`,
+			conversationID, verdict, summary, evidence, triad.BaselineEvidence, triad.ProofEvidence, triad.ControlEvidence, triadStatus)
 		if err != nil {
 			return err
 		}
@@ -220,21 +297,14 @@ func (d *DB) RecordFindingRetestResult(ctx context.Context, conversationID int64
 			return err
 		}
 		if n == 0 {
-			// 状态校验优先：会话不在跑时，调用方要的答案是 ErrRetestNotRunning，
-			// 不该被证据新鲜度错误盖掉。
 			return ErrRetestNotRunning
-		}
-		// 证据新鲜度：UPDATE 已成功；校验失败时事务整体回滚，结论不会半写。
-		var retestID int64
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM finding_retests WHERE conversation_id=$1`, conversationID).Scan(&retestID); err != nil {
-			return err
 		}
 		return verifyRetestEvidencePostsTx(tx, retestID, conversationID, verdict)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrRetestNotRunning
+		return "", nil, ErrRetestNotRunning
 	}
-	return err
+	return triadStatus, warnings, err
 }
 
 // verifyRetestEvidencePostsTx enforces the review's evidence-freshness rule:

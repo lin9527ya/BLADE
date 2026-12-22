@@ -81,6 +81,9 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
     evidenceVerify,
     savingEvidenceVerify,
     saveEvidenceVerify,
+    retestTriadGateMode,
+    savingRetestTriadGate,
+    saveRetestTriadGateMode,
     oastTokenInput,
     setOastTokenInput,
     oastDomain,
@@ -424,6 +427,30 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
           TCP、二进制、自定义协议等没有 HTTP 信号时的机械校验会保留为非阻断提示。 当前档位对下一次 `report_finding`
           生效。
         </p>
+        <div className="flex flex-wrap items-end gap-3 border-t pt-3">
+          <Field
+            label="独立复测三要素证伪门禁（Baseline / Proof / Control）"
+            htmlFor="retest-triad-gate"
+            hint="独立复测保存 reproduced / fixed 时校验正常对照基线、本次最小触发回显与负对照反证（同时物理拦截照搬原漏洞 evidence）。"
+          >
+            <Select
+              value={retestTriadGateMode}
+              onValueChange={(v) => {
+                if (!loaded || savingRetestTriadGate) return;
+                if (v === "warn" || v === "block") saveRetestTriadGateMode(v);
+              }}
+              disabled={!loaded || savingRetestTriadGate}
+            >
+              <SelectTrigger id="retest-triad-gate" className="w-96">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="warn">warn —— 缺项告警并标 partial_warn，允许保存（默认）</SelectItem>
+                <SelectItem value="block">block —— 缺少三要素直接拦截，须补齐或记 inconclusive</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        </div>
       </SubBlock>
 
       <SubBlock title="凭据尝试预算（后渗透）" icon={<ShieldAlertIcon className="size-4 text-muted-foreground" />}>

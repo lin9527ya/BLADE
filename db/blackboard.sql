@@ -530,3 +530,32 @@ DO $$ BEGIN
     EXECUTE 'CREATE INDEX IF NOT EXISTS idx_expnodes_hypothesis_trgm ON exploration_nodes USING gin ((COALESCE(payload->>''hypothesis'','''')) gin_trgm_ops)';
   END IF;
 END $$;
+
+-- Unified content-addressed artifact store: indexes large spilled tool outputs
+-- (Bash, http_request, WebFetch, MCP, run_execution) by SHA-256 so models cite
+-- hashes instead of copying megabytes into context.
+CREATE TABLE IF NOT EXISTS content_artifacts (
+  exploration_id BIGINT NOT NULL,
+  sha256         TEXT NOT NULL,
+  tool           TEXT NOT NULL DEFAULT '',
+  intent_id      BIGINT,
+  path           TEXT NOT NULL,
+  bytes          BIGINT NOT NULL DEFAULT 0,
+  preview        TEXT NOT NULL DEFAULT '',
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (exploration_id, sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_content_artifacts_exp_created
+  ON content_artifacts(exploration_id, created_at DESC);
+
+-- Structured 3-part independent falsification evidence for finding retests
+-- (baseline + proof + negative control) and triad_status (complete/partial_warn/not_required).
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS baseline_evidence TEXT NOT NULL DEFAULT '';
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS proof_evidence TEXT NOT NULL DEFAULT '';
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS control_evidence TEXT NOT NULL DEFAULT '';
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS triad_status TEXT NOT NULL DEFAULT '';
+
+-- Source evidence version stamps on cross-task experience stores so revocations
+-- can be traced cleanly back to the invalidated finding/node version.
+ALTER TABLE attack_playbooks ADD COLUMN IF NOT EXISTS source_evidence_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE company_knowledge ADD COLUMN IF NOT EXISTS source_evidence_version BIGINT NOT NULL DEFAULT 0;

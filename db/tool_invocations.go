@@ -223,12 +223,33 @@ ORDER BY CASE WHEN e.status='completed' THEN 0 ELSE 1 END, e.id DESC LIMIT 1`, s
 	}
 	var out ResolvedArtifact
 	var path, command string
+	var shaQuery string
+	if !strings.HasPrefix(ref, "execution:") {
+		shaQuery = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(ref, "sha256:")))
+	}
 	if err := scan(&out.ExecutionID, &out.Tool, &out.Producer, &out.Status, &path, &out.OutputBytes,
 		&out.OutputSHA256, &command); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) && shaQuery != "" {
+			var cTool, cPath string
+			var cBytes int64
+			if cerr := s.db.QueryRow(`SELECT tool, path, bytes FROM content_artifacts WHERE exploration_id=$1 AND sha256=$2`,
+				s.expID, shaQuery).Scan(&cTool, &cPath, &cBytes); cerr == nil {
+				out.Tool = cTool
+				out.Producer = cTool
+				out.Status = "completed"
+				path = cPath
+				out.OutputBytes = cBytes
+				out.OutputSHA256 = shaQuery
+			} else if errors.Is(cerr, sql.ErrNoRows) {
+				return nil, errors.New("artifact 不存在或不属于本任务")
+			} else {
+				return nil, cerr
+			}
+		} else if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("artifact 不存在或不属于本任务")
+		} else {
+			return nil, err
 		}
-		return nil, err
 	}
 	_ = command
 	out.ArtifactID = fmt.Sprintf("execution:%d", out.ExecutionID)

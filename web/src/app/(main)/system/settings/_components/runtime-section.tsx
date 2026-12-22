@@ -35,6 +35,9 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
     llmProfiles,
     savingCompactorProfile,
     saveCompactorProfile,
+    observerProjectorLLM,
+    savingObserverProjectorLLM,
+    toggleObserverProjectorLLM,
     boundedView,
     setBoundedView,
     savingBoundedView,
@@ -203,6 +206,14 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
             </Button>
           </div>
         </Field>
+        <SwitchRow
+          id="observer-projector-llm"
+          label="异步快模型观察者 Projector（可选）"
+          hint="0-Token 确定性 Observer（重复循环纠偏、同资产新突破广播）默认常开。开启本项后，对零产出终态意图额外使用上方「压缩摘要模型」做一次无历史包袱的轻量提炼，补抽遗漏的死胡同或线索（需已配置独立压缩摘要模型）。"
+          checked={observerProjectorLLM}
+          disabled={!loaded || savingObserverProjectorLLM}
+          onChange={toggleObserverProjectorLLM}
+        />
       </SubBlock>
 
       <SubBlock title="态势视图" icon={<GaugeIcon className="size-4 text-muted-foreground" />}>

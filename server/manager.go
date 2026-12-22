@@ -497,6 +497,10 @@ const (
 	settingPlaybookAutoValidation = "playbook_auto_validation_enabled"
 	// 压缩摘要独立模型（0/空 = 跟随任务链/角色绑定）。只在任务 run 的压缩摘要调用上生效。
 	settingCompactorLLMProfile = "compactor_llm_profile_id"
+	// 异步快模型观察者 Projector（复用 compactor_llm_profile_id，默认关；0-Token 确定性 Observer 常开）。
+	settingObserverProjectorLLM = "observer_projector_llm_enabled"
+	// 漏洞复测三要素独立证伪门禁（warn=默认告警放行并标记 partial_warn；block=缺项直接拦截）。
+	settingRetestTriadGateMode = "retest_triad_gate_mode"
 	// 新 high/critical finding 后给 planner 的「评估下一跳」提醒（非强制意图）。
 	settingAttackChainContinuation = "attack_chain_continuation"
 	// 空报告巡检：对已确认但仍无详细报告的 finding 触发 reporter 补写（默认关）。

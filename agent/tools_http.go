@@ -957,6 +957,12 @@ func (t *ToolSet) httpRequest() actool.CoreTool {
 			}
 			if out.BodyFile != "" {
 				res["body_file"] = out.BodyFile
+				if t.ts != nil && t.taskRoot != "" {
+					if sha, _, _, aerr := t.ts.StoreOutputArtifactFile(t.taskRoot, "http_request", t.ownerNode, out.BodyFile); aerr == nil && sha != "" {
+						res["artifact_sha256"] = sha
+						res["artifact_hint"] = fmt.Sprintf("完整响应已按内容寻址归档，可用 read_artifact(sha256=%q, offset=0, limit=4096) 分片回读，或将 {type:\"artifact\", sha256:%q} 写入 evidence_meta.source_refs", sha, sha)
+					}
+				}
 			}
 			if len(out.SetCookies) > 0 {
 				res["set_cookie_names"] = out.SetCookies

@@ -5022,3 +5022,104 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, string(raw), id, s.expID)
 	}
 	return nil
 }
+
+// SetNodePinned toggles payload.pinned on a node in this exploration. Pinned
+// nodes are exempt from cold-digest folding and prioritized during projection
+// budget trimming (HITL Pin).
+func (s *ExplorationStore) SetNodePinned(id int64, pinned bool) error {
+	if s == nil || s.db == nil || id <= 0 {
+		return fmt.Errorf("invalid node id")
+	}
+	var res sql.Result
+	var err error
+	if pinned {
+		res, err = s.db.Exec(`UPDATE exploration_nodes
+SET payload = payload || '{"pinned":true}'::jsonb, content_version=content_version+1
+WHERE id=$1 AND exploration_id=$2`, id, s.expID)
+	} else {
+		res, err = s.db.Exec(`UPDATE exploration_nodes
+SET payload = payload - 'pinned', content_version=content_version+1
+WHERE id=$1 AND exploration_id=$2`, id, s.expID)
+	}
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// VetoNode performs a human-in-the-loop falsification (Veto) on a fact or
+// hypothesis node:
+//   - hypothesis -> state='refuted' with veto metadata.
+//   - fact       -> state='dismissed' with veto metadata, plus same-transaction
+//     RecomputeGoalProofTx and cascadeInvalidatedIntentsTx so downstream goals
+//     reopen, dependent open intents park, and running workers can be steered.
+func (s *ExplorationStore) VetoNode(id int64, reason string) (FactWriteCascade, error) {
+	var out FactWriteCascade
+	out.FactID = id
+	if s == nil || s.db == nil || id <= 0 {
+		return out, fmt.Errorf("invalid node id")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "operator_veto"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+
+	var kind string
+	if err := tx.QueryRow(`SELECT kind FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, id, s.expID).Scan(&kind); err != nil {
+		return out, err
+	}
+	switch kind {
+	case KindHypothesis:
+		meta, _ := json.Marshal(map[string]any{
+			"vetoed":      true,
+			"veto_reason": reason,
+			"vetoed_by":   "human",
+			"state_note":  reason,
+		})
+		if _, err := tx.Exec(`UPDATE exploration_nodes
+SET state='refuted', payload = payload || $1::jsonb, content_version=content_version+1
+WHERE id=$2 AND exploration_id=$3`, string(meta), id, s.expID); err != nil {
+			return out, err
+		}
+	case KindFact:
+		meta, _ := json.Marshal(map[string]any{
+			"vetoed":      true,
+			"veto_reason": reason,
+			"vetoed_by":   "human",
+		})
+		if _, err := tx.Exec(`UPDATE exploration_nodes
+SET state='dismissed', payload = payload || $1::jsonb, content_version=content_version+1
+WHERE id=$2 AND exploration_id=$3`, string(meta), id, s.expID); err != nil {
+			return out, err
+		}
+		reopened, err := RecomputeGoalProofTx(tx, s.expID, []int64{id}, "human_veto")
+		if err != nil {
+			return out, err
+		}
+		out.ReopenedGoals = reopened
+		parked, impacted, err := s.cascadeInvalidatedIntentsTx(tx, []int64{id}, "premise_vetoed")
+		if err != nil {
+			return out, err
+		}
+		out.ParkedIntents = parked
+		out.ImpactedRunning = impacted
+	default:
+		return out, fmt.Errorf("Veto 仅支持 fact 或 hypothesis 节点（当前为 %s）", kind)
+	}
+	if _, err := GraphOperationTx(tx, s.expID, "human_veto", fmt.Sprintf("人工 Veto 节点 #%d (%s): %s", id, kind, reason)); err != nil {
+		return out, err
+	}
+	if err := tx.Commit(); err != nil {
+		return out, err
+	}
+	return out, nil
+}

@@ -166,8 +166,9 @@ type Engine struct {
 
 	// onStop 是 StopTask 在拆掉任务运行时之后调用的钩子（Server 用它等任务名下的
 	// 后台压缩收尾）。Engine 本身看不到 Planner，钩子把依赖方向留在 Server 侧。
-	onStop        func(taskID string)
-	onTaskSettled func(taskID string)
+	onStop            func(taskID string)
+	onTaskSettled     func(taskID string)
+	observerProjector func(ctx context.Context, t *Task, intentID int64, pairs []db.ToolPair)
 
 	// baseMu 保护 baseCtx：任务没有运行时条目时的兜底 ctx（见 runtimeCtx）。
 	baseMu  sync.RWMutex
@@ -245,6 +246,11 @@ type Engine struct {
 	// 每条带来源，见 steerMsg：worker 看到的归属文案必须如实。
 	steerMu  sync.Mutex
 	steerBox map[int64][]steerMsg
+
+	// lastTopic remembers the most recently dispatched/finished route and assets
+	// per task for soft topic-affine routing (KV-cache & run-dir warmth).
+	lastTopicMu sync.Mutex
+	lastTopic   map[string]db.TopicAffinityHint
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
@@ -765,6 +771,7 @@ func NewEngine(m *Manager) *Engine {
 		egressBreaker: newEgressBreaker(),
 		execCancel:    map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]steerMsg{},
+		lastTopic:      map[string]db.TopicAffinityHint{},
 		plannerRunning: map[string]bool{}, plannerCancel: map[string]context.CancelCauseFunc{},
 		plannerRunSeq: map[string]uint64{}, plannerSteer: map[string][]string{},
 		runtimes: map[string]*taskRuntime{}}
@@ -1670,7 +1677,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.NotifyWorkers()
 		return
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 2)
+	rt := e.registerTaskRoutines(ctx, t.ID, 3)
 	e.setTaskWorkers(t.ID, limit)
 	e.deleteMu.RUnlock()
 	// 真正开跑：开始（或续接）运行计时。暂停/排队期间不会开段，所以这里只需幂等调用。
@@ -1690,6 +1697,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.workerDispatcher(loopCtx, t) })
+	runTaskRoutine(rt, func(loopCtx context.Context) { e.observerLoop(loopCtx, t) })
 	e.startDeadlineCoordinator(ctx, t) // 任务级协调器(超时/预算/租约看门狗;去重,常开)
 	if snapErr != nil || snap.Claimable > 0 {
 		t.NotifyWorkers()
@@ -3140,6 +3148,15 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		fr, _ = t.Store.FrontierForConcurrency(db.DispatchBatchSize, limit)
 		t.UpdateQueueWatermark(len(fr), limit)
 	}
+	// Soft topic-affine routing: prefer a same-route/same-asset candidate within
+	// a small score gap (<=25) without ever overriding breadth_slot_reserve,
+	// GoalGap, or FairWait.
+	if len(fr) > 1 {
+		e.lastTopicMu.Lock()
+		hint := e.lastTopic[t.ID]
+		e.lastTopicMu.Unlock()
+		fr = db.ApplyTopicAffinity(fr, hint, 25)
+	}
 	for _, in := range fr {
 		// 自动验证只占独立小配额（max(1, workers/3)），命中卡再多也不能占满
 		// worker 槽位挤压普通探索；超过配额的验证意图留在队列里下一轮再派。
@@ -3148,6 +3165,22 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		}
 		workerName := fmt.Sprintf("worker#%d", in.ID)
 		if node, err := t.Store.ClaimNode(context.Background(), in.ID, workerName, "open", db.IntentLeaseTTL, nil, false, in.Schedule); err == nil && node != nil {
+			var route string
+			if in.Schedule != nil {
+				route = in.Schedule.Route
+			}
+			var p struct {
+				AssetIDs []int64 `json:"asset_ids"`
+			}
+			_ = json.Unmarshal(node.Payload, &p)
+			if route != "" || len(p.AssetIDs) > 0 {
+				e.lastTopicMu.Lock()
+				if e.lastTopic == nil {
+					e.lastTopic = map[string]db.TopicAffinityHint{}
+				}
+				e.lastTopic[t.ID] = db.TopicAffinityHint{Route: route, AssetIDs: p.AssetIDs}
+				e.lastTopicMu.Unlock()
+			}
 			return node
 		}
 	}

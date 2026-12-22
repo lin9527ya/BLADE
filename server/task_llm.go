@@ -1350,6 +1350,20 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
 	wk.SetNotifyFact(t.NotifyFact)
 	wk.SetNotifyWake(t.NotifyWake)
+	wk.SetNotifyPremiseInvalidated(func(impacted []int64, causeNodeID, causeIntentID int64, summary string) {
+		short := strings.TrimSpace(summary)
+		if r := []rune(short); len(r) > 160 {
+			short = string(r[:160]) + "…"
+		}
+		msg := fmt.Sprintf("你依赖的前置事实已被新证据 #%d 替代或推翻（%s）。请先调用 node_detail(id=%d) 核对最新事实，再决定调整攻击路径或调用 conclude_intent 止损，不要基于已失效前提继续试错。",
+			causeNodeID, short, causeNodeID)
+		for _, intentID := range impacted {
+			if intentID <= 0 || intentID == causeIntentID {
+				continue
+			}
+			_ = s.engine.SteerWork(intentID, msg)
+		}
+	})
 	wk.SetNotifyRace(s.wireNotifyRace(t))
 	wk.SetNotifyAsset(t.NotifyAsset)
 	wk.SetNotifyWorkers(t.NotifyWorkers)

@@ -524,6 +524,13 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 			}
 		}
 	}
+	// 漏洞被撤回/误报/排除时，同事务反向废弃由它沉淀出的 Playbook 与公司知识，
+	// 并清理尚在排队中的对应打法验证意图，切断错误经验跨任务传播。
+	if nodeID.Valid && (status == FindingRetracted || status == FindingFalsePositive || status == FindingRuledOut) {
+		if _, err := DeprecateDerivedExperienceBySourceNodeTx(tx, nodeID.Int64, "source_finding_"+status); err != nil {
+			return from, true, false, false, err
+		}
+	}
 	var assets []int64
 	_ = json.Unmarshal(assetIDs, &assets)
 	notified = RecordNotificationEventTx(ctx, tx, notify.EventFindingStatusChanged, id, notify.Snapshot{

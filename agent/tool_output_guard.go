@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lin9527ya/Norma/llm"
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/db"
 )
 
 // 工具结果统一不可信围栏。
@@ -53,12 +56,91 @@ func looksLikePromptInjection(s string) bool {
 	return false
 }
 
+type artifactArchiverKey struct{}
+
+type artifactArchiver struct {
+	ts       *db.ExplorationStore
+	taskRoot string
+	intentID int64
+}
+
+// WithArtifactArchiver attaches a content-addressed artifact archiver to ctx so
+// oversized tool outputs (Bash cmd-output spills, WebFetch, MCP tools, etc.) are
+// transparently deduplicated by SHA-256 and readable via read_artifact(sha256).
+func WithArtifactArchiver(ctx context.Context, ts *db.ExplorationStore, taskRoot string, intentID int64) context.Context {
+	if ts == nil || strings.TrimSpace(taskRoot) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, artifactArchiverKey{}, &artifactArchiver{
+		ts:       ts,
+		taskRoot: taskRoot,
+		intentID: intentID,
+	})
+}
+
+func artifactArchiverFrom(ctx context.Context) *artifactArchiver {
+	if ctx == nil {
+		return nil
+	}
+	a, _ := ctx.Value(artifactArchiverKey{}).(*artifactArchiver)
+	return a
+}
+
+var cmdOutputPathPattern = regexp.MustCompile(`(/[^\s"'` + "`" + `<>()\[\]]+/cmd-output/[^\s"'` + "`" + `<>()\[\],;]+)`)
+
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := s[:maxBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
+}
+
+func (a *artifactArchiver) archiveToolResult(toolName string, res actool.Result) actool.Result {
+	if a == nil || a.ts == nil || a.taskRoot == "" || len(res.Content) == 0 {
+		return res
+	}
+	if toolName == "read_artifact" {
+		return res
+	}
+	limit := maxToolOutputChars()
+	for i := range res.Content {
+		b := &res.Content[i]
+		if b.Type != llm.BlockText || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if toolName == "Bash" {
+			if m := cmdOutputPathPattern.FindStringSubmatch(b.Text); len(m) > 1 {
+				if sha, _, size, err := a.ts.StoreOutputArtifactFile(a.taskRoot, toolName, a.intentID, m[1]); err == nil && sha != "" {
+					b.Text += fmt.Sprintf("\n[artifact_sha256: %s | bytes=%d | 可用 read_artifact(sha256=%q, offset=0, limit=4096) 分片回读，或写入 evidence_meta.source_refs]", sha, size, sha)
+				}
+			}
+			continue
+		}
+		if len(b.Text) > limit {
+			raw := []byte(b.Text)
+			if sha, _, _, err := a.ts.StoreOutputArtifact(a.taskRoot, toolName, a.intentID, raw); err == nil && sha != "" {
+				b.Text = clipUTF8Bytes(b.Text, limit) + fmt.Sprintf(
+					"\n...[输出过长已按内容寻址归档 artifact_sha256=%s bytes=%d，可用 read_artifact(sha256=%q, offset=0, limit=4096) 分片回读]",
+					sha, len(raw), sha)
+			}
+		}
+	}
+	return res
+}
+
 type untrustedOutputTool struct{ actool.CoreTool }
 
 func (w *untrustedOutputTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	res, err := w.CoreTool.Call(ctx, in, tc)
 	if err != nil {
 		return res, err
+	}
+	if arch := artifactArchiverFrom(ctx); arch != nil {
+		res = arch.archiveToolResult(w.Name(), res)
 	}
 	return fenceToolResult(w.Name(), res), nil
 }

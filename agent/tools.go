@@ -150,6 +150,12 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64, kindMa
 		if p["evidence_meta"] != nil {
 			m["evidence_meta"] = p["evidence_meta"]
 		}
+		if cp, ok := compactIntentCheckpoint(p["checkpoint"]); ok {
+			m["checkpoint"] = cp
+		}
+		if res, ok := compactIntentResult(p["result"]); ok {
+			m["result"] = res
+		}
 		if n.LogicalSessionID != "" {
 			m["logical_session_id"] = n.LogicalSessionID
 			m["execution_generation"] = fmt.Sprint(n.ExecutionGeneration)
@@ -291,6 +297,9 @@ type ToolSet struct {
 	// satisfied by a fact/loot write (HoloCell 孢子唤醒). causeNodeID is the
 	// evidence node that satisfied the last missing requirement.
 	notifyWake func(wokenIntentIDs []int64, causeNodeID int64)
+	// notifyPremiseInvalidated, if set, steers running intents whose prerequisite
+	// fact was just superseded or contradicted.
+	notifyPremiseInvalidated func(impactedIntentIDs []int64, causeNodeID, causeIntentID int64, summary string)
 	// notifyRace, if set, reports a resolved race (HoloCell 赛马：先证者胜).
 	notifyRace func(outcome db.RaceOutcome)
 }
@@ -337,6 +346,12 @@ func (t *ToolSet) SetNotifyRace(fn func(outcome db.RaceOutcome)) {
 // SetNotifyWake wires the waiting-intent wake callback (see ToolSet.notifyWake).
 func (t *ToolSet) SetNotifyWake(fn func(wokenIntentIDs []int64, causeNodeID int64)) {
 	t.notifyWake = fn
+}
+
+// SetNotifyPremiseInvalidated wires the active steering callback for running
+// intents whose premise was superseded or contradicted.
+func (t *ToolSet) SetNotifyPremiseInvalidated(fn func(impactedIntentIDs []int64, causeNodeID, causeIntentID int64, summary string)) {
+	t.notifyPremiseInvalidated = fn
 }
 
 // SetNotifyAsset wires a wakeup after insert_assets registers new assets.
@@ -1526,6 +1541,9 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 			}
 			if e, ok := fp["evidence"].(string); ok && strings.TrimSpace(e) != "" {
 				m["has_evidence"] = true
+			}
+			if pinned, _ := fp["pinned"].(bool); pinned {
+				m["pinned"] = true
 			}
 		}
 		recentFacts = append(recentFacts, m)
@@ -4444,12 +4462,16 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	for _, id := range it.SupersedesIDs {
 		relations = append(relations, db.IntentEdge{To: id, Rel: db.RelSupersedes})
 	}
-	id, woken, err := t.ts.AddFactGraphWake(payload, t.worker, pidList(it.AssetIDs), intent, relations)
+	cascade, err := t.ts.AddFactGraphCascade(payload, t.worker, pidList(it.AssetIDs), intent, relations)
 	if err != nil {
 		return 0, nil, err
 	}
-	if len(woken) > 0 && t.notifyWake != nil {
-		t.notifyWake(woken, id)
+	id := cascade.FactID
+	if len(cascade.WokenIntents) > 0 && t.notifyWake != nil {
+		t.notifyWake(cascade.WokenIntents, id)
+	}
+	if len(cascade.ImpactedRunning) > 0 && t.notifyPremiseInvalidated != nil {
+		t.notifyPremiseInvalidated(cascade.ImpactedRunning, id, intent, it.Summary)
 	}
 	// 赛马：这条 observed+positive 事实可能终结同组兄弟。放在事实事务提交之后
 	// 单独解析（同事务取消会与其它 worker 的意图行锁互锁，见 db/race.go 注释）。

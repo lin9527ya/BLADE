@@ -40,6 +40,35 @@ func applyProjectionBudget(out map[string]any) map[string]any {
 	return applyProjectionBudgetWith(out, defaultProjectionBudgetChars)
 }
 
+func trimRowsPreservingPinned(rows []map[string]any, keep int) ([]map[string]any, int) {
+	if len(rows) <= keep {
+		return rows, 0
+	}
+	var pinned, unpinned []map[string]any
+	for _, row := range rows {
+		if p, _ := row["pinned"].(bool); p {
+			pinned = append(pinned, row)
+		} else {
+			unpinned = append(unpinned, row)
+		}
+	}
+	if len(pinned) == 0 {
+		return rows[:keep], len(rows) - keep
+	}
+	// Always keep every pinned row, and fill any remaining slots from unpinned.
+	out := make([]map[string]any, 0, max(keep, len(pinned)))
+	out = append(out, pinned...)
+	rem := keep - len(pinned)
+	if rem > 0 {
+		if rem > len(unpinned) {
+			rem = len(unpinned)
+		}
+		out = append(out, unpinned[:rem]...)
+	}
+	removed := len(rows) - len(out)
+	return out, removed
+}
+
 func applyProjectionBudgetWith(out map[string]any, budget int) map[string]any {
 	if out == nil {
 		return nil
@@ -60,8 +89,11 @@ func applyProjectionBudgetWith(out map[string]any, budget int) map[string]any {
 			if keep < 2 {
 				keep = 2
 			}
-			removed := len(rows) - keep
-			out[key] = rows[:keep]
+			kept, removed := trimRowsPreservingPinned(rows, keep)
+			if removed <= 0 {
+				continue
+			}
+			out[key] = kept
 			trimmed[key] += removed
 			total -= sizes[key]
 			if b, err := json.Marshal(out[key]); err == nil {

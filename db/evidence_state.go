@@ -49,18 +49,27 @@ func (s *ExplorationStore) EvidenceStates(ids []int64) (map[int64]EvidenceState,
 
 // LinkEvidenceRelation retains both originals and prevents new->old replacement cycles.
 func (s *ExplorationStore) LinkEvidenceRelation(from int64, rel string, to int64) error {
+	_, err := s.LinkEvidenceRelationCascade(from, rel, to)
+	return err
+}
+
+// LinkEvidenceRelationCascade inserts a supersedes/contradicts edge and returns
+// the full TMS cascade (reopened goals, parked open intents, impacted running intents).
+func (s *ExplorationStore) LinkEvidenceRelationCascade(from int64, rel string, to int64) (FactWriteCascade, error) {
+	var out FactWriteCascade
+	out.FactID = from
 	if from <= 0 || to <= 0 || from == to || (rel != RelContradicts && rel != RelSupersedes) {
-		return fmt.Errorf("invalid evidence relation")
+		return out, fmt.Errorf("invalid evidence relation")
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return out, err
 	}
 	defer tx.Rollback()
 	// Same ordered row locks as requires and other evidence relation writers.
 	rows, err := tx.Query(`SELECT id,kind FROM exploration_nodes WHERE exploration_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE`, s.expID, []int64{from, to})
 	if err != nil {
-		return err
+		return out, err
 	}
 	n := 0
 	for rows.Next() {
@@ -68,44 +77,59 @@ func (s *ExplorationStore) LinkEvidenceRelation(from int64, rel string, to int64
 		var kind string
 		if err := rows.Scan(&id, &kind); err != nil {
 			rows.Close()
-			return err
+			return out, err
 		}
 		if kind != KindFact {
 			rows.Close()
-			return fmt.Errorf("evidence relation endpoints must be facts")
+			return out, fmt.Errorf("evidence relation endpoints must be facts")
 		}
 		n++
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return out, err
 	}
 	if n != 2 {
-		return sql.ErrNoRows
+		return out, sql.ErrNoRows
 	}
 	if rel == RelSupersedes {
 		var cycle bool
 		err := tx.QueryRow(`WITH RECURSIVE reachable(id) AS (SELECT $1::bigint UNION SELECT e.dst_id FROM exploration_edges e JOIN reachable r ON e.src_id=r.id WHERE e.exploration_id=$2 AND e.rel='supersedes') SELECT EXISTS(SELECT 1 FROM reachable WHERE id=$3)`, to, s.expID, from).Scan(&cycle)
 		if err != nil {
-			return err
+			return out, err
 		}
 		if cycle {
-			return fmt.Errorf("supersedes would create a cycle")
+			return out, fmt.Errorf("supersedes would create a cycle")
 		}
 	}
 	_, err = tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)VALUES($1,$2,$3,$4)ON CONFLICT DO NOTHING`, s.expID, from, rel, to)
 	if err != nil {
-		return err
+		return out, err
 	}
 	if rel == RelSupersedes {
 		// 旧证据一旦被新证据替代，就不能继续支撑已达成目标；若这是唯一证据，
 		// 同事务内把目标重开，避免“已撤回仍 met”。
-		if _, err := RecomputeGoalProofTx(tx, s.expID, []int64{to}, "evidence_superseded"); err != nil {
-			return err
+		reopened, err := RecomputeGoalProofTx(tx, s.expID, []int64{to}, "evidence_superseded")
+		if err != nil {
+			return out, err
 		}
+		out.ReopenedGoals = reopened
 	}
-	return tx.Commit()
+	reason := "premise_contested"
+	if rel == RelSupersedes {
+		reason = "premise_superseded"
+	}
+	parked, impacted, err := s.cascadeInvalidatedIntentsTx(tx, []int64{to}, reason)
+	if err != nil {
+		return out, err
+	}
+	out.ParkedIntents = parked
+	out.ImpactedRunning = impacted
+	if err := tx.Commit(); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 func (s *ExplorationStore) ReadGraphOperation(id string) (map[string]any, error) {

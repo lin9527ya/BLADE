@@ -66,6 +66,10 @@ const payloadFieldLabels: Record<string, string> = {
   by: "记录者",
   reason: "原因",
   note: "备注",
+  pinned: "已锁定（免折叠）",
+  vetoed: "已人工证伪",
+  veto_reason: "证伪原因",
+  vetoed_by: "证伪来源",
   closure: "闭合信息",
   outcome: "闭合结论",
   counterevidence: "反证",
@@ -314,6 +318,18 @@ export function PayloadBeautified({ node }: { node: TaskNode }) {
 }
 
 const FOLLOW_UP_KINDS = new Set(["finding", "credential", "foothold", "ad_object", "cloud_object", "detection"]);
+const PINNABLE_KINDS = new Set(["fact", "finding", "intent", "hypothesis", "foothold", "credential"]);
+const VETOABLE_KINDS = new Set(["fact", "hypothesis"]);
+
+function parsePayloadPinned(n: TaskNode | null): boolean {
+  if (!n?.payload) return false;
+  try {
+    const parsed: unknown = JSON.parse(n.payload);
+    return !!(parsed && typeof parsed === "object" && (parsed as Record<string, unknown>).pinned === true);
+  } catch {
+    return false;
+  }
+}
 
 // 节点详情。原先是右侧抽屉，改成居中弹窗——全站统一：从右侧滑出的界面只剩移动端侧栏
 // 那一个（用户明确要求过），详情面板留着抽屉会显得像另一个应用。
@@ -337,7 +353,59 @@ export function NodeDetailDialog({
   const [revealing, setRevealing] = React.useState(false);
   const [followUpDraft, setFollowUpDraft] = React.useState<{ id: string; text: string }>({ id: "", text: "" });
   const [followUpSending, setFollowUpSending] = React.useState(false);
+  const [pinOverride, setPinOverride] = React.useState<{ id: string; pinned: boolean } | null>(null);
+  const [pinBusy, setPinBusy] = React.useState(false);
+  const [vetoDraft, setVetoDraft] = React.useState<{ id: string; text: string }>({ id: "", text: "" });
+  const [vetoBusy, setVetoBusy] = React.useState(false);
+  const [vetoedId, setVetoedId] = React.useState<string | null>(null);
   const followUpText = node && followUpDraft.id === node.id ? followUpDraft.text : "";
+  const vetoText = node && vetoDraft.id === node.id ? vetoDraft.text : "";
+  const isPinned = node && pinOverride && pinOverride.id === node.id ? pinOverride.pinned : parsePayloadPinned(node);
+  let pinButtonLabel = isPinned ? "取消 Pin 锁定" : "Pin 锁定";
+  if (pinBusy) pinButtonLabel = "处理中…";
+  const canPin = Boolean(taskId && node && !node.inherited && PINNABLE_KINDS.has(node.type) && Number(node.id) > 0);
+  const canVeto = Boolean(
+    taskId &&
+      node &&
+      !node.inherited &&
+      VETOABLE_KINDS.has(node.type) &&
+      Number(node.id) > 0 &&
+      node.state !== "dismissed" &&
+      node.state !== "refuted" &&
+      vetoedId !== node.id,
+  );
+  const togglePin = async () => {
+    if (!taskId || !node || pinBusy) return;
+    const next = !isPinned;
+    setPinBusy(true);
+    try {
+      await api.pinTaskNode(taskId, Number(node.id), next);
+      setPinOverride({ id: node.id, pinned: next });
+      toast.success(next ? `已锁定节点 #${node.id}（永不被冷区折叠/裁剪）` : `已取消锁定节点 #${node.id}`);
+    } catch (e: unknown) {
+      toast.error(`切换锁定失败：${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setPinBusy(false);
+    }
+  };
+  const submitVeto = async () => {
+    if (!taskId || !node || vetoBusy) return;
+    setVetoBusy(true);
+    try {
+      const res = await api.vetoTaskNode(taskId, Number(node.id), vetoText.trim());
+      setVetoedId(node.id);
+      setVetoDraft({ id: node.id, text: "" });
+      const parts: string[] = [`已人工证伪（Veto）节点 #${node.id}`];
+      if (res.reopened_goals?.length) parts.push(`重开目标 ${res.reopened_goals.length} 个`);
+      if (res.parked_intents?.length) parts.push(`挂起下游意图 ${res.parked_intents.length} 条`);
+      if (res.steered_intents?.length) parts.push(`实时纠偏在跑 Worker ${res.steered_intents.length} 个`);
+      toast.success(parts.join(" · "));
+    } catch (e: unknown) {
+      toast.error(`人工证伪失败：${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setVetoBusy(false);
+    }
+  };
   const canFollowUp = Boolean(
     taskId && node && !node.inherited && FOLLOW_UP_KINDS.has(node.type) && Number(node.id) > 0,
   );
@@ -582,6 +650,53 @@ export function NodeDetailDialog({
                       >
                         {followUpSending ? "提交中…" : "下发意图"}
                       </Button>
+                    </div>
+                  </section>
+                )}
+
+                {(canPin || canVeto) && (
+                  <section className="border-t pt-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <h4 className="font-medium text-muted-foreground text-xs">人机协同控制（Pin / Veto）</h4>
+                      {isPinned && (
+                        <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                          已锁定 · 免折叠
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {canPin && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground text-xs">
+                            锁定后该节点永不被冷区摘要折叠，并在上下文预算裁剪时优先保留。
+                          </span>
+                          <Button
+                            size="sm"
+                            variant={isPinned ? "secondary" : "outline"}
+                            disabled={pinBusy}
+                            onClick={() => void togglePin()}
+                          >
+                            {pinButtonLabel}
+                          </Button>
+                        </div>
+                      )}
+                      {canVeto && (
+                        <div className="flex items-center gap-2">
+                          <Input
+                            value={vetoText}
+                            onChange={(e) => node && setVetoDraft({ id: node.id, text: e.target.value })}
+                            placeholder="证伪理由（可选，如：WAF 伪响应/测试环境误报）…"
+                            className="h-8 text-xs"
+                            disabled={vetoBusy}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") void submitVeto();
+                            }}
+                          />
+                          <Button size="sm" variant="destructive" disabled={vetoBusy} onClick={() => void submitVeto()}>
+                            {vetoBusy ? "处理中…" : "Veto 证伪"}
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   </section>
                 )}

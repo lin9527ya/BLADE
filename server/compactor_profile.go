@@ -53,6 +53,30 @@ func (s *Server) emptyReportPatrolEnabled() bool {
 	return s.m.pg.GetBool(settingEmptyReportPatrol, false)
 }
 
+// observerProjectorLLMEnabled controls the optional fast-model async projector
+// that distills zero-yield terminal intents using compactor_llm_profile_id.
+// Default off: the 0-token deterministic observer always runs.
+func (s *Server) observerProjectorLLMEnabled() bool {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return false
+	}
+	return s.m.pg.GetBool(settingObserverProjectorLLM, false)
+}
+
+// retestTriadBlockEnabled reports whether missing baseline/proof/control
+// triad evidence blocks saving a reproduced/fixed retest verdict.
+// Default false ("warn" mode): saves with triad_status="partial_warn" and warns.
+func (s *Server) retestTriadBlockEnabled() bool {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return false
+	}
+	raw, ok, err := s.m.pg.GetSetting(settingRetestTriadGateMode)
+	if err != nil || !ok {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(raw), "block")
+}
+
 // validateCompactorProfile rejects a stale/invalid profile id before it is
 // persisted; clearing the setting is always allowed.
 func (s *Server) validateCompactorProfile(id int64) error {

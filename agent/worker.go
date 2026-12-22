@@ -99,12 +99,13 @@ type Worker struct {
 	runTimeout time.Duration
 	// extraTools are host-provided tools (e.g. traffic query, oast) appended to
 	// the worker's graph write-back tools.
-	extraTools    []actool.CoreTool
-	notifyFact    func(kind string, intentID, factID int64, summary string, assetIDs []int64)
-	notifyWake    func(wokenIntentIDs []int64, causeNodeID int64)
-	notifyRace    func(outcome db.RaceOutcome)
-	notifyAsset   func(summary string)
-	notifyWorkers func()
+	extraTools               []actool.CoreTool
+	notifyFact               func(kind string, intentID, factID int64, summary string, assetIDs []int64)
+	notifyWake               func(wokenIntentIDs []int64, causeNodeID int64)
+	notifyPremiseInvalidated func(impactedIntentIDs []int64, causeNodeID, causeIntentID int64, summary string)
+	notifyRace               func(outcome db.RaceOutcome)
+	notifyAsset              func(summary string)
+	notifyWorkers            func()
 	// injectConstraints resolves whether this task's operation constraints get
 	// injected into the worker system prompt. Read per run so the settings toggle
 	// takes effect without rebuilding the agent. nil = inject (default).
@@ -362,6 +363,12 @@ func (w *Worker) SetNotifyFact(fn func(kind string, intentID, factID int64, summ
 // SetNotifyWake wires the waiting-intent wake callback (see ToolSet.notifyWake).
 func (w *Worker) SetNotifyWake(fn func(wokenIntentIDs []int64, causeNodeID int64)) {
 	w.notifyWake = fn
+}
+
+// SetNotifyPremiseInvalidated wires the active steering callback when a worker's
+// fact supersedes/contradicts a premise that another running worker relies on.
+func (w *Worker) SetNotifyPremiseInvalidated(fn func(impactedIntentIDs []int64, causeNodeID, causeIntentID int64, summary string)) {
+	w.notifyPremiseInvalidated = fn
 }
 
 // SetNotifyRace wires the race-resolution callback (see ToolSet.notifyRace).
@@ -746,6 +753,128 @@ func intentAssetIDs(intent *db.Node) []int64 {
 	return p.AssetIDs
 }
 
+func intentRoute(intent *db.Node) string {
+	if intent == nil {
+		return ""
+	}
+	var p struct {
+		Route    string `json:"route"`
+		Contract *struct {
+			Route string `json:"route"`
+		} `json:"contract"`
+	}
+	if json.Unmarshal(intent.Payload, &p) != nil {
+		return ""
+	}
+	if strings.TrimSpace(p.Route) != "" {
+		return strings.TrimSpace(p.Route)
+	}
+	if p.Contract != nil {
+		return strings.TrimSpace(p.Contract.Route)
+	}
+	return ""
+}
+
+// renderWorkerScopedContext formats the intent-scoped 2-hop causal context,
+// full-history area dead-ends, nearby hypotheses, and saved checkpoint. It is
+// appended at the tail of the worker's initial user message so the shared
+// task-level overview prefix remains KV-cache friendly.
+func renderWorkerScopedContext(view *db.WorkerScopedView) string {
+	if view == nil {
+		return ""
+	}
+	var b strings.Builder
+	if len(view.Checkpoint) > 0 {
+		b.WriteString("\n\n【上次保存的检查点 Checkpoint（续跑/恢复优先从此处接续）】")
+		if sum := clipLine(SanitizeUntrusted(asText(view.Checkpoint["summary"])), 240); sum != "" {
+			b.WriteString("\n- 进展摘要：" + sum)
+		}
+		if ns, ok := view.Checkpoint["next_steps"].([]any); ok && len(ns) > 0 {
+			steps := make([]string, 0, len(ns))
+			for _, v := range ns {
+				if s := clipLine(SanitizeUntrusted(asText(v)), 120); s != "" {
+					steps = append(steps, s)
+				}
+			}
+			if len(steps) > 0 {
+				b.WriteString("\n- 下一步：" + strings.Join(steps, "；"))
+			}
+		}
+		if oq, ok := view.Checkpoint["open_questions"].([]any); ok && len(oq) > 0 {
+			qs := make([]string, 0, len(oq))
+			for _, v := range oq {
+				if s := clipLine(SanitizeUntrusted(asText(v)), 120); s != "" {
+					qs = append(qs, s)
+				}
+			}
+			if len(qs) > 0 {
+				b.WriteString("\n- 未解问题：" + strings.Join(qs, "；"))
+			}
+		}
+		if ev, ok := view.Checkpoint["evidence_ids"].([]any); ok && len(ev) > 0 {
+			b.WriteString(fmt.Sprintf("\n- 关键证据 id：%v", ev))
+		}
+	}
+	if len(view.LocalFacts) > 0 {
+		b.WriteString("\n\n【本方向 2 跳因果前提（已自动过滤被替代/失效节点）】")
+		for _, f := range view.LocalFacts {
+			tag := f.Kind
+			if f.Confidence != "" {
+				tag += "/" + f.Confidence
+			}
+			if f.Polarity != "" {
+				tag += "/" + f.Polarity
+			}
+			line := fmt.Sprintf("\n- #%d [%s] %s", f.ID, tag, clipLine(SanitizeUntrusted(f.Summary), 180))
+			if len(f.Sources) > 0 {
+				refs := make([]string, 0, len(f.Sources))
+				for _, r := range f.Sources {
+					if r.SHA256 != "" {
+						refs = append(refs, r.Type+":"+r.SHA256[:min(12, len(r.SHA256))])
+					} else if r.ID > 0 {
+						refs = append(refs, fmt.Sprintf("%s:%d", r.Type, r.ID))
+					}
+				}
+				if len(refs) > 0 {
+					line += " (refs=" + strings.Join(refs, ",") + ")"
+				}
+			}
+			b.WriteString(line)
+		}
+	}
+	if len(view.AreaDeadEnds) > 0 {
+		b.WriteString("\n\n【同资产/同路线已证实死胡同（全历史，避免重复踩坑）】")
+		for _, d := range view.AreaDeadEnds {
+			line := fmt.Sprintf("\n- #%d [%s] %s", d.ID, d.Kind, clipLine(SanitizeUntrusted(d.Summary), 160))
+			var meta []string
+			if d.Endpoint != "" {
+				meta = append(meta, "endpoint="+clipLine(SanitizeUntrusted(d.Endpoint), 80))
+			}
+			if d.IdentityScope != "" {
+				meta = append(meta, "identity="+clipLine(SanitizeUntrusted(d.IdentityScope), 40))
+			}
+			if d.Limitations != "" {
+				meta = append(meta, "控制点/限制="+clipLine(SanitizeUntrusted(d.Limitations), 120))
+			}
+			if len(meta) > 0 {
+				line += " (" + strings.Join(meta, "; ") + ")"
+			}
+			b.WriteString(line)
+		}
+	}
+	if len(view.Hypotheses) > 0 {
+		b.WriteString("\n\n【相关活跃假设（用 link_hypothesis_evidence 挂接支持/反证）】")
+		for _, h := range view.Hypotheses {
+			text := h.Summary
+			if h.Hypothesis != "" && h.Hypothesis != h.Summary {
+				text += " — " + h.Hypothesis
+			}
+			b.WriteString(fmt.Sprintf("\n- #%d [%s, +%d/-%d] %s", h.ID, h.State, h.Supports, h.Refutes, clipLine(SanitizeUntrusted(text), 180)))
+		}
+	}
+	return b.String()
+}
+
 func renderWorkerRunningPeers(ts *db.ExplorationStore, selfIntentID int64) string {
 	if ts == nil {
 		return ""
@@ -876,13 +1005,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetRotateEgressHandler(w.rotateEgress) // WAF 封禁出口时切换 Clash 节点
 	tsx.SetEgressNodesHandler(w.egressNodes)
 	tsx.SetSelectEgressNodeHandler(w.selectEgressNode)
-	tsx.SetEnrich(enr)                    // async DNS/HTTP auto-completion for assets this worker writes
-	tsx.SetNotifyFinding(notifyFinding)   // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
-	tsx.SetNotifyFact(w.notifyFact)       // 事实/矛盾/否定写回 → 语义触发
-	tsx.SetNotifyWake(w.notifyWake)       // 前置事实满足 → 唤醒休眠意图
-	tsx.SetNotifyRace(w.notifyRace)       // 先证者胜 → 取消同组兄弟
-	tsx.SetNotifyAsset(w.notifyAsset)     // 新资产登记 → 语义触发
-	tsx.SetNotifyWorkers(w.notifyWorkers) // 自动打法验证意图落库 → 立即唤醒调度
+	tsx.SetEnrich(enr)                                          // async DNS/HTTP auto-completion for assets this worker writes
+	tsx.SetNotifyFinding(notifyFinding)                         // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
+	tsx.SetNotifyFact(w.notifyFact)                             // 事实/矛盾/否定写回 → 语义触发
+	tsx.SetNotifyWake(w.notifyWake)                             // 前置事实满足 → 唤醒休眠意图
+	tsx.SetNotifyPremiseInvalidated(w.notifyPremiseInvalidated) // 前置事实被推翻/替代 → 实时纠偏在跑 Worker
+	tsx.SetNotifyRace(w.notifyRace)                             // 先证者胜 → 取消同组兄弟
+	tsx.SetNotifyAsset(w.notifyAsset)                           // 新资产登记 → 语义触发
+	tsx.SetNotifyWorkers(w.notifyWorkers)                       // 自动打法验证意图落库 → 立即唤醒调度
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
@@ -891,6 +1021,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, LogicalSessionID: intent.LogicalSessionID, ExecutionGeneration: intent.ExecutionGeneration, ExecutionOwner: intent.Owner})
+	ctx = WithArtifactArchiver(ctx, ts, filepath.Join(w.workDir, "tasks", strconv.FormatInt(taskID, 10)), intent.ID)
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 	mergeDeferred(&def, deferWorkerTools(tools))
@@ -1085,6 +1216,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	playbookBrief := tsx.playbookBriefForIntent(intent)
 	if playbookBrief != "" {
 		intentTurn += playbookBrief
+	}
+	if scoped, serr := ts.ScopedWorkerContext(intent.ID, intentAssetIDs(intent), intentRoute(intent)); serr == nil {
+		if block := renderWorkerScopedContext(scoped); block != "" {
+			intentTurn += block
+		}
 	}
 	input := overview
 	if strings.TrimSpace(input) == "" {

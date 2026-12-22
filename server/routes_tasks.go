@@ -25,6 +25,8 @@ func (s *Server) registerTaskRoutes(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/campaigns/{id}/attack-chains", s.campaignAttackChains)
 	// 通用「节点 → 人工意图」与 AD 路径标记：只生成意图/写节点属性，不直接执行。
 	mux.HandleFunc("POST /api/tasks/{id}/nodes/{nid}/follow-up-intent", s.taskFollowUpIntent)
+	mux.HandleFunc("POST /api/tasks/{id}/nodes/{nid}/pin", s.setTaskNodePinned)
+	mux.HandleFunc("POST /api/tasks/{id}/nodes/{nid}/veto", s.vetoTaskNode)
 	mux.HandleFunc("POST /api/tasks/{id}/ad-objects/{oid}/owned", s.setADObjectOwned)
 	mux.HandleFunc("POST /api/tasks/{id}/ad-objects/{oid}/pursue", s.pursueADObject)
 	// 检测验证人工录入：与 agent 工具共用校验，落同一类 detection 节点。
