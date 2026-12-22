@@ -15,7 +15,7 @@
 
 | 项目 | 要求 |
 |---|---|
-| 操作系统 / 架构 | Linux **amd64**。当前发布镜像 `linya9527/blade:0.9.53` 是单架构 `linux/amd64`；**arm64 机器**需本地构建或另行发布多架构镜像 |
+| 操作系统 / 架构 | Linux **amd64**。当前发布镜像 `linya9527/blade:0.9.54` 是单架构 `linux/amd64`；**arm64 机器**需本地构建或另行发布多架构镜像 |
 | 容器运行时 | Docker Engine + Docker Compose v2（`docker compose version` 可用） |
 | 权限 | 当前用户可访问 Docker daemon（在 `docker` 组，或使用 sudo/root）；`install.sh` 在 Linux 上可自动安装 Docker |
 | 必填文件 | `.env`（至少设置 `POSTGRES_PASSWORD`、`POSTGRES_APP_PASSWORD`）；仓库内的 `docker-compose.yml`、`deploy/postgres-roles.sh`、`deploy/seccomp-blade.json`、`skills/` |
@@ -57,7 +57,7 @@ cp .env.example .env
 # 编辑 .env：
 #   POSTGRES_PASSWORD=<随机强密码>
 #   POSTGRES_APP_PASSWORD=<另一个随机强密码，勿与上面相同>
-#   BLADE_IMAGE=linya9527/blade:0.9.53
+#   BLADE_IMAGE=linya9527/blade:0.9.54
 # 可选：ANTHROPIC_API_KEY / OPENAI_API_KEY / BLADE_LLM_* / SEARXNG_* / 端口
 chmod 600 .env
 
@@ -78,7 +78,7 @@ cp .env.example .env
 docker compose up -d --build   # 构建镜像 blade:${BLADE_TAG:-local} 并启动全栈
 ```
 
-> 本地构建的镜像名默认是 `blade:local`；发布模式镜像是 `linya9527/blade:0.9.53`。修改代码后要重新 `./build.sh --docker && docker compose up -d --build`。
+> 本地构建的镜像名默认是 `blade:local`；发布模式镜像是 `linya9527/blade:0.9.54`。修改代码后要重新 `./build.sh --docker && docker compose up -d --build`。
 
 ### 2.4 首启配置
 
@@ -99,7 +99,7 @@ docker compose logs --tail=100 blade
 
 | 变量 | 默认 / 示例 | 作用 |
 |---|---|---|
-| `BLADE_IMAGE` | 注释为空；拉取模式填 `linya9527/blade:0.9.53` | 非空时使用远程镜像；**设置后不要用 `--build` 期待覆盖它** |
+| `BLADE_IMAGE` | 注释为空；拉取模式填 `linya9527/blade:0.9.54` | 非空时使用远程镜像；**设置后不要用 `--build` 期待覆盖它** |
 | `BLADE_TAG` | `local` | 本地构建模式镜像 `blade:<tag>` |
 | `BLADE_DOCKER_PORT` | `19898` | 宿主 loopback 映射端口（容器内固定 `:19898`） |
 | `POSTGRES_USER` / `POSTGRES_DB` | `blade` / `blade` | 超级用户与数据库名 |
@@ -274,7 +274,7 @@ curl -fsS http://127.0.0.1:${BLADE_DOCKER_PORT:-19898}/api/health
 |---|---|
 | `请在 .env 设置 POSTGRES_PASSWORD` / `POSTGRES_APP_PASSWORD` | 没有 `.env` 或字段为空；`cp .env.example .env`，填两个不同强密码；不要用示例口令 |
 | `docker compose pull` 报 denied / no matching manifest | 确认 tag 存在且当前是 `linux/amd64`；arm64 需本地构建或发布多架构镜像；检查 Docker Hub 网络/限流 |
-| `docker compose up -d --no-build` 找不到本地镜像 | 未设置 `BLADE_IMAGE` 且本地没有 `blade:local`；设置 `BLADE_IMAGE=linya9527/blade:0.9.53` 并 `pull`，或走本地 `up -d --build` |
+| `docker compose up -d --no-build` 找不到本地镜像 | 未设置 `BLADE_IMAGE` 且本地没有 `blade:local`；设置 `BLADE_IMAGE=linya9527/blade:0.9.54` 并 `pull`，或走本地 `up -d --build` |
 | `blade` 一直 unhealthy | `docker compose logs --tail=200 blade`；看是否缺 LLM（正常提示但不会让 health 失败）、seccomp 文件路径缺失、数据库口令不匹配或端口冲突 |
 | `port is already allocated` | 修改 `.env` 的 `BLADE_DOCKER_PORT` / `SEARXNG_PORT` 后 `docker compose up -d --no-build` |
 | `no LLM provider configured — engine idle` | 在 UI 配置 LLM Profile，或在 `.env` 填 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `BLADE_LLM_*` 后重建 |

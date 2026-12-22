@@ -2,6 +2,29 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.9.54] - 2026-12-22
+
+### 安全加固（反反制与抗蜜罐）
+
+- **容器与运行时纵深加固（P0）**：`deploy/seccomp-blade.json` 新增拒绝 `memfd_create` 与 `execveat` 系统调用阻断无文件内存载荷执行；`Dockerfile` 与子进程隔离（`hardenAgentCmd`）强制注入安全 Python/Git 环境变量（`PYTHONDONTWRITEBYTECODE=1`、`PYTHONSAFEPATH=1`、`PYTHONNOUSERSITE=1`、`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_TERMINAL_PROMPT=0`、`GIT_ALLOW_PROTOCOL=http:https`）。
+- **Class 1/2/3 陷阱与蜜标外带拦截（P0）**：新增 `guard/trap_guard.go` 与 `guard/taint_guard.go`——对高确定性陷阱（`git-dumper` 自动 checkout、有毒 `.git/config` 钩子/命令、`pickle`/`joblib`/`marshal`/`dill`/`shelve` 反序列化、不安全 `yaml.load`、`kubeconfig`/`aws` `exec:`/`credential_process`、已知 CanaryToken 域名）硬拒绝；对边界风险（本地/URL/自定义源 `pip install`、未带 `--ignore-scripts` 的 `npm`/`pnpm`/`yarn install`、带凭据越界调用第三方云/IdP API）强制转人工审批；在下载/解压/git 命令后自动清理 `.pyc`/`.pyo` 并巡检有毒 `.git/config`。
+- **凭据污点、OAST 证据闸与敌对目标广播（P1）**：`report_credential` 强制写入 `source=target-supplied`；`report_finding` 对仅凭自宣称蜜罐横幅或裸 OAST 回调（无实际执行证明）的高危/严重 RCE 或接管发现给出证据闸告警；新增 `server/hostile_broadcast.go` 实现敌对事件 30s 去重、蜜罐复核记账、钉选负向事实、兄弟 Worker 实时 `SteerWork` 广播及可选自动冻结开关 `hostile_target_auto_freeze`（默认关闭，可在设置页切换），并在 Prometheus（`blade_hostile_target_alerts_total{kind}`）与系统诊断面板暴露告警统计。
+
+### 黑板架构与人机协同治理
+
+- **意图生命周期、因果回滚与突破广播**：补齐意图 DAG、证据版本链、事实失活级联与突破级事件实时广播机制；提供图谱探索抽屉的交互操作与设置页对应治理开关。
+- **黑板投影与工具输出精简**：新增 `agent/output_clean.go` 无损结算终端 `\r` 进度帧、折叠连续重复行、脱敏大块 base64/SVG/CSS（保留攻击面标签），原全量落 CAS 后执行 Head 60% + Tail 35% 截断，`DefaultMaxToolOutputChars` 收紧至 10000；`ExecStatus` 头尾窗口调整为 4KB+4KB 并去除重叠；常规 `FenceUntrusted` 切换紧凑围栏（命中注入特征自动升级完整警示）；有界黑板投影预算默认调至 50000 字符，静态说明迁入可缓存系统提示并保留单行 `company_knowledge_note` 只读先验说明；Micro-Compaction 覆盖重型只读与直连 MCP 工具并保留 `artifact_sha256` 回读指针。
+
+### 后端性能、存储治理与多源测绘
+
+- **后端优化与存储治理**：优化列表检索与并发执行链路，完善任务/执行产物与日志的存储治理能力；修复突破广播数组扫描、设置契约白名单与未知情报源验收用例。
+- **多源空间测绘扩展**：在 FOFA 之外扩展 Quake、Hunter、Shodan 与 crt.sh 多源空间测绘/证书情报接入，并在设置页与资产检索页补齐对应配置与入口。
+
+### 前端架构与实战交互
+
+- **SSE 连接池与错误边界**：统一实时流 SSE 连接池复用，为关键视图补充 Error Boundary 容错兜底，清理 25 个冗余依赖并实现 Biome 0 报错基线。
+- **可观测性与实战增强**：系统运维诊断面板新增运行指标与反反制告警统计；探索图谱支持筛选与导出，命令面板、流量 cURL 导出等高频交互同步增强。
+
 ## [0.9.53] - 2026-12-21
 
 ### 缓存命中优化

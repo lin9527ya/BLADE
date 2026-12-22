@@ -95,7 +95,7 @@ install_docker(){
     use_pull=1
   fi
   if [ "$use_pull" -eq 1 ]; then
-    image="${BLADE_IMAGE:-${env_image:-linya9527/blade:0.9.53}}"
+    image="${BLADE_IMAGE:-${env_image:-linya9527/blade:0.9.54}}"
     if grep -qE '^BLADE_IMAGE=' .env 2>/dev/null; then
       sed -i.bak "s|^BLADE_IMAGE=.*|BLADE_IMAGE=${image}|" .env
     else

@@ -89,7 +89,7 @@ cd BLADE
 
 脚本会：检测 / 自动安装 Docker → 让你选 **① 全部 Docker** 或 **② 本地编译运行**：
 
-- **① 全部 Docker**：自动生成/沿用 `.env`（询问数据库密码，可回车随机）→ 有 Go/npm 且未设置 `BLADE_IMAGE` 时本地构建；无 Go/npm 或已设置 `BLADE_IMAGE` 时拉取远程镜像（默认 `linya9527/blade:0.9.53`）→ 全栈启动 postgres + blade + searxng。
+- **① 全部 Docker**：自动生成/沿用 `.env`（询问数据库密码，可回车随机）→ 有 Go/npm 且未设置 `BLADE_IMAGE` 时本地构建；无 Go/npm 或已设置 `BLADE_IMAGE` 时拉取远程镜像（默认 `linya9527/blade:0.9.54`）→ 全栈启动 postgres + blade + searxng。
 - **② 本地运行**：选数据库（连已有 / 用 Docker 起一个）→ 生成 `config.json` → `go` 编译内嵌单二进制 → 启动。
 
 Docker 默认端口为 **19898**；装好后打开 **http://localhost:19898**（首次进入 `/setup` 设置管理员密码）。
@@ -107,7 +107,7 @@ docker compose up -d --build  # 本地构建镜像并全栈启动（含 postgres
 
 也可以直接拉取 Docker Hub 镜像运行（全新机器无需 Go/npm，推荐）：先 `cp .env.example .env` 并填写
 `POSTGRES_PASSWORD`、`POSTGRES_APP_PASSWORD`，在 `.env` 中设置
-`BLADE_IMAGE=linya9527/blade:0.9.53`，然后执行：
+`BLADE_IMAGE=linya9527/blade:0.9.54`，然后执行：
 
 ```bash
 docker compose pull blade
@@ -217,7 +217,7 @@ cd BLADE
 cd BLADE
 git pull                       # 更新 compose / 脚本（可选）
 
-# 拉取模式（推荐，需在 .env 设置 BLADE_IMAGE=linya9527/blade:0.9.53）
+# 拉取模式（推荐，需在 .env 设置 BLADE_IMAGE=linya9527/blade:0.9.54）
 docker compose pull blade
 docker compose up -d --no-build     # 全栈启动/更新；不要只起 blade，searxng 是伴生服务
 
