@@ -2065,7 +2065,7 @@ func accP21(t *testing.T, e *accEnv) {
 	if flat := call(`domain="example.com"`); strings.Contains(flat, "命中") {
 		t.Fatalf("配额已到顶，不该再有成功查询: %s", flat)
 	}
-	ures, err := intelTool.Call(ctx, json.RawMessage(`{"provider":"quake","expr":"x"}`), nil)
+	ures, err := intelTool.Call(ctx, json.RawMessage(`{"provider":"unknown_source","expr":"x"}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

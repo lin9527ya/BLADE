@@ -1,5 +1,7 @@
 package db
 
+import "encoding/json"
+
 // RepeatedCommandIntent is an advisory watchdog signal: an intent whose worker
 // has launched the same normalized command several times. It never blocks or
 // cancels anything; the planner decides whether to steer, wait, or let it run.
@@ -164,7 +166,7 @@ func (s *ExplorationStore) RecentBreakthroughsAfter(afterNodeID int64, limit int
 	}
 	rows, err := s.db.Query(`SELECT n.id, n.kind,
   COALESCE(NULLIF(n.payload->>'summary',''), NULLIF(n.payload->>'text',''), ''),
-  COALESCE((SELECT array_agg(a.asset_id ORDER BY a.asset_id) FROM exploration_anchors a WHERE a.node_id=n.id), '{}'::bigint[]),
+  COALESCE((SELECT json_agg(a.asset_id ORDER BY a.asset_id) FROM exploration_anchors a WHERE a.node_id=n.id), '[]'::json)::text,
   COALESCE((SELECT e.src_id FROM exploration_edges e WHERE e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='yields' ORDER BY e.src_id LIMIT 1), 0)
 FROM exploration_nodes n
 WHERE n.exploration_id=$1 AND n.id > $2
@@ -180,9 +182,11 @@ ORDER BY n.id ASC LIMIT $3`, s.expID, afterNodeID, limit)
 	var out []BreakthroughNode
 	for rows.Next() {
 		var b BreakthroughNode
-		if err := rows.Scan(&b.ID, &b.Kind, &b.Summary, &b.AssetIDs, &b.ProducerID); err != nil {
+		var assetsJSON string
+		if err := rows.Scan(&b.ID, &b.Kind, &b.Summary, &assetsJSON, &b.ProducerID); err != nil {
 			return nil, err
 		}
+		_ = json.Unmarshal([]byte(assetsJSON), &b.AssetIDs)
 		out = append(out, b)
 	}
 	return out, rows.Err()
