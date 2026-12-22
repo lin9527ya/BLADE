@@ -65,12 +65,23 @@ export function AgentEffortOverrides({ agentKey }: { agentKey: string }) {
         {data?.profiles.map((p) => {
           const current = overrides.get(String(p.profile_id)) ?? NONE;
           return (
-            <div key={p.profile_id} className="grid grid-cols-[minmax(0,1fr)_auto_11rem] items-center gap-2 rounded-md border px-2.5 py-1.5">
+            <div
+              key={p.profile_id}
+              className="grid grid-cols-[minmax(0,1fr)_auto_11rem] items-center gap-2 rounded-md border px-2.5 py-1.5"
+            >
               <div className="min-w-0">
                 <div className="truncate text-sm">
                   {p.name}
-                  {p.is_default && <Badge variant="outline" className="ml-2">默认</Badge>}
-                  {p.has_key ? null : <Badge variant="destructive" className="ml-2">缺 Key</Badge>}
+                  {p.is_default && (
+                    <Badge variant="outline" className="ml-2">
+                      默认
+                    </Badge>
+                  )}
+                  {p.has_key ? null : (
+                    <Badge variant="destructive" className="ml-2">
+                      缺 Key
+                    </Badge>
+                  )}
                 </div>
                 <div className="text-muted-foreground truncate font-mono text-[10px]">
                   #{p.profile_id} · {p.format}/{p.model} · profile={p.profile_effort || "未设置"}
@@ -80,7 +91,11 @@ export function AgentEffortOverrides({ agentKey }: { agentKey: string }) {
                 {p.effort ? `${p.effort} (${p.source})` : "未设置"}
               </Badge>
               <div className="flex items-center gap-2">
-                <Select value={current} onValueChange={(v) => void save(String(p.profile_id), v)} disabled={saving === String(p.profile_id)}>
+                <Select
+                  value={current}
+                  onValueChange={(v) => void save(String(p.profile_id), v)}
+                  disabled={saving === String(p.profile_id)}
+                >
                   <SelectTrigger className="h-7 w-28 text-xs">
                     <SelectValue />
                   </SelectTrigger>

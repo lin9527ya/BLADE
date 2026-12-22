@@ -752,7 +752,14 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         setPending(0);
       }
       return api
-        .explorationNodes(taskId, { page, size, kinds, states: stateFilter ? [stateFilter] : undefined, q: query, order })
+        .explorationNodes(taskId, {
+          page,
+          size,
+          kinds,
+          states: stateFilter ? [stateFilter] : undefined,
+          q: query,
+          order,
+        })
         .then((r) => {
           if (!alive()) return;
           // 直播位每轮都刷新;其它位置只渲染第一次,之后轮询仅更新未读计数。

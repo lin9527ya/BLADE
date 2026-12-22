@@ -40,11 +40,7 @@ export function PlaybookMDImport({ onImported }: { onImported: () => void }) {
       toast.error("Markdown 文件不能超过 512KB");
       return;
     }
-    if (
-      !window.confirm(
-        "Markdown 内容会发送到当前激活的 LLM 配置进行总结，导入卡会作为低置信度草稿。是否继续？",
-      )
-    ) {
+    if (!window.confirm("Markdown 内容会发送到当前激活的 LLM 配置进行总结，导入卡会作为低置信度草稿。是否继续？")) {
       if (fileRef.current) fileRef.current.value = "";
       return;
     }
@@ -210,7 +206,9 @@ export function PlaybookMDImport({ onImported }: { onImported: () => void }) {
             {drafts.length === 0 && <p className="text-muted-foreground text-sm">没有可导入的卡片。</p>}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>取消</Button>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              取消
+            </Button>
             <Button onClick={commit} disabled={importing || drafts.length === 0}>
               {importing ? "导入中…" : `导入选中 ${drafts.filter((d) => d.selected).length} 张`}
             </Button>

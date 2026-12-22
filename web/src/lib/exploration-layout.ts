@@ -51,7 +51,15 @@ const OUTCOME_NODE_KINDS = new Set<ExploreKind>([
   "footprint",
 ]);
 // race_lost 是死状态（被先证者取代，不再推进）；waiting 不是死状态——它在等前置，必须留在图上。
-const DEAD_INTENT_STATES = new Set(["negative", "out-of-scope", "no_output", "exhausted", "deleted", "stopped", "race_lost"]);
+const DEAD_INTENT_STATES = new Set([
+  "negative",
+  "out-of-scope",
+  "no_output",
+  "exhausted",
+  "deleted",
+  "stopped",
+  "race_lost",
+]);
 
 // 正向推进关系（src → dst）：决定左→右时间与因果分层顺序。
 const FORWARD_CAUSAL_RELS = new Set([
@@ -401,9 +409,9 @@ export interface ExplorationFilterOptions {
 // 像"目标派生了所有方向"；目标未达成时尤其误导。这里只保留 proves（证据证明目标），
 // 目标与意图/事实的其余连线都不进入展示层。布局仍会拿到完整边集，节点位置不跳。
 export function stripGoalPlanningEdges(nodes: TaskNode[], edges: Edge[]): Edge[] {
-	const goals = new Set(nodes.filter((n) => n.type === "goal").map((n) => n.id));
-	if (goals.size === 0) return edges;
-	return edges.filter((e) => e.rel === "proves" || (!goals.has(e.src) && !goals.has(e.dst)));
+  const goals = new Set(nodes.filter((n) => n.type === "goal").map((n) => n.id));
+  if (goals.size === 0) return edges;
+  return edges.filter((e) => e.rel === "proves" || (!goals.has(e.src) && !goals.has(e.dst)));
 }
 
 export function filterExplorationGraph(

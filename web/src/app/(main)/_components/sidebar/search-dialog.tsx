@@ -4,7 +4,25 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { BookOpenIcon, BugIcon, Clock3Icon, NetworkIcon, SearchIcon, ShieldAlertIcon, TargetIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  BookOpenIcon,
+  BugIcon,
+  Clock3Icon,
+  HardDriveIcon,
+  KeyboardIcon,
+  MoonIcon,
+  NetworkIcon,
+  OctagonXIcon,
+  PlusCircleIcon,
+  RadarIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+  SunIcon,
+  TargetIcon,
+} from "lucide-react";
+import { useTheme } from "next-themes";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +35,7 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -165,7 +184,9 @@ function rememberRecent(item: RecentItem) {
 
 export function SearchDialog() {
   const { t } = useI18n();
+  const { resolvedTheme, setTheme } = useTheme();
   const [open, setOpen] = React.useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [remote, setRemote] = React.useState<RemoteResults>(EMPTY_REMOTE);
   const [loading, setLoading] = React.useState(false);
@@ -190,9 +211,17 @@ export function SearchDialog() {
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === "j" && (e.metaKey || e.ctrlKey)) {
+      if ((e.key.toLowerCase() === "k" || e.key.toLowerCase() === "j") && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
       }
     };
     document.addEventListener("keydown", down);
@@ -234,23 +263,26 @@ export function SearchDialog() {
     };
   }, [open, trimmed]);
 
-  const handleOpenChange = (value: boolean) => {
+  const handleOpenChange = React.useCallback((value: boolean) => {
     setOpen(value);
     if (!value) {
       setQuery("");
       setRemote(EMPTY_REMOTE);
       setLoading(false);
     }
-  };
+  }, []);
 
-  const navigate = (url: string, newTab?: boolean) => {
-    handleOpenChange(false);
-    if (newTab) {
-      window.open(url, "_blank", "noopener,noreferrer");
-    } else {
-      router.push(url);
-    }
-  };
+  const navigate = React.useCallback(
+    (url: string, newTab?: boolean) => {
+      handleOpenChange(false);
+      if (newTab) {
+        window.open(url, "_blank", "noopener,noreferrer");
+      } else {
+        router.push(url);
+      }
+    },
+    [handleOpenChange, router],
+  );
 
   const handleSelect = (item: SearchItem) => {
     if (item.disabled) return;
@@ -273,6 +305,87 @@ export function SearchDialog() {
     navigate(item.url);
   };
 
+  const quickActions = React.useMemo(
+    () => [
+      {
+        id: "action-new-task",
+        label: "新建渗透任务",
+        subtitle: "前往任务工作台创建新目标任务",
+        keywords: ["new", "task", "create", "新建", "任务"],
+        icon: PlusCircleIcon,
+        run: () => navigate("/function/tasks"),
+      },
+      {
+        id: "action-toggle-theme",
+        label: resolvedTheme === "dark" ? "切换为浅色主题" : "切换为深色主题",
+        subtitle: "立即切换控制台浅色 / 深色配色",
+        keywords: ["theme", "dark", "light", "主题", "暗黑", "深色", "浅色"],
+        icon: resolvedTheme === "dark" ? SunIcon : MoonIcon,
+        run: () => {
+          const next = resolvedTheme === "dark" ? "light" : "dark";
+          setTheme(next);
+          handleOpenChange(false);
+          toast.success(next === "dark" ? "已切换为深色主题" : "已切换为浅色主题");
+        },
+      },
+      {
+        id: "action-intel-search",
+        label: "多源情报资产搜索",
+        subtitle: "FOFA / 360 Quake / 奇安信 Hunter / Shodan / crt.sh",
+        keywords: ["fofa", "quake", "hunter", "shodan", "crtsh", "情报", "测绘"],
+        icon: RadarIcon,
+        run: () => navigate("/function/assets"),
+      },
+      {
+        id: "action-kill-switch",
+        label: "紧急停机开关与授权管控（RoE）",
+        subtitle: "查看或触发平台级停机开关与作业时间窗",
+        keywords: ["kill", "stop", "roe", "scope", "停机", "紧急", "授权"],
+        icon: OctagonXIcon,
+        run: () => navigate("/system/settings?section=scope"),
+      },
+      {
+        id: "action-diagnostics",
+        label: "运行体检与实时指标",
+        subtitle: "SSE 订阅、Observer 纠偏、缓存诊断与 Prometheus 导出",
+        keywords: ["metrics", "prometheus", "sse", "diagnostics", "诊断", "体检", "指标"],
+        icon: ActivityIcon,
+        run: () => navigate("/system/ops"),
+      },
+      {
+        id: "action-storage",
+        label: "存储体检与磁盘清理",
+        subtitle: "按任务与表分类清理日志、转写与 content_artifacts",
+        keywords: ["storage", "clean", "vacuum", "disk", "存储", "清理"],
+        icon: HardDriveIcon,
+        run: () => navigate("/system/storage"),
+      },
+      {
+        id: "action-shortcuts",
+        label: "查看键盘快捷键速查表",
+        subtitle: "按 ? 随时打开快捷键说明",
+        keywords: ["shortcut", "hotkey", "keyboard", "快捷键", "帮助"],
+        icon: KeyboardIcon,
+        run: () => {
+          handleOpenChange(false);
+          setShortcutsOpen(true);
+        },
+      },
+    ],
+    [resolvedTheme, setTheme, handleOpenChange, navigate],
+  );
+
+  const matchedActions = React.useMemo(() => {
+    if (!trimmed) return quickActions;
+    const needle = trimmed.toLowerCase();
+    return quickActions.filter(
+      (a) =>
+        a.label.toLowerCase().includes(needle) ||
+        a.subtitle.toLowerCase().includes(needle) ||
+        a.keywords.some((k) => k.toLowerCase().includes(needle)),
+    );
+  }, [quickActions, trimmed]);
+
   const localPages = React.useMemo(() => {
     if (!trimmed) return [];
     const needle = trimmed.toLowerCase();
@@ -291,7 +404,7 @@ export function SearchDialog() {
     items: remote[config.key] ?? [],
   })).filter((group) => group.items.length > 0);
 
-  const hasResults = localPages.length > 0 || remoteGroups.length > 0;
+  const hasResults = matchedActions.length > 0 || localPages.length > 0 || remoteGroups.length > 0;
 
   const renderGroups = (items: SearchItem[]) =>
     groupBy(items).map(({ group, items: groupItems }, index) => (
@@ -330,13 +443,13 @@ export function SearchDialog() {
         <SearchIcon data-icon="inline-start" />
         Search
         <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
-          <span className="text-xs">⌘</span>J
+          <span className="text-xs">⌘</span>K
         </kbd>
       </Button>
       <CommandDialog open={open} onOpenChange={handleOpenChange}>
         <Command shouldFilter={false}>
           <CommandInput
-            placeholder={t("sidebar.searchMenu", "搜索任务、发现、资产、CVE、打法…（Ctrl/⌘ + J 随时唤起）")}
+            placeholder={t("sidebar.searchMenu", "输入命令或搜索任务、发现、资产、CVE…（Ctrl/⌘ + K / J）")}
             value={query}
             onValueChange={setQuery}
           />
@@ -346,12 +459,29 @@ export function SearchDialog() {
             ) : null}
             {trimmed ? (
               <>
+                {matchedActions.length > 0 && (
+                  <CommandGroup heading="快捷操作">
+                    {matchedActions.map((act) => {
+                      const Icon = act.icon;
+                      return (
+                        <CommandItem key={act.id} value={`action ${act.label} ${act.subtitle}`} onSelect={act.run}>
+                          <Icon className="size-4 text-primary" />
+                          <span className="flex min-w-0 flex-col">
+                            <span className="truncate">{act.label}</span>
+                            <span className="truncate text-muted-foreground text-xs">{act.subtitle}</span>
+                          </span>
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandGroup>
+                )}
+                {matchedActions.length > 0 && localPages.length > 0 && <CommandSeparator />}
                 {localPages.length > 0 && renderGroups(localPages)}
                 {remoteGroups.map((group, index) => {
                   const Icon = group.icon;
                   return (
                     <React.Fragment key={group.key}>
-                      {(index > 0 || localPages.length > 0) && <CommandSeparator />}
+                      {(index > 0 || localPages.length > 0 || matchedActions.length > 0) && <CommandSeparator />}
                       <CommandGroup heading={group.label}>
                         {group.items.map((item) => (
                           <CommandItem
@@ -382,6 +512,21 @@ export function SearchDialog() {
               </>
             ) : (
               <>
+                <CommandGroup heading="快捷操作">
+                  {quickActions.map((act) => {
+                    const Icon = act.icon;
+                    return (
+                      <CommandItem key={act.id} value={`action ${act.label} ${act.subtitle}`} onSelect={act.run}>
+                        <Icon className="size-4 text-primary" />
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate">{act.label}</span>
+                          <span className="truncate text-muted-foreground text-xs">{act.subtitle}</span>
+                        </span>
+                      </CommandItem>
+                    );
+                  })}
+                </CommandGroup>
+                <CommandSeparator />
                 {recent.length > 0 && (
                   <>
                     <CommandGroup heading="最近访问">
@@ -413,6 +558,32 @@ export function SearchDialog() {
           </CommandList>
         </Command>
       </CommandDialog>
+
+      <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyboardIcon className="size-4" />
+              键盘快捷键速查
+            </DialogTitle>
+            <DialogDescription>全局与高频工作台快捷按键（在输入框聚焦时自动静默）。</DialogDescription>
+          </DialogHeader>
+          <div className="divide-y text-sm">
+            {[
+              ["Ctrl / ⌘ + K 或 J", "打开全局命令面板与搜索"],
+              ["Ctrl / ⌘ + B", "展开 / 折叠左侧导航栏"],
+              ["?", "打开 / 关闭此快捷键速查表"],
+              ["Enter / Shift + Enter", "探索图搜索框：跳转下一个 / 上一个节点"],
+              ["Esc", "关闭当前弹窗或清空图谱搜索"],
+            ].map(([keys, desc]) => (
+              <div key={keys} className="flex items-center justify-between gap-4 py-2.5">
+                <span className="text-muted-foreground">{desc}</span>
+                <kbd className="shrink-0 rounded border bg-muted px-2 py-0.5 font-mono text-xs">{keys}</kbd>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

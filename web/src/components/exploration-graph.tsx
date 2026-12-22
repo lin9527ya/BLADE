@@ -28,13 +28,15 @@ import {
 import {
   ChevronDown,
   ChevronUp,
+  Copy,
+  Download,
   Eye,
   Focus,
   Footprints,
-  PackageOpen,
   GitBranch,
   Layers,
   Maximize2,
+  PackageOpen,
   Pause,
   Play,
   RotateCcw,
@@ -44,6 +46,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { collapseDigestGraph, nodeSummary, prioTone, typeMeta, viewKind } from "./_parts/graph-helpers";
 import { NodeDetailDialog } from "./_parts/node-detail-dialog";
@@ -60,15 +63,21 @@ import {
   extractNodeCardMeta,
   filterExplorationGraph,
   findMatchingNodeIds,
-  stripGoalPlanningEdges,
   INFRA_AUTO_HIDE_THRESHOLD,
   isInfraNode,
   LAYOUT_ROW_H,
+  stripGoalPlanningEdges,
 } from "@/lib/exploration-layout";
+import {
+  exportGraphToMermaid,
+  exportGraphToSvg,
+  matchesGovernanceFilter,
+  type NodeGovernanceFilter,
+} from "@/lib/graph-export";
 import { buildReplayPlan, sliceGraphForReplay } from "@/lib/graph-replay";
 import { toneClasses } from "@/lib/status";
 import type { Edge, ExploreKind, TaskNode } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 export const relLabel: Record<string, string> = {
   spawns: "派生",
@@ -395,6 +404,7 @@ function ExplorationGraphInner({
   const [infraFoldOverride, setInfraFoldOverride] = React.useState<boolean | null>(null);
   const [focusOutcomesOnly, setFocusOutcomesOnly] = React.useState(false);
   const [hideDeadLeaves, setHideDeadLeaves] = React.useState(false);
+  const [governanceFilter, setGovernanceFilter] = React.useState<NodeGovernanceFilter>("all");
   // 痕迹默认折叠；点击工具条按钮展开。痕迹多时逐一铺卡会显著拖慢画布，
   // 但它们仍留在完整图中，展开/搜索/详情都可再看到。
   const [footprintFoldOverride, setFootprintFoldOverride] = React.useState<boolean | null>(null);
@@ -430,10 +440,37 @@ function ExplorationGraphInner({
   const artifactCount = React.useMemo(() => viewNodes.filter((n) => n.type === "artifact").length, [viewNodes]);
   const hideArtifacts = artifactFoldOverride ?? artifactCount > 0;
 
-  const { nodes: filteredNodes, edges: filteredEdges } = React.useMemo(
-    () => filterExplorationGraph(viewNodes, viewEdges, { hideInfra, focusOutcomesOnly, hideDeadLeaves, hideFootprints, hideArtifacts }),
+  const { nodes: baseFilteredNodes, edges: baseFilteredEdges } = React.useMemo(
+    () =>
+      filterExplorationGraph(viewNodes, viewEdges, {
+        hideInfra,
+        focusOutcomesOnly,
+        hideDeadLeaves,
+        hideFootprints,
+        hideArtifacts,
+      }),
     [viewNodes, viewEdges, hideInfra, focusOutcomesOnly, hideDeadLeaves, hideFootprints, hideArtifacts],
   );
+  const governanceCounts = React.useMemo(
+    () => ({
+      pinned: baseFilteredNodes.filter((n) => matchesGovernanceFilter(n, "pinned")).length,
+      vetoed: baseFilteredNodes.filter((n) => matchesGovernanceFilter(n, "vetoed")).length,
+      invalidated: baseFilteredNodes.filter((n) => matchesGovernanceFilter(n, "invalidated")).length,
+      verified: baseFilteredNodes.filter((n) => matchesGovernanceFilter(n, "verified")).length,
+    }),
+    [baseFilteredNodes],
+  );
+  const { nodes: filteredNodes, edges: filteredEdges } = React.useMemo(() => {
+    if (governanceFilter === "all") {
+      return { nodes: baseFilteredNodes, edges: baseFilteredEdges };
+    }
+    const kept = baseFilteredNodes.filter((n) => matchesGovernanceFilter(n, governanceFilter));
+    const keptIds = new Set(kept.map((n) => n.id));
+    return {
+      nodes: kept,
+      edges: baseFilteredEdges.filter((e) => keptIds.has(e.src) && keptIds.has(e.dst)),
+    };
+  }, [baseFilteredNodes, baseFilteredEdges, governanceFilter]);
   // 布局用完整边集（目标仍在它该在的位置），展示时剥掉目标与意图/事实之间的
   // 规划控制边，只留 proves；否则目标会变成所有意图的星形中心。
   const displayFilteredEdges = React.useMemo(
@@ -592,7 +629,43 @@ function ExplorationGraphInner({
     }
   }, [searchMatches, searchQuery, focusViewportOn]);
 
-  const layoutKey = `${hideInfra ? 1 : 0}|${hideFootprints ? 1 : 0}|${hideArtifacts ? 1 : 0}|${focusOutcomesOnly ? 1 : 0}|${hideDeadLeaves ? 1 : 0}|${layoutVersion}`;
+  const layoutKey = `${hideInfra ? 1 : 0}|${hideFootprints ? 1 : 0}|${hideArtifacts ? 1 : 0}|${focusOutcomesOnly ? 1 : 0}|${hideDeadLeaves ? 1 : 0}|${governanceFilter}|${layoutVersion}`;
+
+  const handleCopyMermaid = React.useCallback(async () => {
+    const mmd = exportGraphToMermaid(displayNodes, displayEdges, {
+      getKindLabel: (n) => typeMeta[viewKind(n as TaskNode)]?.label ?? n.type,
+      getSummary: (n) => nodeSummary(n as TaskNode),
+      getRelLabel: (rel) => relLabel[rel] ?? rel,
+    });
+    const ok = await copyText(mmd);
+    if (ok) toast.success(`已复制 Mermaid 图源码（${displayNodes.length} 节点）`);
+    else toast.error("复制失败，请检查浏览器剪贴板权限");
+  }, [displayNodes, displayEdges]);
+
+  const handleDownloadSvg = React.useCallback(() => {
+    const posMap = new Map<string, { x: number; y: number }>();
+    for (const rn of rfNodes) posMap.set(rn.id, rn.position);
+    for (const [id, p] of fullLayout) {
+      if (!posMap.has(id)) posMap.set(id, p);
+    }
+    const svg = exportGraphToSvg(displayNodes, displayEdges, posMap, {
+      getKindLabel: (n) => typeMeta[viewKind(n as TaskNode)]?.label ?? n.type,
+      getSummary: (n) => nodeSummary(n as TaskNode),
+      getColor: (n) => typeMeta[viewKind(n as TaskNode)]?.hex ?? "#64748b",
+      getRelColor: (rel) => relColor[rel] ?? "#94a3b8",
+      getRelLabel: (rel) => relLabel[rel] ?? rel,
+    });
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `blade-graph-${taskId || "export"}-${Date.now()}.svg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast.success(`已导出 SVG 图谱（${displayNodes.length} 节点）`);
+  }, [displayNodes, displayEdges, rfNodes, fullLayout, taskId]);
 
   React.useEffect(() => {
     setSelected((cur) => (cur ? (nodesById.get(cur.id) ?? cur) : cur));
@@ -706,7 +779,13 @@ function ExplorationGraphInner({
     fitView,
   ]);
 
-  const hasFiltersActive = focusOutcomesOnly || hideDeadLeaves || hideFootprints || hideArtifacts || Boolean(searchQuery.trim());
+  const hasFiltersActive =
+    focusOutcomesOnly ||
+    hideDeadLeaves ||
+    hideFootprints ||
+    hideArtifacts ||
+    governanceFilter !== "all" ||
+    Boolean(searchQuery.trim());
 
   return (
     <>
@@ -797,7 +876,11 @@ function ExplorationGraphInner({
               variant={hideFootprints ? "outline" : "secondary"}
               size="xs"
               onClick={() => setFootprintFoldOverride(!hideFootprints)}
-              title={hideFootprints ? "点击展开目标侧痕迹（日志/EDR/访问记录等）" : "点击折叠目标侧痕迹，减少节点提升画布性能"}
+              title={
+                hideFootprints
+                  ? "点击展开目标侧痕迹（日志/EDR/访问记录等）"
+                  : "点击折叠目标侧痕迹，减少节点提升画布性能"
+              }
             >
               <Footprints className="size-3" />
               {hideFootprints ? `已折叠痕迹 (${footprintCount})` : `显示痕迹 (${footprintCount})`}
@@ -809,7 +892,11 @@ function ExplorationGraphInner({
               variant={hideArtifacts ? "outline" : "secondary"}
               size="xs"
               onClick={() => setArtifactFoldOverride(!hideArtifacts)}
-              title={hideArtifacts ? "点击展开遗留物（上传文件/计划任务/配置变更等）" : "点击折叠遗留物，减少节点提升画布性能"}
+              title={
+                hideArtifacts
+                  ? "点击展开遗留物（上传文件/计划任务/配置变更等）"
+                  : "点击折叠遗留物，减少节点提升画布性能"
+              }
             >
               <PackageOpen className="size-3" />
               {hideArtifacts ? `已折叠遗留物 (${artifactCount})` : `显示遗留物 (${artifactCount})`}
@@ -826,6 +913,34 @@ function ExplorationGraphInner({
               <Layers className="size-3" />
               {hideInfra ? `已折叠 AD/云 (${infraCount})` : `显示 AD/云 (${infraCount})`}
             </Button>
+          )}
+          {(governanceCounts.pinned > 0 ||
+            governanceCounts.vetoed > 0 ||
+            governanceCounts.invalidated > 0 ||
+            governanceCounts.verified > 0) && (
+            <div className="flex flex-wrap items-center gap-1 border-border/60 border-l pl-1.5">
+              {(
+                [
+                  ["pinned", "已固定 Pin", governanceCounts.pinned],
+                  ["vetoed", "已否决 Veto", governanceCounts.vetoed],
+                  ["invalidated", "已失效", governanceCounts.invalidated],
+                  ["verified", "已验证", governanceCounts.verified],
+                ] as const
+              )
+                .filter(([, , count]) => count > 0)
+                .map(([key, label, count]) => (
+                  <Button
+                    key={key}
+                    type="button"
+                    variant={governanceFilter === key ? "secondary" : "ghost"}
+                    size="xs"
+                    onClick={() => setGovernanceFilter((cur) => (cur === key ? "all" : key))}
+                    title={`按状态筛选：${label}`}
+                  >
+                    {label} ({count})
+                  </Button>
+                ))}
+            </div>
           )}
         </div>
 
@@ -941,6 +1056,28 @@ function ExplorationGraphInner({
           >
             <RotateCcw className="size-3" />
             重排
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={displayNodes.length === 0}
+            onClick={() => void handleCopyMermaid()}
+            title="复制当前可见图谱的 Mermaid 源码"
+          >
+            <Copy className="size-3" />
+            Mermaid
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={displayNodes.length === 0}
+            onClick={handleDownloadSvg}
+            title="导出当前可见图谱为矢量 SVG 图片"
+          >
+            <Download className="size-3" />
+            SVG
           </Button>
           <Button
             type="button"

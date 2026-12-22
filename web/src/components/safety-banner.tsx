@@ -41,26 +41,29 @@ export function SafetyBanner() {
     [],
   );
 
-  usePolling(
-    (alive) =>
-      api
-        .systemInfo()
-        .then((info) => {
-          const p = info.security_posture;
-          if (alive() && p) {
-            setPosture({
-              isolated: !!p.agent_user_isolation?.enabled,
-              envScrub: p.env_scrub_enabled !== false,
-              fileGuard: p.file_guard?.installed !== false,
-            });
-          }
-        })
-        .catch(() => {
-          /* 读不到就不显示 */
-        }),
-    POLL_MS,
-    [],
-  );
+  // security_posture（BLADE_AGENT_USER / env_scrub / file_guard）是进程启动期静态配置，
+  // 运行期不会变动，挂载时单次拉取即可，无需每 30 秒在所有页面常驻轮询。
+  React.useEffect(() => {
+    let alive = true;
+    api
+      .systemInfo()
+      .then((info) => {
+        const p = info.security_posture;
+        if (alive && p) {
+          setPosture({
+            isolated: !!p.agent_user_isolation?.enabled,
+            envScrub: p.env_scrub_enabled !== false,
+            fileGuard: p.file_guard?.installed !== false,
+          });
+        }
+      })
+      .catch(() => {
+        /* 读不到就不显示 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const killed = !!st?.kill_switch?.on;
   const outsideWindow = !!st?.window?.window && !st?.window?.in_window;

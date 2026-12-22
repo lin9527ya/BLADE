@@ -141,8 +141,9 @@ export default function ChatPage() {
   }, []);
 
   // One list poll supplies runtime state for all sidebar rows, including the
-  // unselected ones. usePolling 保证慢请求不叠加，并在后台标签页暂停。
-  usePolling(() => reloadConvs(true), 2000, [reloadConvs]);
+  // unselected ones. 有运行中对话时 2.5s 刷新，全部空闲时自动降频到 10s。
+  const hasRunningConv = convs.some((c) => c.running);
+  usePolling(() => reloadConvs(true), hasRunningConv ? 2500 : 10000, [reloadConvs, hasRunningConv]);
   React.useEffect(
     () => () => {
       conversationListSeq.current++;

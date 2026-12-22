@@ -1,7 +1,7 @@
-import test from "node:test";
-import assert from "node:assert/strict";
+import { createLatestRequest, HttpError, runLatestRequest } from "./request-lifecycle.ts";
 import { canonicalTaskID, failedTaskRead } from "./task-read-state.ts";
-import { createLatestRequest, runLatestRequest, HttpError } from "./request-lifecycle.ts";
+import assert from "node:assert/strict";
+import test from "node:test";
 
 test("only a confirmed 404 is not-found; network and server errors retain proper state", () => {
   assert.equal(failedTaskRead(new HttpError("offline", 503), false), "error");

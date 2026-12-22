@@ -1,6 +1,6 @@
+import { createSettingsDrafts } from "./settings-drafts.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSettingsDrafts } from "./settings-drafts.ts";
 
 function fixture() {
   const draft = createSettingsDrafts(),

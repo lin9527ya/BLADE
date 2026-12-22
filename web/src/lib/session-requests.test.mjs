@@ -1,6 +1,6 @@
+import { createSessionRequests } from "./request-lifecycle.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSessionRequests } from "./request-lifecycle.ts";
 
 test("switch A to B (and back to A) invalidates an old request with the same session key", () => {
   const scope = createSessionRequests();
@@ -31,9 +31,13 @@ test("late success, failure and scroll callbacks cannot mutate a replacement tas
   const scope = createSessionRequests();
   const request = scope.start("earlier:main:0");
   let resolve;
-  const response = new Promise((r) => { resolve = r; });
+  const response = new Promise((r) => {
+    resolve = r;
+  });
   const writes = [];
-  const pending = response.then(() => { if (request.alive()) writes.push("old page"); });
+  const pending = response.then(() => {
+    if (request.alive()) writes.push("old page");
+  });
   scope.reset();
   scope.start("earlier:main:0");
   resolve();

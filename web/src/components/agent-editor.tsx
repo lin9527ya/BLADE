@@ -29,9 +29,9 @@ import { api } from "@/lib/api";
 import type { AgentDetail, MCPServer, PromptVar, PromptVersion, Settings, SkillItem, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AgentTriggersTab, DiffView } from "./_parts/agent-triggers-tab";
 import { AgentEffortOverrides } from "./agent-effort-overrides";
 import { AgentLLMRoutePanel } from "./agent-llm-route";
-import { AgentTriggersTab, DiffView } from "./_parts/agent-triggers-tab";
 
 // Traffic tools are host tools gated by the global 流量捕获 switch: bindable, but
 // only usable when capture is on. Keep this list in sync with traffic.SeedToolMetas.

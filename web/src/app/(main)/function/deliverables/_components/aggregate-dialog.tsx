@@ -19,8 +19,8 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { type AggregateOperation, aggregateOperation, completeAggregateOperation } from "@/lib/aggregate-operation";
 import { api } from "@/lib/api";
-import { aggregateOperation, completeAggregateOperation, type AggregateOperation } from "@/lib/aggregate-operation";
 import type { Campaign, Company } from "@/lib/types";
 
 const MAX_TASKS = 200;
@@ -52,7 +52,10 @@ export function AggregateDeliverableDialog({
   React.useEffect(() => {
     if (!open) return;
     if (!operationRef.current) {
-      setScopeID(""); setName(""); setKind("pentest"); setNote("");
+      setScopeID("");
+      setName("");
+      setKind("pentest");
+      setNote("");
     }
     setProgress(0);
     setProgressText("");
@@ -110,7 +113,13 @@ export function AggregateDeliverableDialog({
       : companies.map((c) => ({ id: c.id, label: c.name }));
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) controllerRef.current?.abort(); onOpenChange(next); }}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) controllerRef.current?.abort();
+        onOpenChange(next);
+      }}
+    >
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -198,8 +207,12 @@ export function AggregateDeliverableDialog({
             </div>
           ) : null}
         </FieldGroup>
-        {operationKey && <p className="break-all text-muted-foreground text-xs">操作号：{operationKey}；结果未确认时请保持相同参数重试。</p>}
-      <DialogFooter>
+        {operationKey && (
+          <p className="break-all text-muted-foreground text-xs">
+            操作号：{operationKey}；结果未确认时请保持相同参数重试。
+          </p>
+        )}
+        <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             取消
           </Button>

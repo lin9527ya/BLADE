@@ -32,7 +32,12 @@ const LAYER_LABELS: Record<string, string> = {
 
 function LayerRow({ layer }: { layer: LLMRouteLayer }) {
   return (
-    <div className={cn("flex flex-wrap items-center gap-2 rounded-md border px-3 py-2", layer.hit && "border-emerald-500/50 bg-emerald-500/5")}>
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-2 rounded-md border px-3 py-2",
+        layer.hit && "border-emerald-500/50 bg-emerald-500/5",
+      )}
+    >
       <Badge variant={layer.hit ? "default" : "outline"}>{layer.hit ? "生效" : "未命中"}</Badge>
       <span className="text-sm font-medium">{LAYER_LABELS[layer.layer] ?? layer.layer}</span>
       <ProfileLine p={layer.profile} />
@@ -50,7 +55,9 @@ function RoleRow({ role }: { role: LLMRouteRole }) {
       </div>
       <div className="min-w-0">
         <div className="truncate font-mono text-xs">
-          {role.profile_id ? `#${role.profile_id} ${role.profile_name ?? ""} · ${role.format ?? ""}/${role.model ?? ""}` : role.reason || "—"}
+          {role.profile_id
+            ? `#${role.profile_id} ${role.profile_name ?? ""} · ${role.format ?? ""}/${role.model ?? ""}`
+            : role.reason || "—"}
         </div>
         <div className="text-muted-foreground text-xs">
           {role.source}
@@ -59,7 +66,9 @@ function RoleRow({ role }: { role: LLMRouteRole }) {
       </div>
       <div className="flex items-center gap-2">
         {role.enabled ? null : <Badge variant="outline">已禁用</Badge>}
-        <Badge variant={role.available ? "outline" : "destructive"}>{role.available ? "可用配置" : role.availability || "不可用"}</Badge>
+        <Badge variant={role.available ? "outline" : "destructive"}>
+          {role.available ? "可用配置" : role.availability || "不可用"}
+        </Badge>
       </div>
     </div>
   );
@@ -142,8 +151,13 @@ export function AgentLLMRoutePanel({ agentKey }: { agentKey: string }) {
               <h3 className="font-medium text-sm">任务配置链</h3>
               {route.chain && route.chain.length > 0 ? (
                 route.chain.map((e) => (
-                  <div key={e.profile_id} className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm">
-                    <Badge variant={e.is_cursor ? "default" : "outline"}>{e.is_cursor ? "当前游标" : `#${e.position}`}</Badge>
+                  <div
+                    key={e.profile_id}
+                    className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
+                  >
+                    <Badge variant={e.is_cursor ? "default" : "outline"}>
+                      {e.is_cursor ? "当前游标" : `#${e.position}`}
+                    </Badge>
                     <ProfileLine p={e.profile} />
                     <Badge variant="outline">{e.status}</Badge>
                     {e.last_error && <span className="text-destructive text-xs">{e.last_error}</span>}
@@ -159,7 +173,8 @@ export function AgentLLMRoutePanel({ agentKey }: { agentKey: string }) {
           <section className="grid gap-2">
             <h3 className="font-medium text-sm">Provider 池</h3>
             <p className="text-muted-foreground text-xs">
-              enabled={String(route.pool.enabled)} · bind_fallback={String(route.pool.bind_fallback)} · 成员 {route.pool.chain?.length ?? 0}
+              enabled={String(route.pool.enabled)} · bind_fallback={String(route.pool.bind_fallback)} · 成员{" "}
+              {route.pool.chain?.length ?? 0}
             </p>
             {route.pool.chain?.map((m) => (
               <div key={m.profile_id} className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm">
@@ -202,7 +217,9 @@ export function AgentLLMRoutePanel({ agentKey }: { agentKey: string }) {
             <p>不推进：{route.policy.does_not_advance}</p>
             <p>同 provider 重试：{route.policy.same_provider_retry}</p>
             <p>池选择：{route.policy.pool_selection}</p>
-            {route.notes?.map((n) => <p key={n}>· {n}</p>)}
+            {route.notes?.map((n) => (
+              <p key={n}>· {n}</p>
+            ))}
           </section>
         </>
       )}

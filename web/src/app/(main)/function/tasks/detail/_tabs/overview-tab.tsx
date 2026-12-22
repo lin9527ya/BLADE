@@ -50,11 +50,11 @@ import { ModelConfigPreview } from "./_components/model-config-preview";
 import {
   TaskAssetScopeCard,
   TaskCredentialBudgetCard,
+  TaskHoneypotCard,
   TaskInterceptRulesCard,
   TaskLootExecCard,
   TaskRuntimeCard,
   TaskWorkerCountCard,
-  TaskHoneypotCard,
 } from "./_components/task-policy-cards";
 import { TaskRelationsCard } from "./_components/task-relations-card";
 import { useOverviewState } from "./_components/use-overview-state";
@@ -265,9 +265,10 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
     (n, [state, count]) => (state === "deleted" ? n : n + count),
     0,
   );
-  const validationDone = "done" in validationStates || "negative" in validationStates
-    ? (validationStates.done ?? 0) + (validationStates.negative ?? 0)
-    : 0;
+  const validationDone =
+    "done" in validationStates || "negative" in validationStates
+      ? (validationStates.done ?? 0) + (validationStates.negative ?? 0)
+      : 0;
   const totalBlocked = stats?.intent_states?.blocked ?? blocked.length;
   const totalExhausted = stats?.intent_states?.exhausted ?? intents.filter((i) => i.state === "exhausted").length;
   const totalStopped = stats?.intent_states?.stopped ?? intents.filter((i) => i.state === "stopped").length;
@@ -370,8 +371,7 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
         icon={<ListChecksIcon className="size-4 text-primary" />}
         meta={
           <span className="font-normal text-muted-foreground text-xs">
-            （共 {goals.length} 条
-            {goals.length > 0 && ` · 已达成 ${goals.filter((g) => g.state === "met").length}`}
+            （共 {goals.length} 条{goals.length > 0 && ` · 已达成 ${goals.filter((g) => g.state === "met").length}`}
             {goals.some((g) => (g.proof_review?.needs_review ?? 0) > 0) &&
               ` · ${goals.reduce((n, g) => n + (g.proof_review?.needs_review ?? 0), 0)} 条证明待复核`}
             ）
@@ -519,8 +519,7 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
                   >
                     <Trash2Icon className="size-3.5 text-red-500" />
                   </Button>
-                  {((g.state === "met" && g.proof_review) ||
-                    (g.proof_history && g.proof_history.total > 0)) && (
+                  {((g.state === "met" && g.proof_review) || (g.proof_history && g.proof_history.total > 0)) && (
                     <div className="flex basis-full flex-col gap-1">
                       {g.state === "met" && g.proof_review && (
                         <GoalProofReview taskId={taskId} goalId={g.id} summary={g.proof_review} />
@@ -1516,8 +1515,7 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
             </CardHeader>
             <CardContent>
               <p className="text-muted-foreground text-xs">
-                已达成目标中有{" "}
-                {goals.reduce((n, g) => n + (g.proof_review?.needs_review ?? 0), 0)} 条证明待复核
+                已达成目标中有 {goals.reduce((n, g) => n + (g.proof_review?.needs_review ?? 0), 0)} 条证明待复核
                 {goals.some((g) => (g.proof_review?.history_unknown ?? 0) > 0) &&
                   `，其中 ${goals.reduce((n, g) => n + (g.proof_review?.history_unknown ?? 0), 0)} 条历史版本未知`}
                 。请展开「目标管理」逐条核对，不要把任务结束等同于证据仍有效。

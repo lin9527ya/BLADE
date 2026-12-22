@@ -1,13 +1,30 @@
+import {
+  acceptTokenEvent,
+  acceptTokenSnapshot,
+  emptyTokenAccounting,
+  projectTokenAccounting,
+} from "./token-accounting.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptTokenEvent, acceptTokenSnapshot, emptyTokenAccounting, projectTokenAccounting } from "./token-accounting.ts";
 
-const counts = (input, cache = 0, output = 0) => ({ input_tokens: input, cache_read_tokens: cache, output_tokens: output, cache_write_tokens: 0 });
+const counts = (input, cache = 0, output = 0) => ({
+  input_tokens: input,
+  cache_read_tokens: cache,
+  output_tokens: output,
+  cache_write_tokens: 0,
+});
 const snapshot = (cursor, input = 1000, cache = 900, live) => ({
-  snapshot_cursor: cursor, total: counts(input, cache), workers: [],
+  snapshot_cursor: cursor,
+  total: counts(input, cache),
+  workers: [],
   sessions: [{ session: "plan", ...counts(input, cache), last_result_seq: cursor, live }],
 });
-const event = (seq, kind, input = 100, cache = 0, session = "plan") => ({ seq, kind, session, ...counts(input, cache) });
+const event = (seq, kind, input = 100, cache = 0, session = "plan") => ({
+  seq,
+  kind,
+  session,
+  ...counts(input, cache),
+});
 
 test("poll includes result before SSE: usage is not counted twice", () => {
   let s = acceptTokenSnapshot(emptyTokenAccounting(), snapshot(10));

@@ -4,8 +4,8 @@ import {
   extractNodeCardMeta,
   filterExplorationGraph,
   findMatchingNodeIds,
-  stripGoalPlanningEdges,
   LAYOUT_COL_W,
+  stripGoalPlanningEdges,
 } from "./exploration-layout.ts";
 import assert from "node:assert/strict";
 import test from "node:test";

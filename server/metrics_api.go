@@ -125,13 +125,34 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	// 探索充分性：收官审计拒收次数 + 豁免分布——"模型是不是在偷懒/在哪里放水"的直接信号。
 	out["exploration"] = s.metricsExploration(r.Context())
 	out["logs"] = logSink.DBStats()
+	sseInfo := map[string]int64{
+		"task_subscribers":     int64(s.taskLive.SubscriberCount()),
+		"approval_subscribers": int64(s.approvalLive.SubscriberCount()),
+	}
 	if s.engine != nil {
 		if bc := s.engine.Broadcaster(); bc != nil {
-			out["sse"] = map[string]int64{"overflow_events": bc.OverflowCount()}
+			sseInfo["overflow_events"] = bc.OverflowCount()
 		}
+	}
+	out["sse"] = sseInfo
+	stag := observerSteerStagnationTotal.Load()
+	brk := observerSteerBreakthroughTotal.Load()
+	tms := tmsCascadeSteersTotal.Load()
+	out["observer_steers"] = map[string]int64{
+		"stagnation":              stag,
+		"breakthrough":            brk,
+		"tms_premise_invalidated": tms,
+		"total":                   stag + brk + tms,
 	}
 
 	if pg := s.m.PG(); pg != nil {
+		var caRows, caBytes int64
+		if err := pg.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(bytes),0)::bigint FROM content_artifacts`).Scan(&caRows, &caBytes); err == nil {
+			out["content_artifacts"] = map[string]int64{
+				"rows":  caRows,
+				"bytes": caBytes,
+			}
+		}
 		out["llm"] = map[string]any{
 			"window_hours": 24,
 			"by_profile":   s.metricsLLMBy("profile_name"),

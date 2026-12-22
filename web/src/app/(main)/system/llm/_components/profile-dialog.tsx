@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import type { LLMModelMeta, LLMProfile, LLMPreset, LLMRetryOverride } from "@/lib/types";
+import type { LLMModelMeta, LLMPreset, LLMProfile, LLMRetryOverride } from "@/lib/types";
 
 import {
   CACHE_BREAKPOINT_MODES,
@@ -146,7 +146,10 @@ export function ProfileDialog({
     setModelsOpen(false);
     setPresetId("");
     if (isNew) {
-      api.llmPresets().then(setPresets).catch(() => setPresets([]));
+      api
+        .llmPresets()
+        .then(setPresets)
+        .catch(() => setPresets([]));
     }
   }, [open, profile, isNew]);
 
@@ -770,7 +773,8 @@ export function ProfileDialog({
                 <div className="grid gap-0.5">
                   <Label className="text-sm">Prompt Cache TTL</Label>
                   <p className="text-muted-foreground text-xs">
-                    1h 同时作用于静态 tools + system 前缀与滚动历史断点，覆盖长命令 / 多轮间隔；5m 写入成本更低但超时即整段重写。
+                    1h 同时作用于静态 tools + system 前缀与滚动历史断点，覆盖长命令 / 多轮间隔；5m
+                    写入成本更低但超时即整段重写。
                   </p>
                 </div>
                 <Select value={cacheTTL} onValueChange={setCacheTTL}>

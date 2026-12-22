@@ -43,7 +43,9 @@ export function PromotePlaybookDialog({ finding }: { finding: Finding }) {
     try {
       const result = await api.promoteFindingPlaybook(fid);
       const verb = result.inserted ? "已沉淀为打法卡" : "已更新已有打法卡";
-      toast.success(`${verb} #${result.playbook.id}：${result.playbook.title}${result.redacted ? "（来源敏感信息已自动脱敏）" : ""}`);
+      toast.success(
+        `${verb} #${result.playbook.id}：${result.playbook.title}${result.redacted ? "（来源敏感信息已自动脱敏）" : ""}`,
+      );
       setOpen(false);
     } catch (e) {
       toast.error(`沉淀失败：${(e as Error).message}`);

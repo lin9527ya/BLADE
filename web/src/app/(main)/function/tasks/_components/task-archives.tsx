@@ -275,7 +275,9 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     }
   }, [onChanged, page, pageSize, query, stateFilter]);
 
-  usePolling(() => load(), 2_000, [load]);
+  const hasProcessingArchives =
+    pendingRestoreIDs.current.size > 0 || archives.some((archive) => ARCHIVE_PROCESSING_STATES.has(archive.state));
+  usePolling(() => load(), hasProcessingArchives ? 2_000 : 12_000, [load, hasProcessingArchives]);
 
   const selectable = React.useMemo(
     () => archives.filter((archive) => !ARCHIVE_PROCESSING_STATES.has(archive.state)),

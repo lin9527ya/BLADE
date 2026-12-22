@@ -23,7 +23,5 @@ export default function Home() {
       .catch(() => router.replace("/login"));
   }, [router]);
 
-  return (
-    <div className="flex min-h-dvh items-center justify-center text-muted-foreground text-sm">正在加载…</div>
-  );
+  return <div className="flex min-h-dvh items-center justify-center text-muted-foreground text-sm">正在加载…</div>;
 }

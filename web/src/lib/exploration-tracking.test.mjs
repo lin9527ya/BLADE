@@ -1,6 +1,12 @@
-import test from "node:test";
+import {
+  LEAD_TRACE_LABELS,
+  LEAD_TRACE_PAGE_SIZE,
+  scheduleWaitLabel,
+  schedulingScore,
+  trackingDuration,
+} from "./exploration-tracking.ts";
 import assert from "node:assert/strict";
-import { trackingDuration, schedulingScore, scheduleWaitLabel, LEAD_TRACE_LABELS, LEAD_TRACE_PAGE_SIZE } from "./exploration-tracking.ts";
+import test from "node:test";
 
 test("unknown historical latency is not rendered as zero", () => {
   assert.equal(trackingDuration(undefined), "未知");

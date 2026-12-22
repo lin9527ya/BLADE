@@ -1,7 +1,5 @@
 "use client";
 
-import { useFindingTriage } from "@/components/finding-triage-dialog";
-
 import * as React from "react";
 
 import Link from "next/link";
@@ -19,6 +17,7 @@ import {
 import { toast } from "sonner";
 
 import { FindingCaseList } from "@/components/finding-case-list";
+import { useFindingTriage } from "@/components/finding-triage-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +28,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
-import { filterAndSortFindings, type FindingSortField } from "@/lib/finding-severity";
+import { type FindingSortField, filterAndSortFindings } from "@/lib/finding-severity";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus, Severity, TaskSrcBatchPlan } from "@/lib/types";

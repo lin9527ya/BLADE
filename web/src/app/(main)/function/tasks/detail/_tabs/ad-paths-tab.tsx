@@ -3,9 +3,12 @@
 import * as React from "react";
 
 import { LoaderIcon, MoveRightIcon, RefreshCwIcon } from "lucide-react";
+import { toast } from "sonner";
 
 import { ADImportDialog } from "@/components/ad-import-dialog";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -15,12 +18,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api } from "@/lib/api";
 import type { ADPath, ADPathsResponse } from "@/lib/types";
-import { toast } from "sonner";
 
 // 攻击路径（P32 域内 / P39 云上）：把导入的拓扑读成「从手头账号到高价值目标」的最短路。
 //
@@ -94,10 +94,20 @@ function PathCard({
               <span className="font-mono">{s.to}</span>
               {s.to_id ? (
                 <span className="ml-auto flex gap-1">
-                  <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => onOwned(s.to_id!, s.to)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => onOwned(s.to_id!, s.to)}
+                  >
                     拿下
                   </Button>
-                  <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => onPursue(s.to_id!, s.to)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => onPursue(s.to_id!, s.to)}
+                  >
                     推进
                   </Button>
                 </span>
@@ -227,7 +237,10 @@ export function ADPathsTab({ taskId }: { taskId: string }) {
         <PathCard
           key={`${p.start}-${p.target}`}
           path={p}
-          onOwned={(id, name) => { setOwnedTarget({ id, name }); setOwnedEvidence(""); }}
+          onOwned={(id, name) => {
+            setOwnedTarget({ id, name });
+            setOwnedEvidence("");
+          }}
           onPursue={(id, name) => {
             void api
               .pursueADObject(taskId, id)
@@ -255,7 +268,9 @@ export function ADPathsTab({ taskId }: { taskId: string }) {
             placeholder="凭据/会话来源与验证输出"
           />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOwnedTarget(null)} disabled={ownedBusy}>取消</Button>
+            <Button variant="outline" onClick={() => setOwnedTarget(null)} disabled={ownedBusy}>
+              取消
+            </Button>
             <Button
               onClick={() => {
                 if (!ownedTarget) return;

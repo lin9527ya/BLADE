@@ -65,7 +65,11 @@ function QuotaCard({
               <span className="text-muted-foreground text-xs">{w.label}</span>
               <span className="font-mono">
                 剩余 {remain.toFixed(1)}%
-                {w.resets_at ? <span className="ml-2 text-muted-foreground text-xs">重置 {w.resets_at.slice(0, 16).replace("T", " ")}</span> : null}
+                {w.resets_at ? (
+                  <span className="ml-2 text-muted-foreground text-xs">
+                    重置 {w.resets_at.slice(0, 16).replace("T", " ")}
+                  </span>
+                ) : null}
               </span>
             </div>
           );
@@ -76,11 +80,7 @@ function QuotaCard({
             5h {compactTokens(quota?.local_5h_tokens ?? 0)} · 7d {compactTokens(quota?.local_7d_tokens ?? 0)}
           </span>
         </div>
-        {!supported && (
-          <p className="text-muted-foreground text-xs">
-            该配置没有内置额度接口；只展示本地 token 用量。
-          </p>
-        )}
+        {!supported && <p className="text-muted-foreground text-xs">该配置没有内置额度接口；只展示本地 token 用量。</p>}
         {/commandcode/i.test(profile.base_url ?? "") && (
           <a
             href="https://commandcode.ai/usage"
@@ -91,10 +91,22 @@ function QuotaCard({
             CommandCode Studio Usage <ExternalLinkIcon className="size-3" />
           </a>
         )}
-        {quota?.last_error && <p className="truncate text-destructive text-xs" title={quota.last_error}>额度查询失败：{quota.last_error}</p>}
-        {quota?.checked_at && <p className="text-muted-foreground text-[10px]">更新于 {quota.checked_at.slice(0, 19).replace("T", " ")}</p>}
+        {quota?.last_error && (
+          <p className="truncate text-destructive text-xs" title={quota.last_error}>
+            额度查询失败：{quota.last_error}
+          </p>
+        )}
+        {quota?.checked_at && (
+          <p className="text-muted-foreground text-[10px]">更新于 {quota.checked_at.slice(0, 19).replace("T", " ")}</p>
+        )}
         <div className="mt-1 flex items-center gap-2">
-          <Button size="sm" variant="outline" className="flex-1" onClick={onRefresh} disabled={refreshing || !supported}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="flex-1"
+            onClick={onRefresh}
+            disabled={refreshing || !supported}
+          >
             {refreshing ? <Loader2Icon className="size-3.5 animate-spin" /> : <RefreshCwIcon className="size-3.5" />}
             刷新额度
           </Button>

@@ -1,6 +1,6 @@
+import { applyScheduleTemplate, editScheduleSpec } from "./schedule-spec.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { editScheduleSpec, applyScheduleTemplate } from "./schedule-spec.ts";
 
 test("simple schedule edits preserve complete hidden specifications", () => {
   const original = {

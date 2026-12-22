@@ -107,6 +107,7 @@ import type {
   GlobalSearchResponse,
   GoalProofPage,
   GraphAuditReport,
+  HoneypotReview,
   HostToolStatus,
   IMAllowedUser,
   IMConnection,
@@ -229,7 +230,6 @@ import type {
   UpdateProgress,
   UsageStats,
   VerificationLedgerRow,
-  HoneypotReview,
   WebSearchTestResult,
   WorkspaceFile,
   WorkspaceListing,
@@ -1302,9 +1302,14 @@ export const api = {
   // ---- 任务级资产拦截/允许规则（总览）----
   // 疑似诱饵/消耗型蜜罐被动流量指纹与复核台账（review_only，不自动停任务）。
   honeypotReviews: (id: string, status = "") =>
-    get<{ items: HoneypotReview[] }>(`/tasks/${id}/honeypot/reviews${status ? `?status=${encodeURIComponent(status)}` : ""}`).then((r) => arr(r.items)),
+    get<{ items: HoneypotReview[] }>(
+      `/tasks/${id}/honeypot/reviews${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ).then((r) => arr(r.items)),
   scanHoneypotSignals: (id: string) =>
-    post<{ signals: Record<string, unknown>[]; reviews: HoneypotReview[]; review_only: boolean }>(`/tasks/${id}/honeypot/scan`, {}),
+    post<{ signals: Record<string, unknown>[]; reviews: HoneypotReview[]; review_only: boolean }>(
+      `/tasks/${id}/honeypot/scan`,
+      {},
+    ),
   reviewHoneypotSignal: (id: string, rid: number, input: { status: HoneypotReview["status"]; note?: string }) =>
     patch<HoneypotReview>(`/tasks/${id}/honeypot/reviews/${rid}`, input),
   taskInterceptRules: (id: string) =>
@@ -2251,6 +2256,22 @@ export const api = {
     post<{ token: APIToken; plaintext: string }>("/api-tokens", { name, scopes }),
   revokeAPIToken: (id: number) => del<{ ok: boolean }>(`/api-tokens/${id}`),
   purgeAPIToken: (id: number) => del<{ ok: boolean; purged?: boolean }>(`/api-tokens/${id}?purge=1`),
+  downloadPrometheusMetrics: async () => {
+    const token = getToken();
+    const r = await fetch("/api/metrics.prometheus", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(`导出 Prometheus 指标失败: ${r.status}`);
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `blade-metrics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.prom`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   downloadDiagnosticsBundle: async () => {
     const token = getToken();
     const r = await fetch("/api/diagnostics/bundle", {

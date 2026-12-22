@@ -57,7 +57,15 @@ export interface SchedulingReport {
   exploration_focus?: ExplorationFocusInfo;
   deferred_parked_total?: number;
 }
-export type LeadTraceState = "pending" | "queued" | "running" | "paused" | "completed" | "needs_follow_up" | "dismissed" | "source_changed";
+export type LeadTraceState =
+  | "pending"
+  | "queued"
+  | "running"
+  | "paused"
+  | "completed"
+  | "needs_follow_up"
+  | "dismissed"
+  | "source_changed";
 export interface LeadIntentTrace {
   intent_id: number;
   summary: string;

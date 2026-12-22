@@ -446,9 +446,7 @@ function FindingDetailInner() {
                               匹配 {c.score}
                             </Badge>
                           </div>
-                          {c.reasons?.length > 0 && (
-                            <p className="text-muted-foreground">{c.reasons.join("；")}</p>
-                          )}
+                          {c.reasons?.length > 0 && <p className="text-muted-foreground">{c.reasons.join("；")}</p>}
                         </div>
                       );
                     })}

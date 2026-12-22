@@ -467,10 +467,7 @@ export function CategoryManagementDialog({
   }
 
   // 场景预设：选中已有分类时，开关即时保存（不依赖"保存名称"按钮）。
-  async function savePreset(patch: {
-    seed_first_intent?: boolean;
-    default_coverage_enabled?: boolean;
-  }) {
+  async function savePreset(patch: { seed_first_intent?: boolean; default_coverage_enabled?: boolean }) {
     if (!selectedCategory || presetSaving) return;
     setPresetSaving(true);
     try {

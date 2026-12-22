@@ -8,12 +8,23 @@ import { ActivityIcon, AlertTriangleIcon, DownloadIcon, ExternalLinkIcon, Refres
 import { toast } from "sonner";
 
 import { PanelHeader } from "@/components/page-sections";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
 import {
   type CacheDiagnostics,
@@ -25,6 +36,18 @@ import { createLatestRequest } from "@/lib/request-lifecycle";
 import type { HostToolStatus } from "@/lib/types";
 
 const fmt = (v: number | undefined) => (v === undefined ? "—" : v.toLocaleString("zh-CN"));
+const fmtBytes = (n: number | undefined) => {
+  if (n === undefined) return "—";
+  if (n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${i === 0 || v >= 10 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+};
 const percentage = (v: number | undefined) => (v === undefined ? "—" : `${v.toFixed(1)}%`);
 const stamp = (v: string) => new Date(v).toLocaleString("zh-CN");
 function LogLink({ query = "", children = "查看日志" }: { query?: string; children?: React.ReactNode }) {
@@ -51,6 +74,7 @@ export function DiagnosticsPanel() {
   const [before, setBefore] = React.useState(0);
   const [version, setVersion] = React.useState(0);
   const [toggling, setToggling] = React.useState(false);
+  const [confirmAction, setConfirmAction] = React.useState<"enable_capture" | "clear_samples" | null>(null);
   const [hostTools, setHostTools] = React.useState<HostToolStatus[]>([]);
   const [hostToolsNote, setHostToolsNote] = React.useState("");
   const owner = React.useRef(createLatestRequest());
@@ -70,49 +94,61 @@ export function DiagnosticsPanel() {
       setTask(id);
     }
   }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: version 是手动刷新及诊断开关变更后的触发器。
-  React.useEffect(() => {
-    setCache(null);
-    const refresh = async () => {
-      const request = owner.current.start();
-      setLoading(true);
-      const [m, c] = await Promise.allSettled([
-        api.metrics(request.signal),
-        api.cacheDiagnostics({ task, worker, cache: filter, before }, request.signal),
-      ]);
-      if (!request.alive()) return;
-      const issues: string[] = [];
-      if (m.status === "fulfilled") setMetrics(m.value);
-      else issues.push(`运行指标：${(m.reason as Error).message}`);
-      if (c.status === "fulfilled") setCache(c.value);
-      else issues.push(`缓存诊断：${(c.reason as Error).message}`);
-      setErrors(issues.join("；"));
-      setLoading(false);
-    };
-    void refresh();
-    const timer = window.setInterval(() => {
-      if (!document.hidden && before === 0) void refresh();
-    }, 10000);
-    return () => {
-      window.clearInterval(timer);
-      owner.current.cancel();
-    };
-  }, [task, worker, filter, before, version]);
+  const refresh = React.useCallback(async () => {
+    const request = owner.current.start();
+    setLoading(true);
+    const [m, c] = await Promise.allSettled([
+      api.metrics(request.signal),
+      api.cacheDiagnostics({ task, worker, cache: filter, before }, request.signal),
+    ]);
+    if (!request.alive()) return;
+    const issues: string[] = [];
+    if (m.status === "fulfilled") setMetrics(m.value);
+    else issues.push(`运行指标：${(m.reason as Error).message}`);
+    if (c.status === "fulfilled") setCache(c.value);
+    else issues.push(`缓存诊断：${(c.reason as Error).message}`);
+    setErrors(issues.join("；"));
+    setLoading(false);
+    if (m.status === "rejected" && c.status === "rejected") {
+      throw new Error(issues.join("；"));
+    }
+  }, [task, worker, filter, before]);
 
-  async function capture(enabled: boolean) {
+  const filterKey = `${task}|${worker}|${filter}|${before}`;
+  const prevFilterKeyRef = React.useRef(filterKey);
+  React.useEffect(() => {
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      setCache(null);
+    }
+  }, [filterKey]);
+
+  React.useEffect(() => () => owner.current.cancel(), []);
+
+  // 统一走 usePolling：最新页每 10 秒刷新（自动不可见暂停 + 失败退避），历史页仅单次拉取。
+  usePolling(() => refresh(), before === 0 ? 10_000 : 0, [refresh, before, version]);
+
+  async function runCapture(enabled: boolean) {
     if (toggling) return;
-    if (
-      enabled &&
-      !window.confirm(
-        "开启本进程 10 分钟结构诊断？只记录哈希、长度、断点和用量数值，不记录正文/凭据，不发送额外模型请求。重启后样本丢失。",
-      )
-    )
-      return;
     setToggling(true);
     try {
       await api.setCacheDiagnostics({ enabled, seconds: 600 });
       setVersion((v) => v + 1);
       toast.success(enabled ? "结构诊断已开启 10 分钟" : "结构诊断已关闭并清空样本");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  async function runClearSamples() {
+    if (toggling) return;
+    setToggling(true);
+    try {
+      await api.setCacheDiagnostics({ clear: true });
+      setVersion((v) => v + 1);
+      toast.success("已清空结构样本");
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -140,6 +176,12 @@ export function DiagnosticsPanel() {
         description="读取运行状态和计量；不会请求模型或目标。最新页每 10 秒刷新，历史页不自动翻回。"
         actions={
           <>
+            <Button
+              variant="outline"
+              onClick={() => void api.downloadPrometheusMetrics().catch((e: Error) => toast.error(e.message))}
+            >
+              <DownloadIcon /> Prometheus
+            </Button>
             <Button
               variant="outline"
               onClick={() => void api.downloadDiagnosticsBundle().catch((e: Error) => toast.error(e.message))}
@@ -211,12 +253,25 @@ export function DiagnosticsPanel() {
               运行时 goroutine：{fmt(metrics?.runtime?.goroutines)} · 启动时长：{fmt(metrics?.uptime_seconds)} 秒
             </p>
             <p>
+              活跃 SSE 订阅：任务流 <b>{fmt(metrics?.sse?.task_subscribers)}</b> · 审批流{" "}
+              <b>{fmt(metrics?.sse?.approval_subscribers)}</b>
+            </p>
+            <p>
+              Observer / TMS 自动纠偏：总计 <b>{fmt(metrics?.observer_steers?.total)}</b>（停滞{" "}
+              {fmt(metrics?.observer_steers?.stagnation)} · 突破 {fmt(metrics?.observer_steers?.breakthrough)} · TMS
+              前提失效 {fmt(metrics?.observer_steers?.tms_premise_invalidated)}）
+            </p>
+            <p>
+              CAS 内容归档（<code>content_artifacts</code>）：<b>{fmt(metrics?.content_artifacts?.rows)}</b> 条 ·{" "}
+              <b>{fmtBytes(metrics?.content_artifacts?.bytes)}</b>
+            </p>
+            <p>
               <Link href="/system/llm" className="underline underline-offset-4">
                 模型配置与故障转移
               </Link>{" "}
               ·{" "}
               <Link href="/system/storage" className="underline underline-offset-4">
-                存储体检
+                存储体检与清理
               </Link>
             </p>
           </CardContent>
@@ -367,27 +422,20 @@ export function DiagnosticsPanel() {
                   size="sm"
                   variant="outline"
                   disabled={!cache || toggling}
-                  onClick={() => capture(!cache?.state.enabled)}
+                  onClick={() => {
+                    if (cache?.state.enabled) {
+                      void runCapture(false);
+                    } else {
+                      setConfirmAction("enable_capture");
+                    }
+                  }}
                 >
                   {cache?.state.enabled ? "关闭并清空" : "开启 10 分钟"}
                 </Button>
                 {cache?.state.expires_at && <span>到期：{stamp(cache.state.expires_at)}</span>}
               </>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={toggling}
-              onClick={async () => {
-                if (!window.confirm("只清空结构样本，不删除计量台账，确认吗？")) return;
-                try {
-                  await api.setCacheDiagnostics({ clear: true });
-                  setVersion((v) => v + 1);
-                } catch (e) {
-                  toast.error((e as Error).message);
-                }
-              }}
-            >
+            <Button size="sm" variant="ghost" disabled={toggling} onClick={() => setConfirmAction("clear_samples")}>
               清空结构样本
             </Button>
           </div>
@@ -512,6 +560,36 @@ export function DiagnosticsPanel() {
           </div>
         </CardContent>
       </Card>
+
+      <AlertDialog open={confirmAction !== null} onOpenChange={(o) => !o && setConfirmAction(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmAction === "enable_capture" ? "开启本进程 10 分钟结构诊断？" : "确认清空结构样本？"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmAction === "enable_capture"
+                ? "只记录哈希、长度、断点和用量数值，不记录正文/凭据，不发送额外模型请求。重启后样本丢失。"
+                : "只清空内存中的结构样本，不删除数据库计量台账。"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={toggling}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={toggling}
+              onClick={(e) => {
+                e.preventDefault();
+                const act = confirmAction;
+                setConfirmAction(null);
+                if (act === "enable_capture") void runCapture(true);
+                else if (act === "clear_samples") void runClearSamples();
+              }}
+            >
+              确认
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -92,7 +92,11 @@ export function GoalProofReview({
                   <li key={proof.evidence_id}>
                     <div className="font-medium">
                       证据 #{proof.evidence_id}
-                      {proof.current ? " · 当前版本" : proof.goal_version ? ` · 历史版本 v${proof.goal_version}` : " · 历史记录"}
+                      {proof.current
+                        ? " · 当前版本"
+                        : proof.goal_version
+                          ? ` · 历史版本 v${proof.goal_version}`
+                          : " · 历史记录"}
                       {proof.proved_at && (
                         <time className="ml-2 font-normal text-muted-foreground" dateTime={proof.proved_at}>
                           {new Date(proof.proved_at).toLocaleString()}

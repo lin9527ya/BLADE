@@ -405,7 +405,9 @@ export function UpdateCard() {
 
         {info?.mode === "docker" && info.has_update && (
           <p className="text-muted-foreground text-xs">
-            Docker 下的更新会写入持久化运行卷（<span className="font-mono">blade_runtime</span>），同镜像重建容器仍保留；但不会更新镜像里的 playwright / nmap 等工具链，拉取或重建新镜像后会以镜像内版本为准。需要连镜像一起升级请执行
+            Docker 下的更新会写入持久化运行卷（<span className="font-mono">blade_runtime</span>
+            ），同镜像重建容器仍保留；但不会更新镜像里的 playwright / nmap
+            等工具链，拉取或重建新镜像后会以镜像内版本为准。需要连镜像一起升级请执行
             <span className="font-mono"> docker compose pull blade &amp;&amp; docker compose up -d --no-build</span>。
           </p>
         )}

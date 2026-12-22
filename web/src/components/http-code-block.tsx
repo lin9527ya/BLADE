@@ -1,11 +1,13 @@
 "use client";
 import * as React from "react";
 
-import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
+import { BracesIcon, CheckIcon, CopyIcon, SearchIcon, WrapTextIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatHttpPacketJsonBody } from "@/lib/http-curl";
 import { cn, copyText } from "@/lib/utils";
 
 function statusTone(status: number) {
@@ -111,14 +113,57 @@ function HighlightedBody({ body, format }: { body: string; format: BodyFormat })
   return body;
 }
 
+function highlightTextMatches(text: string, needle: string): React.ReactNode {
+  if (!needle) return text;
+  const lower = text.toLowerCase();
+  const target = needle.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let pos = lower.indexOf(target, cursor);
+  while (pos >= 0) {
+    if (pos > cursor) parts.push(text.slice(cursor, pos));
+    parts.push(
+      <mark
+        key={`${pos}-${target.length}`}
+        className="rounded-xs bg-amber-300/70 px-0.5 text-foreground dark:bg-amber-500/40"
+      >
+        {text.slice(pos, pos + target.length)}
+      </mark>,
+    );
+    cursor = pos + target.length;
+    pos = lower.indexOf(target, cursor);
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
+
 export function HttpCodeBlock({ raw }: { raw: string }) {
   const [wrapLines, setWrapLines] = React.useState(true);
+  const [prettyJson, setPrettyJson] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
-  const value = raw || "（空）";
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [findQuery, setFindQuery] = React.useState("");
+
+  const prettyResult = React.useMemo(() => formatHttpPacketJsonBody(raw || ""), [raw]);
+  const value = (prettyJson && prettyResult.changed ? prettyResult.formatted : raw) || "（空）";
   const lines = value.replaceAll("\r\n", "\n").split("\n");
   const separator = lines.indexOf("");
   const body = separator >= 0 ? lines.slice(separator + 1).join("\n") : "";
   const bodyFormat = detectBodyFormat(body);
+  const needle = searchOpen ? findQuery.trim() : "";
+
+  const matchCount = React.useMemo(() => {
+    if (!needle) return 0;
+    const lower = value.toLowerCase();
+    const target = needle.toLowerCase();
+    let count = 0;
+    let idx = lower.indexOf(target);
+    while (idx >= 0) {
+      count++;
+      idx = lower.indexOf(target, idx + target.length);
+    }
+    return count;
+  }, [value, needle]);
 
   React.useEffect(() => {
     if (!copied) return;
@@ -136,6 +181,9 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
   };
 
   const renderLine = (line: string, index: number) => {
+    if (needle && line.toLowerCase().includes(needle.toLowerCase())) {
+      return highlightTextMatches(line, needle);
+    }
     if (index === 0) return <StartLine line={line} />;
     if (separator < 0 || index < separator) return <HeaderLine line={line} />;
     if (index === separator) return null;
@@ -144,7 +192,64 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
 
   return (
     <div className="relative mx-3 my-4 overflow-hidden rounded-md border bg-background shadow-xs">
-      <div className="absolute top-2 right-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
+      <div className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
+        {searchOpen && (
+          <div className="flex items-center gap-1 pr-1 pl-1.5">
+            <Input
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              placeholder="报文中检索…"
+              className="h-6 w-32 px-1.5 font-mono text-[11px]"
+              autoFocus
+            />
+            {needle && <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{matchCount}</span>}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="关闭报文检索"
+              onClick={() => {
+                setSearchOpen(false);
+                setFindQuery("");
+              }}
+            >
+              <XIcon />
+            </Button>
+          </div>
+        )}
+        {!searchOpen && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="报文中检索"
+                onClick={() => setSearchOpen(true)}
+              >
+                <SearchIcon />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">报文中检索高亮</TooltipContent>
+          </Tooltip>
+        )}
+        {prettyResult.changed && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant={prettyJson ? "secondary" : "ghost"}
+                size="icon-xs"
+                aria-label={prettyJson ? "还原原始 JSON" : "美化 JSON 响应体"}
+                aria-pressed={prettyJson}
+                onClick={() => setPrettyJson((current) => !current)}
+              >
+                <BracesIcon />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{prettyJson ? "还原原始 JSON" : "美化 JSON"}</TooltipContent>
+          </Tooltip>
+        )}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

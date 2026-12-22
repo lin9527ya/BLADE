@@ -14,6 +14,7 @@ import {
   SearchIcon,
   ShieldAlertIcon,
   SmartphoneIcon,
+  TerminalIcon,
   Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -50,6 +51,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ViewportFill } from "@/components/viewport-fill";
 import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
+import { rawHttpToCurl } from "@/lib/http-curl";
 import { trafficSourceLabel } from "@/lib/mobile-utils";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -61,7 +63,7 @@ import type {
   TrafficResp,
 } from "@/lib/types";
 import { readUrlView, useUrlViewPopState, useUrlViewSync } from "@/lib/url-view";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 function fmtTime(ts: string) {
   return new Date(ts).toLocaleString("zh-CN", {
@@ -1008,11 +1010,30 @@ export default function TrafficPage() {
           {selected && (
             <>
               <DialogHeader className="border-b px-5 py-4">
-                <div className="flex items-center gap-2 pr-8">
+                <div className="flex flex-wrap items-center gap-2 pr-8">
                   <MethodBadge method={selected.method} />
                   <Badge variant="secondary" className={cn("font-mono tabular-nums", statusTone(selected.status))}>
                     {selected.status}
                   </Badge>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={detailLoading || !detail?.req}
+                    onClick={async () => {
+                      const cmd = rawHttpToCurl(requestWithHost(detail?.req ?? "", selected), selected.url);
+                      if (!cmd) {
+                        toast.error("当前报文无法生成 cURL 命令");
+                        return;
+                      }
+                      const ok = await copyText(cmd);
+                      if (ok) toast.success("已复制 cURL 命令");
+                      else toast.error("复制失败，请检查剪贴板权限");
+                    }}
+                  >
+                    <TerminalIcon className="size-3" />
+                    复制 cURL
+                  </Button>
                   <span className="ml-auto text-muted-foreground text-xs tabular-nums">{fmtTime(selected.ts)}</span>
                 </div>
                 <DialogTitle className="break-all font-mono">{selected.host}</DialogTitle>

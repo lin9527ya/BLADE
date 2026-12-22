@@ -24,7 +24,21 @@ export type RuntimeMetrics = {
   runtime?: { goroutines: number; heap_alloc_bytes: number };
   db?: { open: number; in_use: number; idle: number; wait: number; max_open: number };
   dropped_activity?: { total: number; by_task: Record<string, number> };
-  sse?: { overflow_events: number };
+  sse?: {
+    overflow_events?: number;
+    task_subscribers?: number;
+    approval_subscribers?: number;
+  };
+  observer_steers?: {
+    stagnation: number;
+    breakthrough: number;
+    tms_premise_invalidated: number;
+    total: number;
+  };
+  content_artifacts?: {
+    rows: number;
+    bytes: number;
+  };
   http?: {
     total: number;
     slow_total: number;

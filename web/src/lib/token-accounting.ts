@@ -1,4 +1,4 @@
-import type { TokenTotal, TokenStatsSnapshot } from "./types.ts";
+import type { TokenStatsSnapshot, TokenTotal } from "./types.ts";
 
 export interface TokenAccountingEvent extends Partial<TokenTotal> {
   seq: number;
@@ -14,7 +14,8 @@ export interface TokenAccountingState {
 export const emptyTokenAccounting = (): TokenAccountingState => ({ snapshot: null, pending: [] });
 const fields = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"] as const;
 const zero = (): TokenTotal => ({ input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 });
-const counts = (v: Partial<TokenTotal>): TokenTotal => Object.fromEntries(fields.map((f) => [f, v[f] ?? 0])) as unknown as TokenTotal;
+const counts = (v: Partial<TokenTotal>): TokenTotal =>
+  Object.fromEntries(fields.map((f) => [f, v[f] ?? 0])) as unknown as TokenTotal;
 function add(a: TokenTotal, b: Partial<TokenTotal>): TokenTotal {
   return Object.fromEntries(fields.map((f) => [f, a[f] + (b[f] ?? 0)])) as unknown as TokenTotal;
 }
@@ -27,7 +28,8 @@ export function acceptTokenSnapshot(state: TokenAccountingState, snapshot: Token
 }
 
 export function acceptTokenEvent(state: TokenAccountingState, event: TokenAccountingEvent): TokenAccountingState {
-  if (event.seq <= (state.snapshot?.snapshot_cursor ?? 0) || state.pending.some((e) => e.seq === event.seq)) return state;
+  if (event.seq <= (state.snapshot?.snapshot_cursor ?? 0) || state.pending.some((e) => e.seq === event.seq))
+    return state;
   return { ...state, pending: [...state.pending, event].sort((a, b) => a.seq - b.seq) };
 }
 

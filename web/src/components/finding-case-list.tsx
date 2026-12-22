@@ -143,12 +143,17 @@ export function FindingCaseList({
   const [details, setDetails] = React.useState<Record<number, FindingCase>>({});
   const [detailLoading, setDetailLoading] = React.useState(false);
   const fingerprint = JSON.stringify(query);
-  const queryRef = React.useRef(query);
-  queryRef.current = query;
+  const stableQuery = React.useMemo(
+    () => JSON.parse(fingerprint) as Omit<FindingQuery, "page" | "pageSize">,
+    [fingerprint],
+  );
+  const prevFingerprintRef = React.useRef(fingerprint);
   const onTotalRef = React.useRef(onTotal);
   onTotalRef.current = onTotal;
 
   React.useEffect(() => {
+    if (prevFingerprintRef.current === fingerprint) return;
+    prevFingerprintRef.current = fingerprint;
     setPage(1);
     setExpanded(null);
   }, [fingerprint]);
@@ -158,7 +163,7 @@ export function FindingCaseList({
     setLoading(true);
     setError("");
     api
-      .findingCaseRows({ ...queryRef.current, page, pageSize })
+      .findingCaseRows({ ...stableQuery, page, pageSize })
       .then((r) => {
         if (!alive) return;
         setRows(r.items);
@@ -174,7 +179,7 @@ export function FindingCaseList({
     return () => {
       alive = false;
     };
-  }, [fingerprint, page, pageSize]);
+  }, [stableQuery, page, pageSize]);
 
   async function toggleCase(id: number) {
     if (expanded === id) {

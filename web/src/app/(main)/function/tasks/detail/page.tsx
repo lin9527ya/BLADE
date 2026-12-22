@@ -9,6 +9,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { SectionErrorBoundary } from "@/components/section-error-boundary";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -50,11 +51,15 @@ import type { LLMProfile, Task, TaskLiveEvent } from "@/lib/types";
 const ADPathsTab = dynamic(() => import("./_tabs/ad-paths-tab").then((m) => m.ADPathsTab), { ssr: false });
 const AssetsTab = dynamic(() => import("./_tabs/assets-tab").then((m) => m.AssetsTab), { ssr: false });
 const BroadcastTab = dynamic(() => import("./_tabs/broadcast-tab").then((m) => m.BroadcastTab), { ssr: false });
-const CoverageGraphTab = dynamic(() => import("./_tabs/coverage-graph-tab").then((m) => m.CoverageGraphTab), { ssr: false });
+const CoverageGraphTab = dynamic(() => import("./_tabs/coverage-graph-tab").then((m) => m.CoverageGraphTab), {
+  ssr: false,
+});
 const FindingsTab = dynamic(() => import("./_tabs/findings-tab").then((m) => m.FindingsTab), { ssr: false });
 const FootprintsTab = dynamic(() => import("./_tabs/footprints-tab").then((m) => m.FootprintsTab), { ssr: false });
 const InterceptTab = dynamic(() => import("./_tabs/intercept-tab").then((m) => m.InterceptTab), { ssr: false });
-const MobileWorkbenchTab = dynamic(() => import("./_tabs/mobile-workbench-tab").then((m) => m.MobileWorkbenchTab), { ssr: false });
+const MobileWorkbenchTab = dynamic(() => import("./_tabs/mobile-workbench-tab").then((m) => m.MobileWorkbenchTab), {
+  ssr: false,
+});
 const OverviewTab = dynamic(() => import("./_tabs/overview-tab").then((m) => m.OverviewTab), { ssr: false });
 const ReportTab = dynamic(() => import("./_tabs/report-tab").then((m) => m.ReportTab), { ssr: false });
 const RetestsTab = dynamic(() => import("./_tabs/retests-tab").then((m) => m.RetestsTab), { ssr: false });
@@ -540,46 +545,74 @@ function TaskDetailInner({ id }: { id: string }) {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} />
+          <SectionErrorBoundary name="会话流" resetKey={`${id}:sessions`}>
+            <SessionsTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
-          <OverviewTab taskId={id} sseConnected={taskSSE.connected} />
+          <SectionErrorBoundary name="任务总览" resetKey={`${id}:overview`}>
+            <OverviewTab taskId={id} sseConnected={taskSSE.connected} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
-          <GraphTab taskId={id} />
+          <SectionErrorBoundary name="探索链路图" resetKey={`${id}:graph`}>
+            <GraphTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="timeline" className="mt-0">
-          <TimelineTab taskId={id} />
+          <SectionErrorBoundary name="时间线" resetKey={`${id}:timeline`}>
+            <TimelineTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
-          <BroadcastTab taskId={id} />
+          <SectionErrorBoundary name="黑板广播" resetKey={`${id}:broadcast`}>
+            <BroadcastTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="findings" className="mt-0">
-          <FindingsTab taskId={id} />
+          <SectionErrorBoundary name="发现列表" resetKey={`${id}:findings`}>
+            <FindingsTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="retests" className="mt-0">
-          <RetestsTab key={id} taskId={id} />
+          <SectionErrorBoundary name="漏洞复测" resetKey={`${id}:retests`}>
+            <RetestsTab key={id} taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="assets" className="mt-0">
-          <AssetsTab taskId={id} />
+          <SectionErrorBoundary name="资产清单" resetKey={`${id}:assets`}>
+            <AssetsTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="mobile" className="mt-0">
-          <MobileWorkbenchTab taskId={id} />
+          <SectionErrorBoundary name="移动工作台" resetKey={`${id}:mobile`}>
+            <MobileWorkbenchTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="coverage" className="mt-0">
-          <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
+          <SectionErrorBoundary name="覆盖率图谱" resetKey={`${id}:coverage`}>
+            <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="ad" className="mt-0">
-          <ADPathsTab taskId={id} />
+          <SectionErrorBoundary name="AD 攻击路径" resetKey={`${id}:ad`}>
+            <ADPathsTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="intercept" className="mt-0">
-          <InterceptTab taskId={id} />
+          <SectionErrorBoundary name="拦截与审批" resetKey={`${id}:intercept`}>
+            <InterceptTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="footprints" className="mt-0">
-          <FootprintsTab taskId={id} />
+          <SectionErrorBoundary name="目标侧痕迹" resetKey={`${id}:footprints`}>
+            <FootprintsTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="report" className="mt-0">
-          <ReportTab taskId={id} />
+          <SectionErrorBoundary name="任务报告" resetKey={`${id}:report`}>
+            <ReportTab taskId={id} />
+          </SectionErrorBoundary>
         </TabsContent>
       </div>
     </Tabs>

@@ -135,7 +135,9 @@ export function TrafficBlobBar({ raw }: { raw: string }) {
   if (!hash) return null;
   return (
     <div className="mb-2 flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs">
-      <span className="text-muted-foreground">正文超出内联预览上限，完整内容已转存至 Blob（sha256:{hash.slice(0, 12)}…）</span>
+      <span className="text-muted-foreground">
+        正文超出内联预览上限，完整内容已转存至 Blob（sha256:{hash.slice(0, 12)}…）
+      </span>
       <Button
         variant="outline"
         size="sm"
