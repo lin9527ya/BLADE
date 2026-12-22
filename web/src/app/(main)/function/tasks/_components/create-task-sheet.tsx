@@ -2,13 +2,25 @@
 
 import * as React from "react";
 
-import { ChevronRightIcon, Loader2Icon, PaperclipIcon, PlusIcon, SmartphoneIcon, UploadIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  DownloadIcon,
+  Loader2Icon,
+  PaperclipIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+  SmartphoneIcon,
+  UploadIcon,
+  WifiIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskTemplateControls } from "@/components/task-template-controls";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -46,7 +58,9 @@ import type {
   Company,
   LLMProfile,
   MobileDevice,
+  MobileInstalledPackage,
   MobilePackageMetadata,
+  MobilePreflightReport,
   Task,
   TaskCategory,
 } from "@/lib/types";
@@ -205,6 +219,15 @@ export function CreateTaskSheet({
   const [appExtraHostsInput, setAppExtraHostsInput] = React.useState("");
   const [mobileDevices, setMobileDevices] = React.useState<MobileDevice[]>([]);
   const [mobileDeviceID, setMobileDeviceID] = React.useState("");
+  const [mobileStartPaused, setMobileStartPaused] = React.useState(false);
+  const [mobilePreflight, setMobilePreflight] = React.useState<MobilePreflightReport | null>(null);
+  const [showWifiConnect, setShowWifiConnect] = React.useState(false);
+  const [wifiEndpoint, setWifiEndpoint] = React.useState("");
+  const [wifiConnecting, setWifiConnecting] = React.useState(false);
+  const [devicePackages, setDevicePackages] = React.useState<MobileInstalledPackage[]>([]);
+  const [loadingPackages, setLoadingPackages] = React.useState(false);
+  const [mobilePullPackage, setMobilePullPackage] = React.useState("");
+  const [selectedCandidateDomains, setSelectedCandidateDomains] = React.useState<string[]>([]);
   const [miniAppID, setMiniAppID] = React.useState("");
   const appInputRef = React.useRef<HTMLInputElement>(null);
   const draftIdRef = React.useRef<string>("");
@@ -223,13 +246,71 @@ export function CreateTaskSheet({
       .catch(() => setCompanies([]));
   }, []);
 
+  const refreshMobileDevices = React.useCallback(async () => {
+    try {
+      const r = await api.mobileDevices();
+      setMobileDevices(r.devices ?? []);
+    } catch {
+      setMobileDevices([]);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!open || appMode !== "mobile") return;
+    void refreshMobileDevices();
+  }, [open, appMode, refreshMobileDevices]);
+
   React.useEffect(() => {
     if (!open || appMode !== "mobile") return;
     api
-      .mobileDevices()
-      .then((r) => setMobileDevices(r.devices ?? []))
-      .catch(() => setMobileDevices([]));
-  }, [open, appMode]);
+      .mobilePreflight(mobileDeviceID, appManifest?.platform ?? "")
+      .then(setMobilePreflight)
+      .catch(() => setMobilePreflight(null));
+  }, [open, appMode, mobileDeviceID, appManifest?.platform]);
+
+  async function loadPackagesForDevice(serial: string) {
+    if (!serial) return;
+    setLoadingPackages(true);
+    try {
+      const res = await api.mobileDevicePackages(serial);
+      setDevicePackages(res.packages ?? []);
+      if (!res.packages?.length) toast.info("未在该设备发现第三方已装应用");
+    } catch (e) {
+      toast.error(`读取设备应用列表失败：${(e as Error).message}`);
+      setDevicePackages([]);
+    } finally {
+      setLoadingPackages(false);
+    }
+  }
+
+  async function connectWifiDeviceInDrawer() {
+    if (!wifiEndpoint.trim()) return;
+    setWifiConnecting(true);
+    try {
+      const r = await api.connectMobileDevice({ endpoint: wifiEndpoint.trim() });
+      toast.success(r.message || "无线 ADB 已连接");
+      setWifiEndpoint("");
+      setShowWifiConnect(false);
+      await refreshMobileDevices();
+    } catch (e) {
+      toast.error(`无线 ADB 连接失败：${(e as Error).message}`);
+    } finally {
+      setWifiConnecting(false);
+    }
+  }
+
+  function applyMobileDefaultGoal(platform?: string) {
+    if (goal.trim()) return;
+    if (platform === "miniapp") {
+      setGoal(
+        "全面评估目标微信小程序及后端接口安全性：完成分包解包与源码审计、排查云开发权限与敏感密钥泄露、通过双账号会话验证越权与核心业务逻辑漏洞，形成可复现证据链。",
+      );
+    } else {
+      setGoal(
+        "全面评估目标移动 APP 及关联后端接口安全性：完成静态逆向/导出组件/本地存储审计，结合真机动态抓包与双账号会话测试越权、认证绕过、注入及核心业务逻辑漏洞，形成完整证据链。",
+      );
+    }
+  }
 
   async function pickAppPackage(files: FileList | null) {
     const file = files?.[0];
@@ -260,8 +341,12 @@ export function CreateTaskSheet({
             `移动应用样本：${man.package_name} (${man.platform} v${man.version_name || "?"})，路径 ${path}`,
           );
         }
+        applyMobileDefaultGoal(man.platform);
         if (man.candidate_domains?.length) {
-          setAppExtraHostsInput((prev) => (prev.trim() ? prev : (man.candidate_domains ?? []).slice(0, 6).join(", ")));
+          const sdkSet = new Set((man.third_party_sdk_hosts ?? []).map((h) => h.toLowerCase()));
+          const preferred = man.candidate_domains.filter((d) => !sdkSet.has(d.toLowerCase())).slice(0, 6);
+          setSelectedCandidateDomains(preferred);
+          setAppExtraHostsInput((prev) => (prev.trim() ? prev : preferred.join(", ")));
         }
       }
       if (res.primary.inspection === "failed" || res.primary.inspection === "partial")
@@ -348,6 +433,8 @@ export function CreateTaskSheet({
         appSamplePaths: appMode === "mobile" ? appSamplePaths : [],
         appExtraHosts: appMode === "mobile" ? parseCandidateDomainInput(appExtraHostsInput) : [],
         mobileDeviceId: appMode === "mobile" ? mobileDeviceID : "",
+        mobilePullPackage: appMode === "mobile" ? mobilePullPackage : "",
+        startPaused: appMode === "mobile" ? mobileStartPaused : false,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -356,9 +443,15 @@ export function CreateTaskSheet({
         created.mobile_sample_results?.filter(
           (x) => x.registration === "failed" || x.inspection === "failed" || x.inspection === "partial",
         ) ?? [];
-      if (problems.length)
+      if (created.mobile_bind_warning) {
+        toast.warning(`任务已创建，但设备初始化存在提醒：${created.mobile_bind_warning}`);
+      } else if (problems.length) {
         toast.warning("任务已创建：" + problems.map((x) => x.name + " · " + sampleReceiptText(x)).join("；"));
-      else toast.success("任务已创建");
+      } else if (appMode === "mobile" && mobileStartPaused) {
+        toast.success("任务已创建并保持暂停：请先在「移动端工作台」一键准备环境后再启动");
+      } else {
+        toast.success("任务已创建");
+      }
       setName("");
       setCategoryID(undefined);
       setDescription("");
@@ -382,6 +475,10 @@ export function CreateTaskSheet({
       setAppManifest(null);
       setAppExtraHostsInput("");
       setMobileDeviceID("");
+      setMobileStartPaused(false);
+      setMobilePullPackage("");
+      setDevicePackages([]);
+      setSelectedCandidateDomains([]);
       setMiniAppID("");
       draftIdRef.current = "";
       setOpen(false);
@@ -490,28 +587,132 @@ export function CreateTaskSheet({
                         {appManifest.url_schemes?.join(", ") || "无"}
                       </div>
                     )}
+                    {appManifest.packers && appManifest.packers.length > 0 && (
+                      <div className="flex items-center gap-1 text-amber-700 dark:text-amber-300">
+                        <ShieldAlertIcon className="size-3.5 shrink-0" />
+                        <span>
+                          检测到加固壳（{appManifest.packers.join(", ")}）：静态反编译受限，建议绑定 Root
+                          测试机并走动态抓包/Frida 路线
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
+
+                {/* Preflight host/device readiness badges */}
+                {mobilePreflight && mobilePreflight.checks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded border bg-background/70 px-2.5 py-2">
+                    <span className="font-medium text-muted-foreground">接入体检:</span>
+                    {mobilePreflight.checks
+                      .filter(
+                        (c) =>
+                          c.key === "adb" ||
+                          c.key === "proxy" ||
+                          c.key === "decompile" ||
+                          c.key === "device" ||
+                          c.key === "platform_match",
+                      )
+                      .map((c) => (
+                        <Badge
+                          key={c.key}
+                          variant={c.status === "error" ? "destructive" : c.status === "ok" ? "secondary" : "outline"}
+                          title={c.action_hint ? `${c.detail}（${c.action_hint}）` : c.detail}
+                        >
+                          {c.label}: {c.status === "ok" ? "就绪" : c.detail}
+                        </Badge>
+                      ))}
+                  </div>
+                )}
+
                 <div className="grid gap-1.5">
                   <Label htmlFor="mobile-extra-hosts" className="text-xs">
-                    关联后端 API 域名 / IP（逗号分隔，自动纳入任务授权范围）
+                    关联后端 API 域名 / IP（逗号分隔，自动纳入任务授权范围并同步代理 SDK 降噪）
                   </Label>
+                  {appManifest?.candidate_domains && appManifest.candidate_domains.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {appManifest.candidate_domains.slice(0, 12).map((dom) => {
+                        const isSDK = (appManifest.third_party_sdk_hosts ?? []).some(
+                          (h) => h.toLowerCase() === dom.toLowerCase(),
+                        );
+                        const active = selectedCandidateDomains.includes(dom);
+                        return (
+                          <button
+                            key={dom}
+                            type="button"
+                            className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                              active
+                                ? "border-sky-500 bg-sky-500/15 text-foreground"
+                                : "border-border bg-background text-muted-foreground hover:bg-muted"
+                            }`}
+                            onClick={() => {
+                              const next = active
+                                ? selectedCandidateDomains.filter((d) => d !== dom)
+                                : [...selectedCandidateDomains, dom];
+                              setSelectedCandidateDomains(next);
+                              setAppExtraHostsInput(next.join(", "));
+                            }}
+                          >
+                            {active ? "✓ " : "+ "}
+                            {dom}
+                            {isSDK ? " [SDK]" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <Input
                     id="mobile-extra-hosts"
-                    placeholder="如 api.acme-shop.cn, auth.acme-shop.cn"
+                    placeholder="如 api.acme-shop.cn, auth.acme-shop.cn（加壳提不出时可留空，动态抓包后在工作台补录）"
                     value={appExtraHostsInput}
                     onChange={(e) => setAppExtraHostsInput(e.target.value)}
                   />
                 </div>
                 <div className="grid gap-1.5">
-                  <Label htmlFor="mobile-device-select" className="text-xs">
-                    绑定移动测试设备（可选，绑定后将动态激活 Frida / UI 探索 / 代理控制工具）
-                  </Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="mobile-device-select" className="text-xs">
+                      绑定移动测试设备（可选，绑定后自动激活 Frida / UI / 快照 / 代理工具）
+                    </Label>
+                    <div className="flex items-center gap-1">
+                      <Button type="button" size="xs" variant="ghost" onClick={() => void refreshMobileDevices()}>
+                        <RefreshCwIcon className="size-3" />
+                        刷新设备
+                      </Button>
+                      <Button type="button" size="xs" variant="ghost" onClick={() => setShowWifiConnect((v) => !v)}>
+                        <WifiIcon className="size-3" />
+                        无线连接
+                      </Button>
+                    </div>
+                  </div>
+                  {showWifiConnect && (
+                    <div className="flex gap-1.5">
+                      <Input
+                        className="h-7 bg-background font-mono text-xs"
+                        placeholder="IP:端口（如 192.168.1.50:5555）"
+                        value={wifiEndpoint}
+                        onChange={(e) => setWifiEndpoint(e.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={!wifiEndpoint.trim() || wifiConnecting}
+                        onClick={() => void connectWifiDeviceInDrawer()}
+                      >
+                        {wifiConnecting ? "连接中…" : "连接"}
+                      </Button>
+                    </div>
+                  )}
                   <NativeSelect
                     id="mobile-device-select"
                     size="sm"
                     value={mobileDeviceID}
-                    onChange={(e) => setMobileDeviceID(e.target.value)}
+                    onChange={(e) => {
+                      const serial = e.target.value;
+                      setMobileDeviceID(serial);
+                      setDevicePackages([]);
+                      setMobilePullPackage("");
+                      if (serial) setMobileStartPaused(true);
+                    }}
                   >
                     <NativeSelectOption value="">暂不绑定（仅做静态逆向 + 后端 API 评估）</NativeSelectOption>
                     {mobileDevices.map((d) => (
@@ -520,6 +721,57 @@ export function CreateTaskSheet({
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
+
+                  {/* Pull already-installed APK directly from selected Android device (no local file needed) */}
+                  {mobileDeviceID && appSamplePaths.length === 0 && (
+                    <div className="grid gap-1.5 rounded border bg-background/80 p-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">没有本地 APK？直接从该手机拉取已装应用：</span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={loadingPackages}
+                          onClick={() => void loadPackagesForDevice(mobileDeviceID)}
+                        >
+                          <DownloadIcon className="size-3" />
+                          {loadingPackages ? "读取中…" : "读取手机已装 APP"}
+                        </Button>
+                      </div>
+                      {devicePackages.length > 0 && (
+                        <NativeSelect
+                          size="sm"
+                          value={mobilePullPackage}
+                          onChange={(e) => {
+                            const pkg = e.target.value;
+                            setMobilePullPackage(pkg);
+                            if (pkg) {
+                              if (!name.trim()) setName(`${pkg} 安全测试`);
+                              if (!description.trim()) {
+                                setDescription(`从绑定测试机 ${mobileDeviceID} 拉取并测试目标应用 ${pkg}`);
+                              }
+                              applyMobileDefaultGoal("android");
+                            }
+                          }}
+                        >
+                          <NativeSelectOption value="">-- 选择要拉取的手机应用包 --</NativeSelectOption>
+                          {devicePackages.map((p) => (
+                            <NativeSelectOption key={p.package_name} value={p.package_name}>
+                              {p.package_name}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      )}
+                    </div>
+                  )}
+
+                  <label className="mt-0.5 flex items-center gap-2 text-xs">
+                    <Checkbox checked={mobileStartPaused} onCheckedChange={(v) => setMobileStartPaused(Boolean(v))} />
+                    <span>
+                      创建后先保持暂停（推荐：先在「移动端工作台」点「一键准备环境」装
+                      CA/代理并完成登录，再启动自主测试）
+                    </span>
+                  </label>
                 </div>
               </div>
             )}

@@ -151,4 +151,28 @@ func TestMobileBlackboardHITLSessionAndScopeRoutes(t *testing.T) {
 	if err != nil || mode != "bypass_mitm" {
 		t.Fatalf("syncTaskMobileScopeFilter failed: mode=%q err=%v", mode, err)
 	}
+
+	// 7) Verify global mobile preflight endpoint.
+	pReq := httptest.NewRequest(http.MethodGet, "/api/mobile/preflight", nil)
+	pRec := httptest.NewRecorder()
+	srv.getMobilePreflight(pRec, pReq)
+	if pRec.Code != http.StatusOK || !strings.Contains(pRec.Body.String(), `"checks"`) {
+		t.Fatalf("getMobilePreflight failed: %d %s", pRec.Code, pRec.Body.String())
+	}
+
+	// 8) Verify start_paused=true creates mobile task in paused state & surfaces bind warning if invalid serial.
+	cBody := bytes.NewBufferString(`{"description":"app://demo2","goal":"mobile paused test","app_mode":"mobile","mobile_device_id":"bad serial!","start_paused":true}`)
+	cReq := httptest.NewRequest(http.MethodPost, "/api/tasks", cBody)
+	cRec := httptest.NewRecorder()
+	srv.createTask(cRec, cReq)
+	if cRec.Code != http.StatusCreated {
+		t.Fatalf("createTask start_paused failed: %d %s", cRec.Code, cRec.Body.String())
+	}
+	var cResp TaskDTO
+	if err := json.Unmarshal(cRec.Body.Bytes(), &cResp); err != nil {
+		t.Fatalf("decode createTask resp: %v", err)
+	}
+	if !cResp.Paused || cResp.MobileBindWarning == "" {
+		t.Fatalf("expected paused=true and non-empty mobile_bind_warning, got paused=%v warn=%q", cResp.Paused, cResp.MobileBindWarning)
+	}
 }

@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   CameraIcon,
   CheckCircle2Icon,
+  DownloadIcon,
   FolderOpenIcon,
   KeyRoundIcon,
   PlayIcon,
@@ -15,6 +16,7 @@ import {
   TerminalIcon,
   UploadIcon,
   WifiIcon,
+  ZapIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -39,9 +41,11 @@ import type {
   FridaScriptSpec,
   MobileActionTrace,
   MobileDevice,
+  MobileInstalledPackage,
   MobileIPCFuzzReport,
   MobileIPCProbeResult,
   MobileLogcatAuditReport,
+  MobileProvisionStep,
   MobileReportHistory,
   MobileSandboxEntry,
   MobileSnapshotInfo,
@@ -150,6 +154,12 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
   const [selectedSnapshot, setSelectedSnapshot] = React.useState("");
   const [actionTraces, setActionTraces] = React.useState<MobileActionTrace[]>([]);
   const [assistNote, setAssistNote] = React.useState("");
+
+  // Device installed-package pull & one-click environment provisioning
+  const [devicePackages, setDevicePackages] = React.useState<MobileInstalledPackage[]>([]);
+  const [packageFilter, setPackageFilter] = React.useState("");
+  const [selectedPullPkg, setSelectedPullPkg] = React.useState("");
+  const [provisionSteps, setProvisionSteps] = React.useState<MobileProvisionStep[]>([]);
 
   const refreshState = React.useCallback(async () => {
     try {
@@ -297,6 +307,91 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
 
   return (
     <div className="grid gap-4 lg:grid-cols-12">
+      {/* Mobile Onboarding Preflight Readiness Bar */}
+      {state?.preflight && state.preflight.checks.length > 0 && (
+        <div className="grid gap-2 rounded-md border bg-muted/20 p-3 text-xs lg:col-span-12">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium">移动端接入环境体检</span>
+              {state.preflight.checks.map((ck) => (
+                <Badge
+                  key={ck.key}
+                  variant={ck.status === "error" ? "destructive" : ck.status === "ok" ? "secondary" : "outline"}
+                  title={ck.action_hint ? `${ck.detail} · 建议：${ck.action_hint}` : ck.detail}
+                >
+                  {ck.label}: {ck.status === "ok" ? "✓" : ck.status === "error" ? "✕" : "!"} {ck.detail}
+                </Badge>
+              ))}
+            </div>
+            {state.mobile_device_id && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={busy !== ""}
+                  onClick={() =>
+                    void runAction("一键准备环境", async () => {
+                      const r = await api.provisionTaskMobileEnv(taskId, {
+                        install_app: true,
+                        push_ca: true,
+                        proxy_mode: "auto",
+                        scope_filter_mode: state.scope_filter_mode || "tag_noise",
+                        start_frida: Boolean(bound?.rooted),
+                        resume_task: false,
+                      });
+                      setProvisionSteps(r.steps ?? []);
+                      if (r.ok) toast.success("移动端测试环境已一键就绪");
+                      else toast.warning("环境准备已完成，部分步骤存在提示，请查看明细");
+                    })
+                  }
+                >
+                  <ZapIcon className="size-3" />
+                  一键准备环境 (装包+CA+代理)
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy !== ""}
+                  onClick={() =>
+                    void runAction("准备并启动任务", async () => {
+                      const r = await api.provisionTaskMobileEnv(taskId, {
+                        install_app: true,
+                        push_ca: true,
+                        proxy_mode: "auto",
+                        scope_filter_mode: state.scope_filter_mode || "tag_noise",
+                        start_frida: Boolean(bound?.rooted),
+                        resume_task: true,
+                      });
+                      setProvisionSteps(r.steps ?? []);
+                      toast.success(r.ok ? "环境就绪并已启动自主探索" : "已尝试启动任务，部分准备项有提示");
+                    })
+                  }
+                >
+                  <PlayIcon className="size-3" />
+                  一键准备并启动任务
+                </Button>
+              </div>
+            )}
+          </div>
+          {state.preflight.warnings && state.preflight.warnings.length > 0 && (
+            <div className="grid gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+              {state.preflight.warnings.map((w) => (
+                <div key={w}>• {w}</div>
+              ))}
+            </div>
+          )}
+          {provisionSteps.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 border-t pt-2 font-mono text-[11px]">
+              {provisionSteps.map((st) => (
+                <Badge key={st.step} variant={st.ok ? (st.skipped ? "outline" : "secondary") : "destructive"}>
+                  {st.step}: {st.message}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Pending Async HITL Assist Banner (non-blocking: API workers keep running in parallel) */}
       {pendingAssists.length > 0 && (
         <div className="grid gap-2 lg:col-span-12">
@@ -1442,6 +1537,80 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
                   </Button>
                 </div>
 
+                {/* Pull already-installed APK directly from bound Android device */}
+                <div className="grid gap-1.5 border-t pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">从手机拉取已装 APP（免本地上传）</span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={busy !== ""}
+                      onClick={() =>
+                        void runAction("读取手机应用", async () => {
+                          const r = await api.mobileDevicePackages(bound.serial);
+                          setDevicePackages(r.packages ?? []);
+                          if (r.packages?.length && !selectedPullPkg) {
+                            setSelectedPullPkg(r.packages[0].package_name);
+                          }
+                          toast.success(`已读取 ${r.packages?.length ?? 0} 个第三方应用`);
+                        })
+                      }
+                    >
+                      <DownloadIcon className="size-3" />
+                      读取已装列表
+                    </Button>
+                  </div>
+                  {devicePackages.length > 0 && (
+                    <div className="grid gap-1.5">
+                      <Input
+                        className="h-7 font-mono text-xs"
+                        placeholder="按包名关键字过滤…"
+                        value={packageFilter}
+                        onChange={(e) => setPackageFilter(e.target.value)}
+                      />
+                      <div className="flex gap-1.5">
+                        <NativeSelect
+                          size="sm"
+                          aria-label="选择要拉取的已装应用"
+                          className="h-7 flex-1 font-mono text-xs"
+                          value={selectedPullPkg}
+                          onChange={(e) => setSelectedPullPkg(e.target.value)}
+                        >
+                          {devicePackages
+                            .filter(
+                              (p) =>
+                                !packageFilter.trim() ||
+                                p.package_name.toLowerCase().includes(packageFilter.trim().toLowerCase()),
+                            )
+                            .slice(0, 80)
+                            .map((p) => (
+                              <NativeSelectOption key={p.package_name} value={p.package_name}>
+                                {p.package_name}
+                              </NativeSelectOption>
+                            ))}
+                        </NativeSelect>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          disabled={!selectedPullPkg || busy !== ""}
+                          onClick={() =>
+                            void runAction("拉取手机 APK", async () => {
+                              const r = await api.pullTaskMobileApp(taskId, selectedPullPkg, bound.serial);
+                              setLastUpload(r.sample);
+                              setSampleChoice(r.sample.sample_path);
+                              setRunChoice("");
+                              setReloadRuns((n) => n + 1);
+                              toast.success(`已拉取并解析 ${selectedPullPkg}`);
+                            })
+                          }
+                        >
+                          拉取并解析
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Scope-aware 3rd-party SDK noise filter */}
                 <div className="mt-1 flex items-center justify-between gap-2 border-t pt-2">
                   <span className="text-muted-foreground">三方 SDK 流量降噪</span>
@@ -1528,6 +1697,51 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
                 </div>
               </div>
             )}
+
+            {/* Wireless LAN Proxy & Direct CA Download Portal (for Wi-Fi Android / iOS devices) */}
+            <div className="grid gap-1.5 rounded-md border p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">局域网认证代理与 CA 证书直装（Wi-Fi / iOS）</span>
+                <Button
+                  size="xs"
+                  variant={state?.setup_info?.enabled ? "outline" : "secondary"}
+                  disabled={busy !== ""}
+                  onClick={() =>
+                    void runAction(state?.setup_info?.enabled ? "停止 LAN 代理" : "启动 LAN 代理", async () => {
+                      await api.controlTrafficMobileProxy(state?.setup_info?.enabled ? "stop" : "start");
+                      toast.success(state?.setup_info?.enabled ? "已停止 LAN 移动代理" : "已开启 LAN 认证移动代理");
+                    })
+                  }
+                >
+                  {state?.setup_info?.enabled ? "停止 LAN 代理" : "启动 LAN 代理"}
+                </Button>
+              </div>
+              {state?.setup_info?.enabled && (
+                <div className="grid gap-1 rounded bg-muted/40 p-2 font-mono text-[11px]">
+                  <div>
+                    代理地址: {state.setup_info.recommended_urls?.[0] || state.setup_info.listen_addr} · 账密:{" "}
+                    {state.setup_info.username} / {state.setup_info.password}
+                  </div>
+                  {state.setup_info.ca_token && state.setup_info.recommended_urls?.[0] && (
+                    <div className="break-all text-muted-foreground">
+                      手机浏览器装证: http://{state.setup_info.recommended_urls[0]}/ca?fmt=mobileconfig&amp;token=
+                      {state.setup_info.ca_token}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="xs" variant="ghost" onClick={() => void api.downloadTrafficCA("pem")}>
+                  下载 PEM
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => void api.downloadTrafficCA("android")}>
+                  下载 Android .0
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => void api.downloadTrafficCA("mobileconfig")}>
+                  下载 iOS .mobileconfig
+                </Button>
+              </div>
+            </div>
           </CardContent>
         </Card>
 

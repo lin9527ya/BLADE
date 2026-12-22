@@ -763,31 +763,51 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
 	var sampleResults []appUploadResult
+	var bindWarning string
 	if appMode == "mobile" {
 		sampleResults = s.prepareTaskMobileSamples(t, req.AppSamplePaths, req.AppExtraHosts)
-		if serial := strings.TrimPrefix(strings.TrimSpace(req.MobileDeviceID), "adb:"); serial != "" {
-			if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil && tid > 0 {
-				if err := s.m.Mobile().BindTask(tid, serial); err == nil {
-					if berr := s.m.pg.BindTaskMobileDevice(tid, serial, req.MobileProxyMode); berr != nil {
-						s.m.Mobile().UnbindTask(tid)
-						log.Printf("[mobile] 建任务绑定设备 %s 失败: %v", serial, berr)
+		tid, _ := strconv.ParseInt(t.ID, 10, 64)
+		if tid > 0 && len(req.AppExtraHosts) > 0 {
+			_, _, _ = s.syncTaskMobileScopeFilter(tid, "")
+		}
+		if serial := strings.TrimPrefix(strings.TrimSpace(req.MobileDeviceID), "adb:"); serial != "" && tid > 0 {
+			if err := s.m.Mobile().BindTask(tid, serial); err != nil {
+				bindWarning = fmt.Sprintf("绑定设备 %s 失败：%v", serial, err)
+				log.Printf("[mobile] 建任务绑定设备 %s 失败: %v", serial, err)
+			} else if berr := s.m.pg.BindTaskMobileDevice(tid, serial, req.MobileProxyMode); berr != nil {
+				s.m.Mobile().UnbindTask(tid)
+				bindWarning = fmt.Sprintf("保存设备绑定 %s 失败：%v", serial, berr)
+				log.Printf("[mobile] 建任务绑定设备 %s 失败: %v", serial, berr)
+			} else {
+				t.updateLifecycle(func(st *taskLifecycleState) {
+					st.MobileDeviceID = serial
+					if req.MobileProxyMode != "" {
+						st.MobileProxyMode = req.MobileProxyMode
+					}
+				})
+				if pullPkg := strings.TrimSpace(req.MobilePullPackage); pullPkg != "" {
+					if pulled, perr := s.pullInstalledPackageToTask(r.Context(), t, serial, pullPkg); perr != nil {
+						if bindWarning != "" {
+							bindWarning += "；"
+						}
+						bindWarning += fmt.Sprintf("从设备拉取 %s 失败：%v", pullPkg, perr)
 					} else {
-						t.updateLifecycle(func(st *taskLifecycleState) {
-							st.MobileDeviceID = serial
-							if req.MobileProxyMode != "" {
-								st.MobileProxyMode = req.MobileProxyMode
-							}
-						})
+						sampleResults = append(sampleResults, pulled)
 					}
 				}
 			}
 		}
 	}
 	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
-	// launchTask 内部异步,不阻塞 UI —— 目标分解在后台可见地进行。
-	s.launchTask(t, req.Description+" "+req.Goal, seedFirstIntent != nil && *seedFirstIntent)
+	// 若显式勾选 start_paused，则先完成资产与作用域初始化后保持暂停态，待设备环境就绪后再一键启动。
+	if req.StartPaused {
+		s.prepareTaskPaused(t, req.Description+" "+req.Goal, seedFirstIntent != nil && *seedFirstIntent)
+	} else {
+		s.launchTask(t, req.Description+" "+req.Goal, seedFirstIntent != nil && *seedFirstIntent)
+	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
 	dto.MobileSampleResults = sampleResults
+	dto.MobileBindWarning = bindWarning
 	writeJSON(w, 201, dto)
 }
 

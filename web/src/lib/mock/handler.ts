@@ -3063,6 +3063,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
   if (path === "/mobile/devices" && m === "GET") return { devices: [], adb_warning: "" };
+  if (path === "/mobile/preflight" && m === "GET") {
+    return { ready: true, ready_for_dynamic: false, checks: [], warnings: [] };
+  }
+  if (seg[0] === "mobile" && seg[1] === "devices" && seg[3] === "packages" && m === "GET") {
+    return { serial: seg[2], packages: [] };
+  }
   if (path === "/mobile/frida/scripts" && m === "GET") return { scripts: [] };
   if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "state" && m === "GET") {
     return {
@@ -3079,6 +3085,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       saved_sessions: [],
       screen_graph_summary: { total_screens: 0, total_edges: 0, unexplored_targets: 0 },
       assists: [],
+      preflight: { ready: false, ready_for_dynamic: false, checks: [], warnings: [] },
       setup_info: {
         enabled: false,
         usb_reverse_cmd: "adb reverse tcp:9899 tcp:9899",
@@ -3162,6 +3169,23 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "assists" && seg.length === 4 && m === "GET") {
     return { assists: [] };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "pull-app" && m === "POST") {
+    const pkg = typeof b.package === "string" ? b.package : "com.acme.shop";
+    return {
+      ok: true,
+      sample: {
+        sample_path: `tasks/${seg[1]}/samples/${pkg}.apk`,
+        name: `${pkg}.apk`,
+        size_bytes: 12 * 1024 * 1024,
+        upload: "stored",
+        inspection: "complete",
+        registration: "registered",
+      },
+    };
+  }
+  if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "provision" && m === "POST") {
+    return { ok: true, steps: [{ step: "proxy", ok: true, message: "mock provisioned" }] };
   }
   if (seg[0] === "tasks" && seg[2] === "mobile" && seg[3] === "assists" && seg[5] === "resolve" && m === "POST") {
     return {

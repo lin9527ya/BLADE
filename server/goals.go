@@ -45,6 +45,25 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	}
 }
 
+// prepareTaskPaused seeds task assets/scope/playbooks like launchTask, but leaves the task
+// cleanly paused before bootstrap admission so mobile operators can finish device provisioning
+// or login before the Planner/Workers begin spending tokens.
+func (s *Server) prepareTaskPaused(t *Task, seedText string, seedFirstIntent bool) {
+	if !s.engine.beginTaskOperation(t.ID) {
+		return
+	}
+	s.seed(t, seedText)
+	s.primeTaskScope(t)
+	if seedFirstIntent {
+		s.seedFirstIntent(t)
+	}
+	s.seedPlaybookValidationsForTask(t)
+	s.engine.decInflight(t.ID)
+	if _, err := s.applyTaskControl(t, "pause"); err != nil {
+		log.Printf("[task] task %s start_paused 暂停失败: %v", t.ID, err)
+	}
+}
+
 // primeTaskScope 在首轮规划前补一次同根范围：target 策略由 seed 的 root/company 行覆盖，
 // exact 策略按旧行为（受 coverage 开关）扫一次已登记兄弟资产。
 func (s *Server) primeTaskScope(t *Task) {

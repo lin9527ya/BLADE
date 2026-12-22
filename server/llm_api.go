@@ -803,9 +803,12 @@ type createTaskReq struct {
 	// Remark 是任务备注（≤2000 字），给操作者记上下文用。
 	Remark string `json:"remark,omitempty"`
 	// 移动 APP 测试扩展字段。
-	AppMode         string   `json:"app_mode,omitempty"`
-	AppSamplePaths  []string `json:"app_sample_paths,omitempty"`
-	AppExtraHosts   []string `json:"app_extra_hosts,omitempty"`
-	MobileDeviceID  string   `json:"mobile_device_id,omitempty"`
-	MobileProxyMode string   `json:"mobile_proxy_mode,omitempty"`
+	AppMode           string   `json:"app_mode,omitempty"`
+	AppSamplePaths    []string `json:"app_sample_paths,omitempty"`
+	AppExtraHosts     []string `json:"app_extra_hosts,omitempty"`
+	MobileDeviceID    string   `json:"mobile_device_id,omitempty"`
+	MobileProxyMode   string   `json:"mobile_proxy_mode,omitempty"`
+	MobilePullPackage string   `json:"mobile_pull_package,omitempty"`
+	// StartPaused 为 true 时，建任务并完成资产/范围初始化后保持暂停态，待操作者就绪设备或登录后再手动启动。
+	StartPaused bool `json:"start_paused,omitempty"`
 }

@@ -61,6 +61,7 @@ export interface Task {
   app_platform?: string;
   app_package_name?: string;
   mobile_sample_results?: AppUploadItem[];
+  mobile_bind_warning?: string;
   app_sample_paths?: string[];
   app_manifest_json?: MobilePackageMetadata;
   mobile_device_id?: string;
@@ -4844,6 +4845,33 @@ export interface MobileAssistRequest {
   resolved_at?: string;
 }
 
+export interface MobileInstalledPackage {
+  package_name: string;
+  is_system?: boolean;
+}
+
+export interface MobilePreflightCheck {
+  key: string;
+  label: string;
+  status: "ok" | "warn" | "error" | "info" | string;
+  detail: string;
+  action_hint?: string;
+}
+
+export interface MobilePreflightReport {
+  ready: boolean;
+  ready_for_dynamic: boolean;
+  checks: MobilePreflightCheck[];
+  warnings?: string[];
+}
+
+export interface MobileProvisionStep {
+  step: string;
+  ok: boolean;
+  skipped?: boolean;
+  message: string;
+}
+
 export interface TaskMobileState {
   pending_samples?: AppUploadItem[];
   manual_source_review?: boolean;
@@ -4866,6 +4894,7 @@ export interface TaskMobileState {
   saved_sessions?: string[];
   screen_graph_summary?: MobileScreenGraphSummary;
   assists?: MobileAssistRequest[];
+  preflight?: MobilePreflightReport;
   setup_info?: MobileSetupInfo;
 }
 

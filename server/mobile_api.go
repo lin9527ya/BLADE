@@ -707,6 +707,8 @@ func (a *mobileBridgeAdapter) IPCProbe(ctx context.Context, taskID int64, kind, 
 func (s *Server) registerMobileRoutes(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/apps/upload", s.appUpload)
 	mux.HandleFunc("GET /api/mobile/devices", s.listMobileDevices)
+	mux.HandleFunc("GET /api/mobile/devices/{serial}/packages", s.listDeviceInstalledPackages)
+	mux.HandleFunc("GET /api/mobile/preflight", s.getMobilePreflight)
 	mux.HandleFunc("POST /api/mobile/devices/connect", s.connectMobileDevice)
 	mux.HandleFunc("DELETE /api/mobile/devices/{serial}", s.deleteMobileDevice)
 	mux.HandleFunc("GET /api/mobile/frida/scripts", s.listFridaScripts)
@@ -743,6 +745,8 @@ func (s *Server) registerMobileRoutes(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/tasks/{id}/mobile/snapshots/reset", s.resetTaskMobileSnapshot)
 	mux.HandleFunc("GET /api/tasks/{id}/mobile/assists", s.listTaskMobileAssists)
 	mux.HandleFunc("POST /api/tasks/{id}/mobile/assists/{assistId}/resolve", s.resolveTaskMobileAssist)
+	mux.HandleFunc("POST /api/tasks/{id}/mobile/pull-app", s.pullTaskMobileApp)
+	mux.HandleFunc("POST /api/tasks/{id}/mobile/provision", s.provisionTaskMobileEnv)
 }
 
 func (s *Server) listMobileDevices(w http.ResponseWriter, r *http.Request) {
@@ -959,6 +963,7 @@ func (s *Server) getTaskMobileState(w http.ResponseWriter, r *http.Request) {
 		"saved_sessions":       s.listTaskSavedSessions(taskID),
 		"screen_graph_summary": graphSummary,
 		"assists":              assists,
+		"preflight":            s.buildTaskMobilePreflight(cfg, boundDev, manifest, scopeHosts),
 		"setup_info":           s.buildMobileSetupInfo(r.Host),
 	})
 }

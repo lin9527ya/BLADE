@@ -152,10 +152,13 @@ import type {
   MobileActionTrace,
   MobileAssistRequest,
   MobileDevice,
+  MobileInstalledPackage,
   MobileIPCFuzzReport,
   MobileIPCProbeResult,
   MobileLogcatAuditReport,
   MobilePackageMetadata,
+  MobilePreflightReport,
+  MobileProvisionStep,
   MobileReportHistory,
   MobileSandboxEntry,
   MobileScreenGraphSummary,
@@ -600,6 +603,8 @@ export const api = {
     appExtraHosts?: string[];
     mobileDeviceId?: string;
     mobileProxyMode?: string;
+    mobilePullPackage?: string;
+    startPaused?: boolean;
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -624,6 +629,8 @@ export const api = {
       app_extra_hosts: input.appExtraHosts ?? [],
       mobile_device_id: input.mobileDeviceId ?? "",
       mobile_proxy_mode: input.mobileProxyMode ?? "usb_reverse",
+      mobile_pull_package: input.mobilePullPackage ?? "",
+      start_paused: input.startPaused ?? false,
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (
@@ -3304,6 +3311,17 @@ export const api = {
     });
   },
   mobileDevices: () => get<{ devices: MobileDevice[]; adb_warning?: string; ios_warning?: string }>(`/mobile/devices`),
+  mobilePreflight: (serial = "", platform = "") => {
+    const q = new URLSearchParams();
+    if (serial) q.set("serial", serial);
+    if (platform) q.set("platform", platform);
+    const qs = q.toString();
+    return get<MobilePreflightReport>(`/mobile/preflight${qs ? `?${qs}` : ""}`);
+  },
+  mobileDevicePackages: (serial: string, includeSystem = false) =>
+    get<{ serial: string; packages: MobileInstalledPackage[] }>(
+      `/mobile/devices/${encodeURIComponent(serial)}/packages${includeSystem ? "?all=1" : ""}`,
+    ),
   connectMobileDevice: (input: { endpoint?: string; pair_endpoint?: string; pair_code?: string }) =>
     post<{ ok: boolean; message: string }>(`/mobile/devices/connect`, input),
   deleteMobileDevice: (serial: string) => del<{ ok: boolean }>(`/mobile/devices/${encodeURIComponent(serial)}`),
@@ -3458,6 +3476,26 @@ export const api = {
       woken_intents?: number[];
       warnings?: string[];
     }>(`/tasks/${encodeURIComponent(taskId)}/mobile/assists/${assistId}/resolve`, input),
+  pullTaskMobileApp: (taskId: string, pkg: string, serial = "") =>
+    post<{ ok: boolean; sample: AppUploadItem }>(`/tasks/${encodeURIComponent(taskId)}/mobile/pull-app`, {
+      package: pkg,
+      serial,
+    }),
+  provisionTaskMobileEnv: (
+    taskId: string,
+    input?: {
+      install_app?: boolean;
+      push_ca?: boolean;
+      proxy_mode?: "auto" | "usb_reverse" | "transparent" | "lan" | "skip";
+      scope_filter_mode?: string;
+      start_frida?: boolean;
+      resume_task?: boolean;
+    },
+  ) =>
+    post<{ ok: boolean; steps: MobileProvisionStep[] }>(
+      `/tasks/${encodeURIComponent(taskId)}/mobile/provision`,
+      input ?? {},
+    ),
   approveTaskMobileScope: (taskId: string, domains: string[]) =>
     post<{ ok: boolean; added: number }>(`/tasks/${encodeURIComponent(taskId)}/mobile/scope-approve`, { domains }),
   trafficMobileSetup: () => get<MobileSetupInfo>(`/traffic/mobile-setup`),

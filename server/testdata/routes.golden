@@ -199,7 +199,9 @@ GET /api/mcp/{id}/tools	server.(*Server).pgMCPTools-fm
 GET /api/metrics	server.(*Server).metrics-fm
 GET /api/metrics.prometheus	server.(*Server).metricsPrometheus-fm
 GET /api/mobile/devices	server.(*Server).listMobileDevices-fm
+GET /api/mobile/devices/{serial}/packages	server.(*Server).listDeviceInstalledPackages-fm
 GET /api/mobile/frida/scripts	server.(*Server).listFridaScripts-fm
+GET /api/mobile/preflight	server.(*Server).getMobilePreflight-fm
 GET /api/notify/channels	server.(*Server).notifyListChannels-fm
 GET /api/notify/deliveries	server.(*Server).notifyListDeliveries-fm
 GET /api/notify/meta	server.(*Server).notifyMeta-fm
@@ -521,7 +523,9 @@ POST /api/tasks/{id}/mobile/frida/stop	server.(*Server).stopTaskFridaSession-fm
 POST /api/tasks/{id}/mobile/install	server.(*Server).installTaskMobileApp-fm
 POST /api/tasks/{id}/mobile/ipc-fuzz	server.(*Server).runTaskMobileIPCFuzz-fm
 POST /api/tasks/{id}/mobile/ipc-probe	server.(*Server).runTaskMobileIPCProbe-fm
+POST /api/tasks/{id}/mobile/provision	server.(*Server).provisionTaskMobileEnv-fm
 POST /api/tasks/{id}/mobile/proxy	server.(*Server).toggleTaskMobileProxy-fm
+POST /api/tasks/{id}/mobile/pull-app	server.(*Server).pullTaskMobileApp-fm
 POST /api/tasks/{id}/mobile/samples/register	server.(*Server).retryMobileRegistration-fm
 POST /api/tasks/{id}/mobile/scope-approve	server.(*Server).approveTaskMobileScope-fm
 POST /api/tasks/{id}/mobile/snapshots	server.(*Server).saveTaskMobileSnapshot-fm
