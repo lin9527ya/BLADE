@@ -78,6 +78,15 @@ type Task struct {
 	MobileProxyMode         string          `json:"mobile_proxy_mode,omitempty"`
 }
 
+// TaskDeleteCascadeOptions controls optional task-linked database cleanup inside
+// the same transaction as the task/exploration delete. All fields default to false.
+type TaskDeleteCascadeOptions struct {
+	DeleteAssets     bool
+	DeleteFindings   bool
+	DeleteLLMRecords bool
+	DeleteAuditLogs  bool
+}
+
 // TaskDeleteResult reports optional related-data cleanup performed in the same
 // transaction as the task/exploration delete.
 type TaskDeleteResult struct {
@@ -85,6 +94,7 @@ type TaskDeleteResult struct {
 	AssetsDetached    int64
 	FindingsDeleted   int64
 	LLMRecordsDeleted int64
+	AuditLogsDeleted  int64
 }
 
 // TaskDeletePreparation is produced inside the PostgreSQL deletion transaction
@@ -880,6 +890,20 @@ func (d *DB) DeleteTaskCascadePrepared(
 	deleteAssets, deleteFindings, deleteLLMRecords bool,
 	prepare func(TaskDeletePreparation) error,
 ) (TaskDeleteResult, error) {
+	return d.DeleteTaskCascadeWithOptions(id, TaskDeleteCascadeOptions{
+		DeleteAssets:     deleteAssets,
+		DeleteFindings:   deleteFindings,
+		DeleteLLMRecords: deleteLLMRecords,
+	}, prepare)
+}
+
+// DeleteTaskCascadeWithOptions executes DeleteTaskCascadePrepared with full
+// option struct support, including optional task audit/usage ledger cleanup.
+func (d *DB) DeleteTaskCascadeWithOptions(
+	id int64,
+	opts TaskDeleteCascadeOptions,
+	prepare func(TaskDeletePreparation) error,
+) (TaskDeleteResult, error) {
 	var result TaskDeleteResult
 	tx, err := d.Begin()
 	if err != nil {
@@ -898,7 +922,7 @@ func (d *DB) DeleteTaskCascadePrepared(
 	// tables and with another coordinated deletion. Taking both in one fixed order
 	// prevents phantoms (a distinct asset row for the same host) as well as new
 	// ownership/anchor references until the deletion transaction commits.
-	if deleteAssets || prepare != nil {
+	if opts.DeleteAssets || prepare != nil {
 		if _, err := tx.Exec(`LOCK TABLE assets, exploration_anchors IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return result, err
 		}
@@ -915,7 +939,7 @@ func (d *DB) DeleteTaskCascadePrepared(
 			return result, err
 		}
 	}
-	if deleteAssets {
+	if opts.DeleteAssets {
 		// Ownership is the union of explicit task_ids and this exploration's anchors.
 		// An asset is deletable only when no other live task references it through
 		// either mechanism. This covers legacy anchor-only seeds without destroying
@@ -956,24 +980,29 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		}
 		result.AssetsDetached, _ = res.RowsAffected()
 	}
-	if deleteFindings {
+	if opts.DeleteFindings {
 		res, err := tx.Exec(`DELETE FROM findings WHERE task_id = $1`, id)
 		if err != nil {
 			return result, err
 		}
 		result.FindingsDeleted, _ = res.RowsAffected()
 	}
-	if deleteLLMRecords {
+	if opts.DeleteLLMRecords {
 		res, err := tx.Exec(`DELETE FROM llm_records WHERE task_id=$1`, strconv.FormatInt(id, 10))
 		if err != nil {
 			return result, err
 		}
 		result.LLMRecordsDeleted, _ = res.RowsAffected()
 	}
-	// llm_usage (the token metering ledger) is intentionally NOT deleted with the
-	// task — it is kept as historical accounting even after the task is gone.
-	// tool_executions (P13 执行台账) likewise stays: 谁在什么时候跑了哪条长任务、
-	// 结果与理由如何，是一份审计账；任务工作目录本身也不随删除清理，输出文件仍在。
+	if opts.DeleteAuditLogs {
+		n, err := deleteTaskAuditLogsTx(tx, id, expID)
+		if err != nil {
+			return result, err
+		}
+		result.AuditLogsDeleted = n
+	}
+	// By default (DeleteAuditLogs=false), llm_usage and tool_executions stay as
+	// historical accounting/audit ledgers even after the task is gone.
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1`, id); err != nil {
 		return result, err
 	}
@@ -986,6 +1015,54 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		return result, err
 	}
 	return result, tx.Commit()
+}
+
+// deleteTaskAuditLogsTx removes task-scoped non-FK usage, execution, telemetry,
+// approval, and owned deliverable/case rows while leaving shared assets,
+// company_knowledge, and attack_playbooks untouched.
+func deleteTaskAuditLogsTx(tx *sql.Tx, taskID, expID int64) (int64, error) {
+	idStr := strconv.FormatInt(taskID, 10)
+	var total int64
+	runIfExists := func(table, query string, args ...any) error {
+		var reg sql.NullString
+		if err := tx.QueryRow(`SELECT to_regclass($1)::text`, table).Scan(&reg); err != nil {
+			return err
+		}
+		if !reg.Valid || reg.String == "" {
+			return nil
+		}
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			total += n
+		}
+		return nil
+	}
+	for _, stmt := range []struct {
+		table string
+		query string
+		args  []any
+	}{
+		{"tool_executions", `DELETE FROM tool_executions WHERE task_id=$1`, []any{idStr}},
+		{"llm_usage", `DELETE FROM llm_usage WHERE task_id=$1 OR exploration_id=$2`, []any{idStr, expID}},
+		{"skill_usage", `DELETE FROM skill_usage WHERE task_id=$1 OR exploration_id=$2`, []any{taskID, expID}},
+		{"tool_usage", `DELETE FROM tool_usage WHERE task_id=$1 OR exploration_id=$2`, []any{taskID, expID}},
+		{"intel_queries", `DELETE FROM intel_queries WHERE task_id=$1`, []any{idStr}},
+		{"credential_attempts", `DELETE FROM credential_attempts WHERE task_id=$1`, []any{taskID}},
+		{"intercept_pending", `DELETE FROM intercept_pending WHERE task_id=$1`, []any{idStr}},
+		{"schedule_runs", `DELETE FROM schedule_runs WHERE task_id=$1`, []any{idStr}},
+		{"im_actions", `DELETE FROM im_actions WHERE task_id=$1`, []any{taskID}},
+		{"im_messages", `DELETE FROM im_messages WHERE task_id=$1`, []any{taskID}},
+		{"deliverables", `DELETE FROM deliverables WHERE task_id=$1`, []any{taskID}},
+		{"finding_cases", `DELETE FROM finding_cases WHERE task_id=$1`, []any{taskID}},
+	} {
+		if err := runIfExists(stmt.table, stmt.query, stmt.args...); err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // TaskLootExecEnabled reports the task-level post-exploitation opt-in. Errors and

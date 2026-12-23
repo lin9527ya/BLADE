@@ -822,7 +822,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		pending[f.key] = strconv.Itoa(*f.val)
 	}
 	if req.Workers != nil {
-		pending[settingWorkers] = strconv.Itoa(*req.Workers)
+		n := *req.Workers
+		pending[settingWorkers] = strconv.Itoa(n)
+		runtimeApplies = append(runtimeApplies, func() error {
+			s.m.setWorkersCache(n)
+			return nil
+		})
 	}
 	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
 		// 部分 PUT:未给的字段用当前值兜底,避免只改一个把另一个重置。

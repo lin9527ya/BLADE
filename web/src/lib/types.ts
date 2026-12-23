@@ -110,6 +110,7 @@ export interface DeleteTaskOptions {
   delete_files: boolean;
   delete_findings: boolean;
   delete_llm_records: boolean;
+  delete_audit_logs: boolean;
 }
 
 export interface DeleteTaskResult {
@@ -120,6 +121,7 @@ export interface DeleteTaskResult {
   files_deleted: boolean;
   findings_deleted: number;
   llm_records_deleted: number;
+  audit_logs_deleted?: number;
   cleanup_warning?: string;
 }
 

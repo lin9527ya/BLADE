@@ -613,6 +613,7 @@ export const emptyDeleteOptions = (): DeleteTaskOptions => ({
   delete_files: false,
   delete_findings: false,
   delete_llm_records: false,
+  delete_audit_logs: false,
 });
 
 const deleteOptionKeys: (keyof DeleteTaskOptions)[] = [
@@ -621,6 +622,7 @@ const deleteOptionKeys: (keyof DeleteTaskOptions)[] = [
   "delete_files",
   "delete_findings",
   "delete_llm_records",
+  "delete_audit_logs",
 ];
 
 // DeleteOptionFields renders the「同时清理关联数据」checkbox block shared by the
@@ -656,6 +658,7 @@ export function DeleteOptionFields({
       delete_files: checked,
       delete_findings: checked,
       delete_llm_records: checked,
+      delete_audit_logs: checked,
     });
   };
 
@@ -671,7 +674,10 @@ export function DeleteOptionFields({
           />
           <FieldContent>
             <FieldLabel htmlFor={`delete-all-${idPrefix}`}>全部删除</FieldLabel>
-            <FieldDescription>选中下方全部关联数据，包括资产、流量、文件、漏洞和 LLM 请求/响应记录。</FieldDescription>
+            <FieldDescription>
+              选中下方全部关联数据，包括资产、流量、文件、漏洞、LLM
+              请求/响应记录以及任务审计与用量台账（共享资产、公司级知识与打法库仍保留）。
+            </FieldDescription>
           </FieldContent>
         </Field>
         <Field orientation="horizontal">
@@ -727,6 +733,20 @@ export function DeleteOptionFields({
           <FieldContent>
             <FieldLabel htmlFor={`delete-llm-records-${idPrefix}`}>LLM 请求/响应记录</FieldLabel>
             <FieldDescription>永久删除该任务录制的 LLM 请求、响应、Token 与错误详情。</FieldDescription>
+          </FieldContent>
+        </Field>
+        <Field orientation="horizontal">
+          <Checkbox
+            id={`delete-audit-logs-${idPrefix}`}
+            checked={options.delete_audit_logs}
+            onCheckedChange={(checked) => updateOption("delete_audit_logs", checked === true)}
+          />
+          <FieldContent>
+            <FieldLabel htmlFor={`delete-audit-logs-${idPrefix}`}>任务审计、用量与归属交付</FieldLabel>
+            <FieldDescription>
+              清理该任务的 Token 用量账本、长任务执行台账、工具/技能统计、情报查询、凭据尝试、审批/IM
+              记录及专属交付与案例。
+            </FieldDescription>
           </FieldContent>
         </Field>
       </FieldGroup>

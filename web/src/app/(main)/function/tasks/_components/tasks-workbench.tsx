@@ -480,6 +480,7 @@ function TasksWorkbenchInner({ initialTab = "current" }: { initialTab?: TasksTab
         files_deleted: false,
         findings_deleted: 0,
         llm_records_deleted: 0,
+        audit_logs_deleted: 0,
       };
       const deleted: string[] = [];
       const failed: { id: string; message: string }[] = [];
@@ -494,6 +495,7 @@ function TasksWorkbenchInner({ initialTab = "current" }: { initialTab?: TasksTab
           total.files_deleted = total.files_deleted || r.files_deleted;
           total.findings_deleted += r.findings_deleted;
           total.llm_records_deleted += r.llm_records_deleted;
+          total.audit_logs_deleted = (total.audit_logs_deleted ?? 0) + (r.audit_logs_deleted ?? 0);
           if (r.cleanup_warning) warnings.push(`#${id}：${r.cleanup_warning}`);
           deleted.push(id);
         } catch (e) {

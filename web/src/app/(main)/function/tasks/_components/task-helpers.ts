@@ -101,6 +101,7 @@ export function deleteDetails(result: DeleteCounts): string[] {
   if (result.files_deleted) details.push("删除任务文件");
   if (result.findings_deleted > 0) details.push(`删除漏洞 ${result.findings_deleted} 条`);
   if (result.llm_records_deleted > 0) details.push(`删除 LLM 请求/响应记录 ${result.llm_records_deleted} 条`);
+  if ((result.audit_logs_deleted ?? 0) > 0) details.push(`删除审计/用量记录 ${result.audit_logs_deleted} 条`);
   return details;
 }
 

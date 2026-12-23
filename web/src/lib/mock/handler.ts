@@ -1510,6 +1510,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       files_deleted: Boolean(b.delete_files),
       findings_deleted: findingsDeleted,
       llm_records_deleted: llmRecordsDeleted,
+      audit_logs_deleted: b.delete_audit_logs ? 1 : 0,
     };
   }
   if (seg[0] === "tasks" && seg[2] === "llm" && m === "PUT") {

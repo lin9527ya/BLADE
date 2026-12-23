@@ -386,6 +386,7 @@ type DeleteTaskOptions struct {
 	DeleteFiles      bool `json:"delete_files"`
 	DeleteFindings   bool `json:"delete_findings"`
 	DeleteLLMRecords bool `json:"delete_llm_records"`
+	DeleteAuditLogs  bool `json:"delete_audit_logs"`
 }
 
 // DeleteTaskResult makes destructive cleanup auditable to API callers.
@@ -397,6 +398,7 @@ type DeleteTaskResult struct {
 	FilesDeleted      bool   `json:"files_deleted"`
 	FindingsDeleted   int64  `json:"findings_deleted"`
 	LLMRecordsDeleted int64  `json:"llm_records_deleted"`
+	AuditLogsDeleted  int64  `json:"audit_logs_deleted"`
 	CleanupWarning    string `json:"cleanup_warning,omitempty"`
 }
 
@@ -810,10 +812,19 @@ func (m *Manager) SetWorkers(n int) error {
 	if err := m.pg.SetSetting(settingWorkers, strconv.Itoa(n)); err != nil {
 		return err
 	}
+	m.setWorkersCache(n)
+	return nil
+}
+
+// setWorkersCache refreshes the short-lived global workers cache after the
+// setting has already been committed to PostgreSQL (e.g. via batched putSettings).
+func (m *Manager) setWorkersCache(n int) {
+	if m == nil || n <= 0 {
+		return
+	}
 	m.workerCountMu.Lock()
 	m.workersCache = cachedWorkerInt{val: n, expiresAt: time.Now().Add(workerCountCacheTTL)}
 	m.workerCountMu.Unlock()
-	return nil
 }
 
 // Enrich returns the asset auto-completion engine (may be nil if init failed).
@@ -3084,8 +3095,15 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 		}
 	}
 
-	dbResult, err := m.pg.DeleteTaskCascadePrepared(
-		n, opts.DeleteAssets, opts.DeleteFindings, opts.DeleteLLMRecords, prepare,
+	dbResult, err := m.pg.DeleteTaskCascadeWithOptions(
+		n,
+		pgdb.TaskDeleteCascadeOptions{
+			DeleteAssets:     opts.DeleteAssets,
+			DeleteFindings:   opts.DeleteFindings,
+			DeleteLLMRecords: opts.DeleteLLMRecords,
+			DeleteAuditLogs:  opts.DeleteAuditLogs,
+		},
+		prepare,
 	)
 	if err != nil {
 		return result, rollbackTaskDelete(err, trafficStage, fileStage)
@@ -3094,6 +3112,7 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	result.AssetsDetached = dbResult.AssetsDetached
 	result.FindingsDeleted = dbResult.FindingsDeleted
 	result.LLMRecordsDeleted = dbResult.LLMRecordsDeleted
+	result.AuditLogsDeleted = dbResult.AuditLogsDeleted
 
 	// PostgreSQL is now authoritative: finalize the staged external deletion and
 	// forget the live task even if a final purge reports an error. Such errors are

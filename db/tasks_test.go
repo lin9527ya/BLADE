@@ -706,3 +706,85 @@ func TestListTasksOrderByIDDesc(t *testing.T) {
 		t.Fatalf("order=%v, want descending %v", seen, []int64{ids[2], ids[1], ids[0]})
 	}
 }
+
+func TestDeleteTaskCascadeWithAuditLogsRemovesTaskTelemetryOnly(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { d.Close() })
+	if err := d.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
+
+	target, err := d.CreateTask("audit-del-target", "g1", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := d.CreateTask("audit-del-other", "g2", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteTaskCascadeWithOptions(other.ID, TaskDeleteCascadeOptions{DeleteAuditLogs: true}, nil)
+	})
+
+	targetIDStr := fmt.Sprintf("%d", target.ID)
+	otherIDStr := fmt.Sprintf("%d", other.ID)
+
+	seed := func(taskID int64, expID int64, idStr string) {
+		t.Helper()
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO tool_executions(task_id, command) VALUES($1, 'echo hi')`, []any{idStr}},
+			{`INSERT INTO llm_usage(task_id, exploration_id, model, input_tokens, output_tokens) VALUES($1, $2, 'm', 10, 5)`, []any{idStr, expID}},
+			{`INSERT INTO skill_usage(skill, task_id, exploration_id) VALUES('recon', $1, $2)`, []any{taskID, expID}},
+			{`INSERT INTO tool_usage(tool_key, task_id, exploration_id) VALUES('Bash', $1, $2)`, []any{taskID, expID}},
+			{`INSERT INTO intel_queries(provider, expr, task_id) VALUES('fofa', 'host="a"', $1)`, []any{idStr}},
+			{`INSERT INTO credential_attempts(task_id, host) VALUES($1, '10.0.0.1')`, []any{taskID}},
+			{`INSERT INTO deliverables(name, task_id) VALUES('report', $1)`, []any{taskID}},
+			{`INSERT INTO finding_cases(task_id, origin_task_id, title, reason) VALUES($1, $1, 'case', 'r')`, []any{taskID}},
+		} {
+			if _, err := d.Exec(q.sql, q.args...); err != nil {
+				t.Fatalf("seed %s: %v", q.sql, err)
+			}
+		}
+	}
+	seed(target.ID, target.ExplorationID, targetIDStr)
+	seed(other.ID, other.ExplorationID, otherIDStr)
+
+	res, err := d.DeleteTaskCascadeWithOptions(target.ID, TaskDeleteCascadeOptions{DeleteAuditLogs: true}, nil)
+	if err != nil {
+		t.Fatalf("DeleteTaskCascadeWithOptions: %v", err)
+	}
+	if res.AuditLogsDeleted != 8 {
+		t.Fatalf("AuditLogsDeleted=%d, want 8", res.AuditLogsDeleted)
+	}
+
+	assertCount := func(table, where string, arg any, want int) {
+		t.Helper()
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM `+table+` WHERE `+where, arg).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if n != want {
+			t.Fatalf("%s (%s=%v): count=%d, want %d", table, where, arg, n, want)
+		}
+	}
+	assertCount("tool_executions", "task_id=$1", targetIDStr, 0)
+	assertCount("llm_usage", "task_id=$1", targetIDStr, 0)
+	assertCount("skill_usage", "task_id=$1", target.ID, 0)
+	assertCount("tool_usage", "task_id=$1", target.ID, 0)
+	assertCount("intel_queries", "task_id=$1", targetIDStr, 0)
+	assertCount("credential_attempts", "task_id=$1", target.ID, 0)
+	assertCount("deliverables", "task_id=$1", target.ID, 0)
+	assertCount("finding_cases", "task_id=$1", target.ID, 0)
+
+	// Other task's rows must remain intact.
+	assertCount("tool_executions", "task_id=$1", otherIDStr, 1)
+	assertCount("llm_usage", "task_id=$1", otherIDStr, 1)
+	assertCount("deliverables", "task_id=$1", other.ID, 1)
+	assertCount("finding_cases", "task_id=$1", other.ID, 1)
+}
