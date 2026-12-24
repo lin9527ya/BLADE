@@ -3109,6 +3109,16 @@ func (e *Engine) tryUnparkDeferredForFocusAt(t *Task, limit int, now time.Time) 
 	return e.unparkFocusBranches(t, limit-snap.Running, "当前聚焦队列已排干")
 }
 
+// validationDispatchCap keeps automatic playbook validation auxiliary: with a
+// single worker it may only use the slot when no ordinary exploration intent is
+// claimable, so validation can never starve autonomous exploration.
+func validationDispatchCap(workers, exploreClaimable int) int {
+	if workers <= 1 && exploreClaimable > 0 {
+		return 0
+	}
+	return db.PlaybookValidationConcurrencyCap(workers)
+}
+
 func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	e.dispatchMu.RLock()
 	defer e.dispatchMu.RUnlock()
@@ -3120,7 +3130,8 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	validationCap := db.PlaybookValidationConcurrencyCap(limit)
 	validationRunning := 0
 	validationCapKnown := false
-	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlaybookAutoValidation, true) {
+	autoValidationOn := e.m == nil || e.m.pg == nil || e.m.pg.GetBool(settingPlaybookAutoValidation, true)
+	if !autoValidationOn {
 		// 全局开关关闭：不再派发任何自动验证意图（cap=0 会让候选窗口排除验证并跳过
 		// 领取）；手动 lookup/反馈和历史结果仍保留。
 		validationCap = 0
@@ -3130,6 +3141,9 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		if snap, serr := t.Store.IntentDispatchSnapshot(); serr == nil {
 			validationRunning = snap.ValidationRunning
 			validationCapKnown = true
+			if autoValidationOn {
+				validationCap = validationDispatchCap(limit, snap.ExploreClaimable)
+			}
 		}
 	}
 	if e.isSettling(t.ID) {

@@ -607,7 +607,9 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
               开启后，任务内资产指纹与活跃打法卡<strong>严格匹配</strong>（卡片 favicon 必须一致；无 favicon
               时卡片的鉴别性技术必须全部被覆盖；通用平台标签/端口/标题不能单独过线）时，平台会为每张命中卡
               创建一条独立的 <code>playbook_validation</code> 意图，由 worker 验证并回报 worked / failed / inconclusive
-              / not_applicable。
+              / not_applicable。默认每任务最多自动派发 6 张高分命中卡（环境变量{" "}
+              <code>BLADE_PLAYBOOK_AUTO_VALIDATION_MAX_PER_TASK</code> 可调，0=不限），避免同指纹卡片洪泛队列；
+              连续失败且无成功、缺少步骤或低置信卡片不自动派发。
               <br />
               自动验证使用<strong>独立小配额</strong>（最多占 max(1, workers/3) 个运行槽位，不占自主探索 soft/hard
               cap，也不会因队列里只有验证意图而跳过首轮 Planner）；关闭后队列中未派发的验证意图不再被领取，

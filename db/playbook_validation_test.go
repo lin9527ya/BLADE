@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestPlaybookTaskCandidatesAllCardsAndAssets：任务级匹配不再只取两三张卡；
@@ -401,6 +402,41 @@ func TestFrontierExcludingValidationPreventsStarvation(t *testing.T) {
 	for _, n := range excluded {
 		if IntentIsPlaybookValidation(n) {
 			t.Fatalf("排除模式混入验证意图：%+v", n)
+		}
+	}
+}
+
+func TestPlaybookAutoValidationEligibleQualityGate(t *testing.T) {
+	base := func() *Playbook {
+		return &Playbook{Status: PlaybookStatusActive, Confidence: ConfidenceHigh, Steps: "## 步骤\n执行验证"}
+	}
+	cases := []struct {
+		name string
+		mod  func(*Playbook)
+		want bool
+	}{
+		{"healthy unvalidated", func(*Playbook) {}, true},
+		{"empty steps", func(p *Playbook) { p.Steps = "  " }, false},
+		{"low confidence", func(p *Playbook) { p.Confidence = ConfidenceLow }, false},
+		{"deprecated", func(p *Playbook) { p.Status = PlaybookStatusDeprecated }, false},
+		{"one failure still retryable", func(p *Playbook) { p.Failures = 1 }, true},
+		{"two failures no success stops auto", func(p *Playbook) { p.Failures = 2 }, false},
+		{"two failures with success still eligible", func(p *Playbook) { p.Failures = 2; p.Successes = 1 }, true},
+		{"dominant failing card stops auto", func(p *Playbook) { p.Failures = 6; p.Successes = 2 }, false},
+		{"edited failing card gets fresh retry", func(p *Playbook) {
+			p.Failures = 2
+			old := time.Now().Add(-time.Hour)
+			fresh := time.Now()
+			p.LastUsedAt = &old
+			p.LastVerifiedAt = &fresh
+		}, true},
+		{"proven card eligible", func(p *Playbook) { p.Failures = 2; p.Successes = 5 }, true},
+	}
+	for _, tc := range cases {
+		p := base()
+		tc.mod(p)
+		if got := PlaybookAutoValidationEligible(p); got != tc.want {
+			t.Fatalf("%s: eligible=%v want %v (%+v)", tc.name, got, tc.want, p)
 		}
 	}
 }

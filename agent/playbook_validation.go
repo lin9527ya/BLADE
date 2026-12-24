@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/lin9527ya/blade/db"
@@ -27,7 +29,23 @@ const (
 	// PlaybookValidationGoalReason 是自动验证意图的无目标原因声明：它服务任务目标，
 	// 但没有单一 goal 关联边；显式声明避免被漂移诊断当成静默偏航，也不占用纯探索配额。
 	PlaybookValidationGoalReason = "playbook_validation"
+	// 每个任务自动派发的验证意图默认上限：避免同指纹命中大量卡片时把辅助队列灌爆、
+	// 长期占用 1/3 worker 配额与 token。设为 0 可恢复不限量（环境变量可调）。
+	defaultPlaybookAutoValidationMaxPerTask = 6
+	playbookAutoValidationMaxPerTaskEnv     = "BLADE_PLAYBOOK_AUTO_VALIDATION_MAX_PER_TASK"
 )
+
+func playbookAutoValidationMaxPerTask() int {
+	raw := strings.TrimSpace(os.Getenv(playbookAutoValidationMaxPerTaskEnv))
+	if raw == "" {
+		return defaultPlaybookAutoValidationMaxPerTask
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > 100 {
+		return defaultPlaybookAutoValidationMaxPerTask
+	}
+	return n
+}
 
 // PlaybookValidationSeed 是本次自动创建（或已存在）的打法验证意图摘要。
 type PlaybookValidationSeed struct {
@@ -86,12 +104,16 @@ func SeedPlaybookValidationIntents(ts *db.ExplorationStore, as *db.AssetStore, t
 		}
 	}
 	seeded := make([]PlaybookValidationSeed, 0, len(candidates))
+	maxPerTask := playbookAutoValidationMaxPerTask()
 	for _, c := range candidates {
 		if c.ID <= 0 || len(c.AssetIDs) == 0 {
 			continue
 		}
 		if _, ok := existing[c.ID]; ok {
 			continue // 本任务已自动触发过（含已结束/已删除），不重复播种
+		}
+		if maxPerTask > 0 && len(existing) >= maxPerTask {
+			break // 任务级验证队列已满：保留高匹配分卡片，其余交给后续任务
 		}
 		if !db.PlaybookAutoValidationEligible(&c.Playbook) {
 			continue // 低置信导入卡不自动抢占验证槽位，仍可人工 lookup/验证

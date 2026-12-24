@@ -349,3 +349,30 @@ func TestSeedPlaybookValidationIntentsRespectsGlobalSwitch(t *testing.T) {
 		t.Fatalf("关闭开关后不应有验证意图节点：%+v", states)
 	}
 }
+
+// TestSeedPlaybookValidationIntentsPerTaskCap：同指纹命中大量卡片时，每任务默认只
+// 自动派发有上限的高分匹配卡，避免验证意图洪泛辅助队列；重复调用仍去重。
+func TestSeedPlaybookValidationIntentsPerTaskCap(t *testing.T) {
+	t.Setenv(playbookAutoValidationMaxPerTaskEnv, "2")
+	_, as, taskID, st, _, _ := autoPlaybookFixture(t, "pb-auto-cap.example", "pbookautocap")
+	seeded, err := SeedPlaybookValidationIntents(st, as, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := 0
+	for _, s := range seeded {
+		if s.Created {
+			created++
+		}
+	}
+	if created != 2 || len(seeded) != 2 {
+		t.Fatalf("per-task cap should create 2 high-score cards, got seeded=%+v", seeded)
+	}
+	again, err := SeedPlaybookValidationIntents(st, as, taskID)
+	if err != nil || len(again) != 0 {
+		t.Fatalf("cap reached should not seed more: again=%+v err=%v", again, err)
+	}
+	if states, err := st.PlaybookValidationIntentStates(); err != nil || states["open"] != 2 {
+		t.Fatalf("validation states=%v err=%v", states, err)
+	}
+}

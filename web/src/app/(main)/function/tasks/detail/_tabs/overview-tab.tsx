@@ -265,10 +265,13 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
     (n, [state, count]) => (state === "deleted" ? n : n + count),
     0,
   );
-  const validationDone =
-    "done" in validationStates || "negative" in validationStates
-      ? (validationStates.done ?? 0) + (validationStates.negative ?? 0)
-      : 0;
+  const validationDone = Object.entries(validationStates).reduce(
+    (n, [state, count]) =>
+      state === "deleted" || state === "open" || state === "running" || state === "paused" || state === "waiting"
+        ? n
+        : n + count,
+    0,
+  );
   const totalBlocked = stats?.intent_states?.blocked ?? blocked.length;
   const totalExhausted = stats?.intent_states?.exhausted ?? intents.filter((i) => i.state === "exhausted").length;
   const totalStopped = stats?.intent_states?.stopped ?? intents.filter((i) => i.state === "stopped").length;

@@ -2,6 +2,14 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### 打法库自动验证优化
+
+- **任务级自动验证上限**：同指纹命中大量卡片时，每任务默认最多自动派发 6 张高分匹配卡（`BLADE_PLAYBOOK_AUTO_VALIDATION_MAX_PER_TASK` 可调，0=不限），避免验证意图洪泛辅助队列、长期占用 1/3 worker 配额与 token；重复触发仍按 `(task, playbook)` 去重。
+- **低质量卡片自动降噪**：缺少可执行步骤、低置信、已废弃，或累计两次失败且无成功 / 多次失败且失败率明显占优的卡片不再自动派发验证意图；人工修订卡片后允许重新验证一次。手动 `lookup_playbooks` 与 `record_playbook_feedback` 保持不变。
+- **调度与展示修正**：单 worker 任务存在可领普通探索意图时，自动验证让出槽位（没有探索工作才使用空闲槽位）；终态任务不再补种验证意图；任务概览「已结束」统计涵盖 `no_output`/`exhausted`/`blocked` 等所有终态。
+
 ## [0.9.54] - 2026-12-22
 
 ### 安全加固（反反制与抗蜜罐）

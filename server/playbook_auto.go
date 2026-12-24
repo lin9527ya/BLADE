@@ -12,7 +12,7 @@ import (
 // 这是「自动触发验证」的服务端入口：新任务启动、关联资产、资产 API/CSV 导入、
 // worker insert_assets 与 Planner 每轮开头都会走同一条 SeedPlaybookValidationIntents。
 func (s *Server) seedPlaybookValidationsForTask(t *Task) int {
-	if s == nil || t == nil || s.m == nil || s.m.Assets() == nil || s.engine.IsDeleting(t.ID) {
+	if s == nil || t == nil || s.m == nil || s.m.Assets() == nil || s.engine.IsDeleting(t.ID) || isTerminalStatus(s.m.TaskStatus(t.ID)) {
 		return 0
 	}
 	taskID := parseIntDefault(t.ID)

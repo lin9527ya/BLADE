@@ -832,12 +832,33 @@ func (s *AssetStore) RecordPlaybookFeedback(id int64, outcome, note string) (*Pl
 }
 
 // PlaybookAutoValidationEligible 判断一张卡片是否允许被自动验证意图抢占槽位：
-// 只针对活跃、置信度不是 low 的卡片；low 置信导入卡仍可被人工 lookup 查询与手动验证。
+//   - 仅活跃、非 low 置信、且有可执行步骤的卡片；
+//   - 已反复失败的卡片不再自动派发，避免把明显过期/错误的卡每任务重试；
+//     但保留人工 lookup_playbooks 与 record_playbook_feedback 的手动路径；
+//   - low 置信导入卡仍可被人工查询与手动验证。
 func PlaybookAutoValidationEligible(p *Playbook) bool {
 	if p == nil || p.Status != PlaybookStatusActive {
 		return false
 	}
-	return NormalizeConfidence(p.Confidence) != ConfidenceLow
+	if NormalizeConfidence(p.Confidence) == ConfidenceLow {
+		return false
+	}
+	if strings.TrimSpace(p.Steps) == "" {
+		return false
+	}
+	// 两次同族失败且从未成功 / 多次失败且失败率长期高于成功两倍以上：停止自动
+	// 追投，避免持续污染反馈；人工修订卡片后 Upsert 会刷新 last_verified_at，此时
+	// 允许重新进入自动验证验证修订是否生效。
+	badRecord := (p.Failures >= 2 && p.Successes == 0) ||
+		(p.Failures >= 4 && p.Failures > p.Successes*2)
+	if badRecord {
+		editedSinceFeedback := p.LastVerifiedAt != nil &&
+			(p.LastUsedAt == nil || p.LastVerifiedAt.After(*p.LastUsedAt))
+		if !editedSinceFeedback {
+			return false
+		}
+	}
+	return true
 }
 
 // TaskFingerprint 聚合本任务范围内 service 资产的指纹信号。

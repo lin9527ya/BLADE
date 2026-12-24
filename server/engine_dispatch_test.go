@@ -8,6 +8,18 @@ import (
 	"github.com/lin9527ya/blade/db"
 )
 
+func TestValidationDispatchCapReservesSoleWorkerForExploration(t *testing.T) {
+	if got := validationDispatchCap(1, 1); got != 0 {
+		t.Fatalf("single worker with claimable exploration must reserve slot, got cap=%d", got)
+	}
+	if got := validationDispatchCap(1, 0); got != 1 {
+		t.Fatalf("single worker with idle exploration can run validation, got cap=%d", got)
+	}
+	if got := validationDispatchCap(4, 10); got != 1 {
+		t.Fatalf("4 workers validation cap = %d, want 1", got)
+	}
+}
+
 // blocked-only（open>0, running=0, claimable=0）必须 kick 首轮规划，不能因为
 // HasActiveIntent 看到 open 就静默等心跳。
 func TestShouldKickPlanner(t *testing.T) {
