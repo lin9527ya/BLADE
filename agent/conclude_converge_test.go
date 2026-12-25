@@ -11,6 +11,7 @@ import (
 
 func TestConcludeIntentSyncsStructuredResultAndHypothesisLineage(t *testing.T) {
 	tools, ts, intent := newToolWorker(t)
+	tools.SetOwnerIntent(intent)
 
 	// Worker-created hypothesis records worker origin and yields edge from intent.
 	hypOut := callTool(t, tools.WorkerTools(), "add_hypothesis",
