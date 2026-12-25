@@ -436,7 +436,7 @@ cat /etc/passwd                # Bash 下仍可（shell 本来就是全盘读）
 
 **镜像来源（二选一）**
 
-- **拉取发布镜像（推荐，全新机器无需 Go/npm）**：先 `cp .env.example .env` 并填写 `POSTGRES_PASSWORD`、`POSTGRES_APP_PASSWORD`，在 `.env` 设置 `BLADE_IMAGE=linya9527/blade:0.9.54`，然后执行：
+- **拉取发布镜像（推荐，全新机器无需 Go/npm）**：先 `cp .env.example .env` 并填写 `POSTGRES_PASSWORD`、`POSTGRES_APP_PASSWORD`，在 `.env` 设置 `BLADE_IMAGE=linya9527/blade:0.9.55`，然后执行：
   ```bash
   docker compose pull blade
   docker compose up -d --no-build   # 全栈启动（含 postgres、searxng）；只起 blade 会导致 web_search 不可用

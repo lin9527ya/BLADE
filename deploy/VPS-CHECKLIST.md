@@ -83,7 +83,7 @@ systemd unit 增加 `Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`。
 ```bash
 cp .env.example .env
 # 必填：POSTGRES_PASSWORD、POSTGRES_APP_PASSWORD；可填 ANTHROPIC_API_KEY/OPENAI_API_KEY 或稍后在 UI 配置
-# 拉取模式：在 .env 设置 BLADE_IMAGE=linya9527/blade:0.9.54
+# 拉取模式：在 .env 设置 BLADE_IMAGE=linya9527/blade:0.9.55
 docker compose pull blade
 docker compose up -d --no-build   # 必须全栈启动（含 postgres、searxng）；只起 blade 会导致 web_search 不可用
 ```

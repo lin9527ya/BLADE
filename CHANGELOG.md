@@ -2,13 +2,36 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [0.9.55] - 2026-12-25
+
+### 黑板架构 2.0 升级与调度闭环
+
+- **黑板 2.0 核心工程优化**：落地意图去重索引（`db/intent_dedup.go`）、统一系统提示通道（`db/system_hints.go`）、停滞区域 Dead-End 索引与 Observer 事件直通投影（`server/observer_projector.go`），以及零正则 0-Token 知识源（CVE 自动匹配 `ks_cve_matcher.go`、多身份流量差异比对 `ks_traffic_diff.go` + `traffic/identity_diff.go`）。
+- **调度快照、规划纠偏与效能 ROI 面板**：新增黑板健康与刷新指标统计（`db/blackboard_health.go`、`db/blackboard_flush_metrics.go`）、Planner 自动漂移重置与工具面双轨收口、主 Agent 派发 Worker 完成后自动回报唤醒机制（`mainagent_callback.go`），以及前端系统诊断面板的黑板效能 ROI 视图。
+- **跨循环纠偏仲裁、抽检治理与漏洞锚点补齐**：新增跨自动循环 `SteerWorkAdvisory` 45s 共享冷却仲裁（紧急人工/反蜜罐/TMS/战略提示直通免限流）；将 `midrun_check` 抽检阈值调宽至 22/44 并在 Worker 结束或产生新产出时自动回收过期提示；`report_finding`/`report_foothold`/`report_credential` 省略 `asset_ids` 时自动继承所属意图锚点或任务唯一服务资产；`reporter` 新增 18 轮默认上限与取证预算纪律大幅压降报告耗时与 Token 消耗。
+- **稳定性、误报收敛与异常告警**：修复 `ck_node_kind` 约束缺失 `hypothesis`、突破广播误将系统提示识别为人工提示以及单测运行意图未绑定问题；精准收敛反蜜罐 `EX-07`/`EX-03` 误拦截；修复 `list_task_scope` 自触发工具输出反制围栏误报；Clash 自动切节点判定层忽略回环不可达目标（绝不放行直连，保持反制隔离）；显式 LLM 链遇 401/403 永久认证/订阅失效时立即写入去重系统告警。
+
+### KV 缓存命中与副本漂移治理
+
+- **PrefixPacer / PrefixGuard 与粘性探针**：新增 `agent/prefix_pacer.go`、`agent/prefix_guard.go` 与 `agent/cache_probe.go`，加固长连接池与前缀漂移保护，补齐三项缓存成本归因与系统诊断可观测入口。
+- **Planner 缓存亲和解耦与断链误报修复**：解耦 Planner/MainAgent `PromptCacheKey` 与 `contextSeg` 并在系统设置新增「Planner 持续偏航自动清空上下文」开关（`planner_auto_context_reset`），重置上下文后仍保持静态 System+Tools KV 缓存与 `llmpool` 粘性路由；修复 `PrefixGuard` 未剥离 Anthropic 滚动 `cache_control` 断点导致的 `CACHE_BREAK(history_rewritten)` 刷屏误报。
+
+### 移动 APP 黑板融合与初始接入升级
+
+- **移动端双通道感知与异步人机协同**：新增抗动态漂移结构归一化页面状态图（`mobile/screen_graph.go`）、纯 Go Set-of-Mark (SoM) 按需视觉兜底、UI↔HTTP 流量↔本地存储三路因果关联（`ActionTrace`）、A/B 多账号 Header+Cookie 直连 `http_request(session=...)`、静态清单冷热分离、per-device 串行操作锁、AVD/Root 应用沙箱 tar 快照回滚（`mobile/snapshot.go`）、异步非阻塞 HITL 协助与原生 `waiting` 自动唤醒，以及 Scope 感知三方 SDK 流量降噪与 MITM 透传。
+- **APP 初始接入一键化**：新增真机已装包发现与直接 `adb pull` 拉包（兼容 Split APK `.apks`）、宿主机/设备前置体检（`GET /api/mobile/preflight`）、一键准备测试环境（`POST /api/tasks/{id}/mobile/provision`）与建后先暂停待就绪（`start_paused`）；新建任务抽屉与移动端工作台同步升级候选域名 SDK 标注、无线连接、真机拉包及 LAN 认证代理/CA 证书直装。
 
 ### 打法库自动验证优化
 
 - **任务级自动验证上限**：同指纹命中大量卡片时，每任务默认最多自动派发 6 张高分匹配卡（`BLADE_PLAYBOOK_AUTO_VALIDATION_MAX_PER_TASK` 可调，0=不限），避免验证意图洪泛辅助队列、长期占用 1/3 worker 配额与 token；重复触发仍按 `(task, playbook)` 去重。
 - **低质量卡片自动降噪**：缺少可执行步骤、低置信、已废弃，或累计两次失败且无成功 / 多次失败且失败率明显占优的卡片不再自动派发验证意图；人工修订卡片后允许重新验证一次。手动 `lookup_playbooks` 与 `record_playbook_feedback` 保持不变。
 - **调度与展示修正**：单 worker 任务存在可领普通探索意图时，自动验证让出槽位（没有探索工作才使用空闲槽位）；终态任务不再补种验证意图；任务概览「已结束」统计涵盖 `no_output`/`exhausted`/`blocked` 等所有终态。
+- **同任务自产自验阻断与同源沉淀去重**：自动验证跳过本任务刚沉淀的卡片（`source_task_id == 当前 taskID`）并跨全部已绑定 `playbook_id` 意图去重；`UpsertPlaybookWithTerms` 对同指纹同任务同源节点及高重合 slug 自动合并更新原卡，杜绝同源重复建卡。
+
+### 前端架构与运维修复
+
+- **任务详情页重构与联动**：重构任务详情页总览架构，新增「战果与文件」页签与广播页签，强化各核心页签联动，运行中断提示改用红色高亮并恢复全页签平铺展示。
+- **并发配置与任务彻底清理**：修复工作并发设置保存后缓存未刷新问题，删除任务支持可选彻底清理审计与 LLM 用量记录。
 
 ## [0.9.54] - 2026-12-22
 
