@@ -11,7 +11,6 @@ import {
   ArrowLeftIcon,
   BookmarkPlusIcon,
   BrainIcon,
-  ChevronDownIcon,
   CircleAlertIcon,
   CopyIcon,
   FileCode2Icon,
@@ -95,7 +94,7 @@ const TimelineTab = dynamic(() => import("./_tabs/timeline-tab").then((m) => m.T
 // 同页的 CoverageGraphTab 早已用 await import 动态加载 @antv/g6，这里保持一致。
 const GraphTab = dynamic(() => import("./_tabs/graph-tab").then((m) => m.GraphTab), { ssr: false });
 
-const CORE_TABS = [
+const TABS = [
   { value: "sessions", label: "会话" },
   { value: "overview", label: "总览" },
   { value: "graph", label: "探索链路" },
@@ -103,20 +102,15 @@ const CORE_TABS = [
   { value: "timeline", label: "时间线" },
   { value: "findings", label: "发现" },
   { value: "loot", label: "战果与文件" },
+  { value: "retests", label: "复测" },
   { value: "assets", label: "测试资产" },
+  { value: "mobile", label: "移动端" },
+  { value: "coverage", label: "资产覆盖图" },
+  { value: "ad", label: "攻击路径（域内/云上）" },
   { value: "intercept", label: "拦截审批" },
   { value: "footprints", label: "痕迹" },
   { value: "report", label: "报告" },
 ] as const;
-
-const SPECIALTY_TABS = [
-  { value: "retests", label: "复测" },
-  { value: "mobile", label: "移动端" },
-  { value: "coverage", label: "资产覆盖图" },
-  { value: "ad", label: "攻击路径（域内/云上）" },
-] as const;
-
-const TABS = [...CORE_TABS, ...SPECIALTY_TABS];
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -523,13 +517,6 @@ function TaskDetailInner({ id }: { id: string }) {
   );
 
   const runningWorkersCount = task.in_flight ?? 0;
-  const promotedSpecialty = SPECIALTY_TABS.filter((st) => {
-    if (st.value === tab) return true;
-    if (st.value === "mobile" && task.app_mode === "mobile") return true;
-    return false;
-  });
-  const overflowSpecialty = SPECIALTY_TABS.filter((st) => !promotedSpecialty.some((p) => p.value === st.value));
-  const visibleTabs = [...CORE_TABS, ...promotedSpecialty];
 
   return (
     <Tabs value={tab} onValueChange={changeTab} className="flex flex-1 flex-col gap-0">
@@ -634,9 +621,9 @@ function TaskDetailInner({ id }: { id: string }) {
           </div>
         ) : null}
         {/* Tabs */}
-        <div className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto">
+        <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
-            {visibleTabs.map((t) => (
+            {TABS.map((t) => (
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
                 {t.value === "sessions" && runningWorkersCount > 0 && (
@@ -652,23 +639,6 @@ function TaskDetailInner({ id }: { id: string }) {
               </TabsTrigger>
             ))}
           </TabsList>
-          {overflowSpecialty.length > 0 && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="ghost" className="h-8 shrink-0 gap-1 px-2.5 text-muted-foreground text-xs">
-                  更多
-                  <ChevronDownIcon className="size-3.5" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                {overflowSpecialty.map((st) => (
-                  <DropdownMenuItem key={st.value} onSelect={() => changeTab(st.value)}>
-                    {st.label}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
         </div>
       </header>
 

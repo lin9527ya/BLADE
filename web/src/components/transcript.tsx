@@ -493,6 +493,20 @@ function ToolBlock({
   );
 }
 
+// isInterruptedRunMessage identifies platform-synthesized run-abort summaries
+// (see agent/terminalreason.go) so interrupted/canceled notices stand out in red.
+function isInterruptedRunMessage(summary?: string | null, detail?: string | null): boolean {
+  const s = summary ?? "";
+  const d = detail ?? "";
+  return (
+    s.startsWith("（运行被中断：") ||
+    d.startsWith("（运行被中断：") ||
+    d.includes("- **中断原因**") ||
+    d.includes("`aborted_streaming`") ||
+    d.includes("`aborted_tools`")
+  );
+}
+
 // MessageBlock renders a coalesced agent message (merged streaming text/thinking/
 // result fragments into one block) so the conversation reads as messages, not rows.
 function MessageBlock({
@@ -511,7 +525,9 @@ function MessageBlock({
   const loadedKey = React.useRef<string | null>(null);
   const speak = group.steps.filter((s) => s.kind !== "thinking");
   const hasThinking = group.steps.some((s) => s.kind === "thinking");
-  const isError = group.steps.some((s) => s.is_error);
+  const isError =
+    group.steps.some((s) => s.is_error || isInterruptedRunMessage(s.summary, s.detail)) ||
+    isInterruptedRunMessage(undefined, detail);
   const body = (speak.length ? speak : group.steps).map((s) => s.summary).join("  ") || "…";
   const Icon = isError ? Flag : MessageSquare;
   const tone = isError ? "text-red-600 dark:text-red-400" : "text-foreground";
@@ -554,7 +570,11 @@ function MessageBlock({
         </span>
       </button>
       {open && (
-        <pre className="mb-1 ml-7 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+        <pre
+          className={`mb-1 ml-7 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded p-2 font-mono text-[11px] leading-relaxed ${
+            isError ? "border border-red-500/30 bg-red-500/5 text-red-600 dark:text-red-400" : "bg-muted/50"
+          }`}
+        >
           {detail ?? "加载中…"}
         </pre>
       )}
@@ -675,14 +695,18 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
       live = false;
     };
   }, [inView, step.seq, getDetail, step.summary]);
+  const interrupted = isInterruptedRunMessage(step.summary, full ?? step.detail);
+  let boxClass = "min-w-0 flex-1 break-words rounded-lg bg-muted px-3 py-2";
+  if (step.is_error) {
+    boxClass =
+      "min-w-0 flex-1 break-words rounded-lg border border-red-500/30 bg-red-500/5 px-3 py-2 text-red-600 text-sm dark:text-red-400";
+  } else if (interrupted) {
+    boxClass =
+      "min-w-0 flex-1 break-words rounded-lg border border-red-500/30 bg-red-500/5 px-3 py-2 text-red-600 dark:text-red-400 [&_code]:bg-red-500/10 [&_code]:text-red-700 dark:[&_code]:text-red-300 [&_strong]:text-red-700 dark:[&_strong]:text-red-300";
+  }
   return (
     <div ref={ref} className="mt-1 mb-2 flex min-w-0 flex-col gap-1">
-      <div
-        className={
-          "min-w-0 flex-1 break-words rounded-lg bg-muted px-3 py-2" +
-          (step.is_error ? "text-red-600 text-sm dark:text-red-400" : "")
-        }
-      >
+      <div className={boxClass}>
         {step.is_error ? (
           <span className="whitespace-pre-wrap">{full ?? step.summary}</span>
         ) : (
