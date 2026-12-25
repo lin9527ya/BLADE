@@ -60,7 +60,7 @@ function lifecycleVariant(lifecycle: string): "default" | "secondary" | "destruc
   }
 }
 
-export function CredentialsSection() {
+export function CredentialsSection({ fixedTaskId }: { fixedTaskId?: string } = {}) {
   const [items, setItems] = React.useState<CredentialWorkbenchItem[]>([]);
   const [total, setTotal] = React.useState(0);
   const [page, setPage] = React.useState(0);
@@ -91,14 +91,20 @@ export function CredentialsSection() {
   const load = React.useCallback(() => {
     setLoading(true);
     api
-      .credentialsWorkbench({ host: host.trim() || undefined, lifecycle: lifecycle || undefined, page: page + 1, size })
+      .credentialsWorkbench({
+        task: fixedTaskId || undefined,
+        host: host.trim() || undefined,
+        lifecycle: lifecycle || undefined,
+        page: page + 1,
+        size,
+      })
       .then((r) => {
         setItems(Array.isArray(r?.items) ? r.items : []);
         setTotal(typeof r?.total === "number" ? r.total : 0);
       })
       .catch((e: Error) => toast.error(`读取失败：${e.message}`))
       .finally(() => setLoading(false));
-  }, [host, lifecycle, page, size]);
+  }, [fixedTaskId, host, lifecycle, page, size]);
 
   React.useEffect(() => {
     load();

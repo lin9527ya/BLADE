@@ -31,7 +31,7 @@ function fmtTime(value?: string): string {
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString("zh-CN", { hour12: false });
 }
 
-export function FootholdsSection() {
+export function FootholdsSection({ fixedTaskId }: { fixedTaskId?: string } = {}) {
   const [footholds, setFootholds] = React.useState<FootholdWorkbenchItem[]>([]);
   const [tunnels, setTunnels] = React.useState<TunnelItem[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -44,14 +44,18 @@ export function FootholdsSection() {
 
   const load = React.useCallback(() => {
     setLoading(true);
-    Promise.all([api.footholdsWorkbench({ host: host.trim() || undefined, size: 100 }), api.tunnels()])
+    Promise.all([
+      api.footholdsWorkbench({ task: fixedTaskId || undefined, host: host.trim() || undefined, size: 100 }),
+      api.tunnels(),
+    ])
       .then(([f, t]) => {
         setFootholds(Array.isArray(f?.items) ? f.items : []);
-        setTunnels(Array.isArray(t?.items) ? t.items : []);
+        const rawTunnels = Array.isArray(t?.items) ? t.items : [];
+        setTunnels(fixedTaskId ? rawTunnels.filter((item) => String(item.task_id) === fixedTaskId) : rawTunnels);
       })
       .catch((e: Error) => toast.error(`读取失败：${e.message}`))
       .finally(() => setLoading(false));
-  }, [host]);
+  }, [fixedTaskId, host]);
 
   React.useEffect(() => {
     load();

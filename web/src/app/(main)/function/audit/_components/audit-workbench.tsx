@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
 
 import { ClipboardCheck as ClipboardCheckIcon } from "lucide-react";
 
@@ -30,6 +31,8 @@ export const AUDIT_SECTIONS = [
 export type AuditSectionId = (typeof AUDIT_SECTIONS)[number]["id"];
 
 function AuditWorkbenchInner({ initialSection }: { initialSection?: AuditSectionId }) {
+  const searchParams = useSearchParams();
+  const pathParam = searchParams.get("path") ?? "";
   const [active, setActive] = useWorkbenchTab({
     sections: AUDIT_SECTIONS,
     initialSection,
@@ -48,7 +51,7 @@ function AuditWorkbenchInner({ initialSection }: { initialSection?: AuditSection
     >
       {active === "broadcast" && <BroadcastPanel />}
       {active === "commands" && <CommandsPanel embedded />}
-      {active === "workspace" && <WorkspacePanel />}
+      {active === "workspace" && <WorkspacePanel initialPath={pathParam} />}
     </WorkbenchShell>
   );
 }

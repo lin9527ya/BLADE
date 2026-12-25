@@ -384,12 +384,16 @@ function ExplorationGraphInner({
   emptyHint = "暂无探索数据",
   taskId,
   toolbarExtra,
+  focusNodeId,
+  focusNonce = 0,
 }: {
   nodes: TaskNode[];
   edges: Edge[];
   emptyHint?: string;
   taskId?: string;
   toolbarExtra?: React.ReactNode;
+  focusNodeId?: string;
+  focusNonce?: number;
 }) {
   const { fitView } = useReactFlow<ExploreRFNode, ExploreRFEdge>();
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<ExploreRFNode>([]);
@@ -426,6 +430,7 @@ function ExplorationGraphInner({
   const prevLayoutKeyRef = React.useRef("");
   const hadNodesRef = React.useRef(false);
   const lastAutoSearchRef = React.useRef("");
+  const lastExternalFocusRef = React.useRef("");
 
   // Full node index (incl. folded members) so the digest drawer can resolve
   // covered members even though they are not rendered on the canvas.
@@ -613,6 +618,27 @@ function ExplorationGraphInner({
     },
     [searchMatches, displaySearchIndex, focusViewportOn],
   );
+
+  // 外部传入 focusNodeId（如从会话/播报板/图体检/未决矛盾点击跳转）：
+  // 自动放开可能隐藏该节点的过滤器、居中定位并打开节点详情抽屉。
+  React.useEffect(() => {
+    const id = focusNodeId?.trim();
+    if (!id) return;
+    const key = `${id}:${focusNonce}`;
+    if (lastExternalFocusRef.current === key) return;
+    const target = nodesById.get(id);
+    if (!target) return;
+    lastExternalFocusRef.current = key;
+    if (isInfraNode(target)) setInfraFoldOverride(false);
+    if (target.type === "footprint") setFootprintFoldOverride(false);
+    if (target.type === "artifact") setArtifactFoldOverride(false);
+    setFocusOutcomesOnly(false);
+    setHideDeadLeaves(false);
+    setGovernanceFilter("all");
+    setFocusedNodeId(target.id);
+    setSelected(target);
+    focusViewportOn([target.id], 1.15);
+  }, [focusNodeId, focusNonce, nodesById, focusViewportOn]);
 
   // 仅在搜索词变化后首跳到第一个命中节点，避免 20s 后台轮询强行拉回用户视角。
   React.useEffect(() => {
@@ -1349,6 +1375,8 @@ export function ExplorationGraph({
   emptyHint,
   taskId,
   toolbarExtra,
+  focusNodeId,
+  focusNonce,
 }: {
   nodes: TaskNode[];
   edges: Edge[];
@@ -1357,6 +1385,8 @@ export function ExplorationGraph({
   /** 传了才给凭据节点开「显示明文」——明文入口是任务内的动作（服务端按任务判定）。 */
   taskId?: string;
   toolbarExtra?: React.ReactNode;
+  focusNodeId?: string;
+  focusNonce?: number;
 }) {
   return (
     <div className={cn("flex w-full flex-col overflow-hidden rounded-xl", className)}>
@@ -1367,6 +1397,8 @@ export function ExplorationGraph({
           emptyHint={emptyHint}
           taskId={taskId}
           toolbarExtra={toolbarExtra}
+          focusNodeId={focusNodeId}
+          focusNonce={focusNonce}
         />
       </ReactFlowProvider>
     </div>

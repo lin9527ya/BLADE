@@ -116,7 +116,7 @@ function CopyButton({ text }: { text: string }) {
 
 const PAGE_SIZES = [25, 50, 100];
 
-export function LLMRecordsPanel() {
+export function LLMRecordsPanel({ initialTaskId = "" }: { initialTaskId?: string } = {}) {
   const [page, setPage] = React.useState(0);
   const [size, setSize] = React.useState(50);
   const [session, setSession] = React.useState("");
@@ -153,7 +153,10 @@ export function LLMRecordsPanel() {
 
   // Per-task delete (task picker + confirm dialog)
   const [tasks, setTasks] = React.useState<LLMTask[]>([]);
-  const [pickedTask, setPickedTask] = React.useState("");
+  const [pickedTask, setPickedTask] = React.useState(initialTaskId);
+  React.useEffect(() => {
+    if (initialTaskId) setPickedTask(initialTaskId);
+  }, [initialTaskId]);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [reloadTick, setReloadTick] = React.useState(0); // manual refetch trigger

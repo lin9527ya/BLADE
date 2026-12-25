@@ -53,8 +53,18 @@ type EditState = {
   saving: boolean;
 };
 
-export function WorkspacePanel() {
-  const [path, setPath] = React.useState("");
+export function WorkspacePanel({
+  rootPath = "",
+  initialPath = "",
+  embedded = false,
+}: {
+  rootPath?: string;
+  initialPath?: string;
+  embedded?: boolean;
+} = {}) {
+  const normalizedRoot = rootPath.replace(/^\/+|\/+$/g, "");
+  const startPath = normalizedRoot || initialPath.replace(/^\/+|\/+$/g, "");
+  const [path, setPath] = React.useState(startPath);
   const [entries, setEntries] = React.useState<WorkspaceEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [edit, setEdit] = React.useState<EditState | null>(null);
@@ -79,30 +89,55 @@ export function WorkspacePanel() {
     setEdit(null);
   };
 
-  const load = React.useCallback((p: string) => {
-    const request = directoryRequest.current.start();
-    setLoading(true);
-    api
-      .workspaceList(p, request.signal)
-      .then((r) => {
-        if (request.alive()) {
-          setEntries(r.entries);
-          setPath(r.path);
-        }
-      })
-      .catch((e) => {
-        if (request.alive()) toast.error(`读取目录失败：${(e as Error).message}`);
-      })
-      .finally(() => {
-        if (request.alive()) setLoading(false);
-      });
-  }, []);
+  const load = React.useCallback(
+    (p: string) => {
+      const target = normalizedRoot && p !== normalizedRoot && !p.startsWith(`${normalizedRoot}/`) ? normalizedRoot : p;
+      const request = directoryRequest.current.start();
+      setLoading(true);
+      api
+        .workspaceList(target, request.signal)
+        .then((r) => {
+          if (request.alive()) {
+            setEntries(r.entries);
+            setPath(r.path);
+          }
+        })
+        .catch((e) => {
+          if (!request.alive()) return;
+          // 任务目录尚未产出文件时允许空态展示，不弹误导性错误提示。
+          if (normalizedRoot && target === normalizedRoot && /404|not found|不存在/i.test((e as Error).message)) {
+            setEntries([]);
+            setPath(normalizedRoot);
+            return;
+          }
+          toast.error(`读取目录失败：${(e as Error).message}`);
+        })
+        .finally(() => {
+          if (request.alive()) setLoading(false);
+        });
+    },
+    [normalizedRoot],
+  );
 
   React.useEffect(() => {
-    load("");
-  }, [load]);
+    load(startPath);
+  }, [load, startPath]);
 
   const crumbs = React.useMemo(() => {
+    if (normalizedRoot) {
+      let rel = "";
+      if (path.startsWith(`${normalizedRoot}/`)) {
+        rel = path.slice(normalizedRoot.length + 1);
+      }
+      const parts = rel ? rel.split("/") : [];
+      const acc: { name: string; path: string }[] = [{ name: normalizedRoot, path: normalizedRoot }];
+      let cur = normalizedRoot;
+      for (const part of parts) {
+        cur = `${cur}/${part}`;
+        acc.push({ name: part, path: cur });
+      }
+      return acc;
+    }
     const parts = path ? path.split("/") : [];
     const acc: { name: string; path: string }[] = [{ name: "工作空间", path: "" }];
     let cur = "";
@@ -111,7 +146,7 @@ export function WorkspacePanel() {
       acc.push({ name: part, path: cur });
     }
     return acc;
-  }, [path]);
+  }, [path, normalizedRoot]);
 
   const openFile = (e: WorkspaceEntry, discardConfirmed = false) => {
     if (
@@ -222,7 +257,7 @@ export function WorkspacePanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PanelHeader title="工作空间" description="任务产物与上传文件的浏览、编辑与下载。" />
+      {!embedded && <PanelHeader title="工作空间" description="任务产物与上传文件的浏览、编辑与下载。" />}
       {/* 头部：面包屑 + 操作 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-1 text-sm">

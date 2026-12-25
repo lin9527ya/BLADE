@@ -9,6 +9,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   ArrowUpToLineIcon,
+  BanIcon,
   BugIcon,
   ChevronRightIcon,
   CloudIcon,
@@ -16,6 +17,7 @@ import {
   FlagIcon,
   FlaskConicalIcon,
   FootprintsIcon,
+  GitBranchIcon,
   KeyIcon,
   LayersIcon,
   LightbulbIcon,
@@ -23,11 +25,15 @@ import {
   NetworkIcon,
   PackageOpenIcon,
   PauseIcon,
+  PinIcon,
+  PinOffIcon,
   PlayIcon,
   SearchIcon,
+  SendIcon,
   ShieldCheckIcon,
   TargetIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { PayloadBeautified } from "@/components/_parts/node-detail-dialog";
 import { StatusBadge } from "@/components/status-badge";
@@ -653,6 +659,13 @@ function BroadcastRow({
                   打开会话 (#{node.id})
                 </Link>
               )}
+              <Link
+                href={`/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=graph&node=${encodeURIComponent(node.id)}`}
+                className="inline-flex items-center gap-1 text-primary underline underline-offset-2"
+              >
+                <GitBranchIcon className="size-3" />
+                在探索链路定位
+              </Link>
               {node.type === "finding" && node.finding_id && (
                 <Link
                   href={`/function/findings/detail?id=${encodeURIComponent(node.finding_id)}`}
@@ -684,12 +697,182 @@ function BroadcastRow({
             <div>
               <PayloadPanel node={node} maxClass="max-h-64" />
             </div>
+            <BroadcastRowGovernance taskId={taskId} node={node} />
           </div>
         )}
       </div>
     </div>
   );
 }
+
+function parseNodePinned(node: TaskNode): boolean {
+  try {
+    const parsed: unknown = JSON.parse(node.payload ?? "");
+    return !!(parsed && typeof parsed === "object" && (parsed as Record<string, unknown>).pinned === true);
+  } catch {
+    return false;
+  }
+}
+
+function BroadcastRowGovernance({ taskId, node }: { taskId: string; node: TaskNode }) {
+  const [pinned, setPinned] = React.useState(() => parseNodePinned(node));
+  const [pinBusy, setPinBusy] = React.useState(false);
+  const [vetoOpen, setVetoOpen] = React.useState(false);
+  const [vetoReason, setVetoReason] = React.useState("");
+  const [vetoBusy, setVetoBusy] = React.useState(false);
+  const [vetoed, setVetoed] = React.useState(false);
+  const [followOpen, setFollowOpen] = React.useState(false);
+  const [followText, setFollowText] = React.useState("");
+  const [followBusy, setFollowBusy] = React.useState(false);
+
+  if (node.inherited) return null;
+  const numericId = Number(node.id);
+  if (!Number.isFinite(numericId) || numericId <= 0) return null;
+  const canVeto =
+    !vetoed &&
+    (node.type === "fact" || node.type === "finding" || node.type === "foothold" || node.type === "credential") &&
+    node.state !== "origin" &&
+    node.state !== "dismissed" &&
+    node.state !== "ruled_out";
+
+  const togglePin = async () => {
+    setPinBusy(true);
+    try {
+      const next = !pinned;
+      await api.pinTaskNode(taskId, numericId, next);
+      setPinned(next);
+      toast.success(next ? `节点 #${node.id} 已 Pin 锁定（免折叠）` : `已取消节点 #${node.id} Pin 锁定`);
+    } catch (e) {
+      toast.error(`操作失败：${(e as Error).message}`);
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const submitVeto = async () => {
+    setVetoBusy(true);
+    try {
+      const res = await api.vetoTaskNode(taskId, numericId, vetoReason.trim());
+      setVetoed(true);
+      setVetoOpen(false);
+      setVetoReason("");
+      toast.success(
+        res.reopened_goals?.length
+          ? `已证伪节点 #${node.id}（重开目标 ${res.reopened_goals.length} 个）`
+          : `已证伪节点 #${node.id}`,
+      );
+    } catch (e) {
+      toast.error(`证伪失败：${(e as Error).message}`);
+    } finally {
+      setVetoBusy(false);
+    }
+  };
+
+  const submitFollowUp = async () => {
+    const text = followText.trim();
+    if (!text) return;
+    setFollowBusy(true);
+    try {
+      const res = await api.taskFollowUpIntent(taskId, numericId, text);
+      setFollowText("");
+      setFollowOpen(false);
+      toast.success(`已下发追击意图 #${res.intent_id}`);
+    } catch (e) {
+      toast.error(`下发失败：${(e as Error).message}`);
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 border-t pt-2.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 px-2 text-xs"
+          disabled={pinBusy}
+          onClick={() => void togglePin()}
+        >
+          {pinned ? <PinOffIcon className="size-3" /> : <PinIcon className="size-3" />}
+          {pinned ? "取消 Pin" : "Pin 锁定"}
+        </Button>
+        <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => setFollowOpen((v) => !v)}>
+          <SendIcon className="size-3" />
+          下发追击意图
+        </Button>
+        {canVeto && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 border-destructive/40 px-2 text-destructive text-xs hover:bg-destructive/10"
+            onClick={() => setVetoOpen((v) => !v)}
+          >
+            <BanIcon className="size-3" />
+            Veto 证伪
+          </Button>
+        )}
+      </div>
+      {followOpen && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Input
+            value={followText}
+            onChange={(e) => setFollowText(e.target.value)}
+            placeholder={`基于节点 #${node.id} 下发追击意图摘要…`}
+            className="h-7 min-w-52 flex-1 text-xs"
+            disabled={followBusy}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void submitFollowUp();
+            }}
+          />
+          <Button
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            disabled={followBusy || !followText.trim()}
+            onClick={() => void submitFollowUp()}
+          >
+            {followBusy ? "提交中…" : "提交"}
+          </Button>
+        </div>
+      )}
+      {vetoOpen && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Input
+            value={vetoReason}
+            onChange={(e) => setVetoReason(e.target.value)}
+            placeholder="证伪原因（可选，将联动 TMS 通知受影响分支）"
+            className="h-7 min-w-52 flex-1 text-xs"
+            disabled={vetoBusy}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void submitVeto();
+            }}
+          />
+          <Button
+            size="sm"
+            variant="destructive"
+            className="h-7 px-2.5 text-xs"
+            disabled={vetoBusy}
+            onClick={() => void submitVeto()}
+          >
+            {vetoBusy ? "处理中…" : "确认证伪"}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const BROADCAST_PRESETS: Array<{
+  id: string;
+  label: string;
+  kinds: ExploreKind[];
+  state: string;
+}> = [
+  { id: "all", label: "全部", kinds: [], state: "" },
+  { id: "loot", label: "战果突破", kinds: ["finding", "foothold", "credential"], state: "" },
+  { id: "blocked", label: "异常/阻塞", kinds: ["intent", "fact"], state: "blocked" },
+  { id: "hints", label: "人工与系统提示", kinds: ["hint"], state: "" },
+];
 
 export function BroadcastTab({ taskId }: { taskId: string }) {
   const [kinds, setKinds] = React.useState<ExploreKind[]>([]);
@@ -829,6 +1012,36 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
 
   return (
     <Card className="overflow-hidden py-0">
+      {/* 快捷预设视角 */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b bg-muted/20 px-4 py-2">
+        <span className="text-muted-foreground text-xs">快捷视角</span>
+        {BROADCAST_PRESETS.map((preset) => {
+          const active =
+            preset.state === stateFilter &&
+            preset.kinds.length === kinds.length &&
+            preset.kinds.every((k) => kinds.includes(k));
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => {
+                setKinds(preset.kinds);
+                setStateFilter(preset.state);
+                setPage(1);
+              }}
+              aria-pressed={active}
+              className={cn(
+                "rounded-md px-2 py-0.5 font-medium text-xs transition-colors",
+                active
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
+      </div>
       {/* 工具条 */}
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
         <div className="relative w-full sm:w-64">

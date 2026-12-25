@@ -6,7 +6,21 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
-import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArrowLeftIcon,
+  BookmarkPlusIcon,
+  BrainIcon,
+  ChevronDownIcon,
+  CircleAlertIcon,
+  CopyIcon,
+  FileCode2Icon,
+  FolderOpenIcon,
+  MoreHorizontalIcon,
+  PauseIcon,
+  PlayIcon,
+  TrophyIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { SectionErrorBoundary } from "@/components/section-error-boundary";
@@ -25,6 +39,13 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Popover,
   PopoverContent,
@@ -57,6 +78,9 @@ const CoverageGraphTab = dynamic(() => import("./_tabs/coverage-graph-tab").then
 const FindingsTab = dynamic(() => import("./_tabs/findings-tab").then((m) => m.FindingsTab), { ssr: false });
 const FootprintsTab = dynamic(() => import("./_tabs/footprints-tab").then((m) => m.FootprintsTab), { ssr: false });
 const InterceptTab = dynamic(() => import("./_tabs/intercept-tab").then((m) => m.InterceptTab), { ssr: false });
+const LootWorkspaceTab = dynamic(() => import("./_tabs/loot-workspace-tab").then((m) => m.LootWorkspaceTab), {
+  ssr: false,
+});
 const MobileWorkbenchTab = dynamic(() => import("./_tabs/mobile-workbench-tab").then((m) => m.MobileWorkbenchTab), {
   ssr: false,
 });
@@ -71,22 +95,28 @@ const TimelineTab = dynamic(() => import("./_tabs/timeline-tab").then((m) => m.T
 // 同页的 CoverageGraphTab 早已用 await import 动态加载 @antv/g6，这里保持一致。
 const GraphTab = dynamic(() => import("./_tabs/graph-tab").then((m) => m.GraphTab), { ssr: false });
 
-const TABS = [
+const CORE_TABS = [
   { value: "sessions", label: "会话" },
   { value: "overview", label: "总览" },
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "timeline", label: "时间线" },
   { value: "findings", label: "发现" },
-  { value: "retests", label: "复测" },
+  { value: "loot", label: "战果与文件" },
   { value: "assets", label: "测试资产" },
-  { value: "mobile", label: "移动端" },
-  { value: "coverage", label: "资产覆盖图" },
-  { value: "ad", label: "攻击路径（域内/云上）" },
   { value: "intercept", label: "拦截审批" },
   { value: "footprints", label: "痕迹" },
   { value: "report", label: "报告" },
-];
+] as const;
+
+const SPECIALTY_TABS = [
+  { value: "retests", label: "复测" },
+  { value: "mobile", label: "移动端" },
+  { value: "coverage", label: "资产覆盖图" },
+  { value: "ad", label: "攻击路径（域内/云上）" },
+] as const;
+
+const TABS = [...CORE_TABS, ...SPECIALTY_TABS];
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -258,6 +288,8 @@ function TaskDetailInner({ id }: { id: string }) {
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
+  const [cloning, setCloning] = React.useState(false);
+  const [templating, setTemplating] = React.useState(false);
 
   const taskSSE = useSSE<TaskLiveEvent>(
     id ? sseUrl(`/api/tasks/${encodeURIComponent(id)}/events`) : null,
@@ -394,6 +426,41 @@ function TaskDetailInner({ id }: { id: string }) {
     }
   }
 
+  async function cloneTask() {
+    if (!task || cloning || !writable) return;
+    setCloning(true);
+    try {
+      const created = await api.cloneTask(task.id);
+      toast.success(`已克隆为任务 #${created.id}`);
+      router.push(`/function/tasks/detail?id=${encodeURIComponent(created.id)}`);
+    } catch (error) {
+      toast.error(`克隆失败：${(error as Error).message}`);
+    } finally {
+      setCloning(false);
+    }
+  }
+
+  async function saveTemplate() {
+    if (!task || templating || !writable) return;
+    setTemplating(true);
+    try {
+      const tpl = await api.saveTaskTemplate(task.id);
+      toast.success(`已保存模板「${tpl.name}」`);
+    } catch (error) {
+      toast.error(`保存模板失败：${(error as Error).message}`);
+    } finally {
+      setTemplating(false);
+    }
+  }
+
+  function openWorkspaceSubtab() {
+    setTab("loot");
+    const next = new URLSearchParams(searchParams.toString());
+    next.set("tab", "loot");
+    next.set("sub", "workspace");
+    router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+  }
+
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
@@ -455,6 +522,15 @@ function TaskDetailInner({ id }: { id: string }) {
     </Button>
   );
 
+  const runningWorkersCount = task.in_flight ?? 0;
+  const promotedSpecialty = SPECIALTY_TABS.filter((st) => {
+    if (st.value === tab) return true;
+    if (st.value === "mobile" && task.app_mode === "mobile") return true;
+    return false;
+  });
+  const overflowSpecialty = SPECIALTY_TABS.filter((st) => !promotedSpecialty.some((p) => p.value === st.value));
+  const visibleTabs = [...CORE_TABS, ...promotedSpecialty];
+
   return (
     <Tabs value={tab} onValueChange={changeTab} className="flex flex-1 flex-col gap-0">
       {/* Top fixed area */}
@@ -509,6 +585,38 @@ function TaskDetailInner({ id }: { id: string }) {
             {controlIcon}
             {controlLabel}
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon-sm" variant="ghost" aria-label="更多任务操作" title="更多任务操作">
+                <MoreHorizontalIcon />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem disabled={!writable || cloning} onSelect={() => void cloneTask()}>
+                <CopyIcon />
+                {cloning ? "克隆中…" : "克隆任务"}
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={!writable || templating} onSelect={() => void saveTemplate()}>
+                <BookmarkPlusIcon />
+                {templating ? "保存中…" : "另存为模板"}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => openWorkspaceSubtab()}>
+                <FolderOpenIcon />
+                任务工作区文件
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => router.push(`/function/llm-records?task=${encodeURIComponent(task.id)}`)}
+              >
+                <FileCode2Icon />
+                本任务 LLM 录制
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => router.push(`/function/loot?task=${encodeURIComponent(task.id)}`)}>
+                <TrophyIcon />
+                全局战果工作台
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         <p className="truncate text-muted-foreground text-xs">{task.goal}</p>
         {readState !== "ready" && (
@@ -526,19 +634,41 @@ function TaskDetailInner({ id }: { id: string }) {
           </div>
         ) : null}
         {/* Tabs */}
-        <div className="no-scrollbar min-w-0 overflow-x-auto">
+        <div className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
-            {TABS.map((t) => (
+            {visibleTabs.map((t) => (
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
+                {t.value === "sessions" && runningWorkersCount > 0 && (
+                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-500 px-1 font-semibold text-[10px] text-white leading-none tabular-nums">
+                    {runningWorkersCount > 99 ? "99+" : runningWorkersCount}
+                  </span>
+                )}
                 {t.value === "intercept" && interceptPendingCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-semibold text-[10px] text-white leading-none">
+                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-semibold text-[10px] text-white leading-none tabular-nums">
                     {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
                   </span>
                 )}
               </TabsTrigger>
             ))}
           </TabsList>
+          {overflowSpecialty.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="ghost" className="h-8 shrink-0 gap-1 px-2.5 text-muted-foreground text-xs">
+                  更多
+                  <ChevronDownIcon className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                {overflowSpecialty.map((st) => (
+                  <DropdownMenuItem key={st.value} onSelect={() => changeTab(st.value)}>
+                    {st.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       </header>
 
@@ -572,6 +702,11 @@ function TaskDetailInner({ id }: { id: string }) {
         <TabsContent value="findings" className="mt-0">
           <SectionErrorBoundary name="发现列表" resetKey={`${id}:findings`}>
             <FindingsTab taskId={id} />
+          </SectionErrorBoundary>
+        </TabsContent>
+        <TabsContent value="loot" className="mt-0">
+          <SectionErrorBoundary name="战果与文件" resetKey={`${id}:loot`}>
+            <LootWorkspaceTab taskId={id} />
           </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="retests" className="mt-0">

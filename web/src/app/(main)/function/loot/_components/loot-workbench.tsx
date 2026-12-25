@@ -25,6 +25,7 @@ export type LootSectionId = (typeof SECTIONS)[number]["id"];
 function LootWorkbenchInner({ initialSection }: { initialSection?: LootSectionId }) {
   const searchParams = useSearchParams();
   const kindParam = searchParams.get("kind") ?? undefined;
+  const taskParam = searchParams.get("task") ?? undefined;
   const [active, setActive] = useWorkbenchTab({
     sections: SECTIONS,
     initialSection,
@@ -53,9 +54,9 @@ function LootWorkbenchInner({ initialSection }: { initialSection?: LootSectionId
         description="统一检索战果台账与遗留物，并对在手凭据、据点与隧道进行存活核验或失效标记。"
       />
 
-      {active === "ledger" && <LootLedgerSection initialKind={initialKind} />}
-      {active === "credentials" && <CredentialsSection />}
-      {active === "footholds" && <FootholdsSection />}
+      {active === "ledger" && <LootLedgerSection initialKind={initialKind} initialTask={taskParam} />}
+      {active === "credentials" && <CredentialsSection fixedTaskId={taskParam} />}
+      {active === "footholds" && <FootholdsSection fixedTaskId={taskParam} />}
       {active === "attempts" && <LootAttemptsSection />}
     </PageShell>
   );

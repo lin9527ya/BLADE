@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { useSearchParams } from "next/navigation";
+
 import { AlertTriangleIcon, RefreshCwIcon } from "lucide-react";
 
 import { ExplorationGraph } from "@/components/exploration-graph";
@@ -15,10 +17,26 @@ import { graphAuditHeadline, graphAuditIssueLabel, graphAuditRefs, graphAuditSum
 import type { Edge, GraphAuditReport, TaskNode } from "@/lib/types";
 
 export function GraphTab({ taskId }: { taskId: string }) {
+  const searchParams = useSearchParams();
+  const nodeParam = searchParams.get("node") ?? "";
   const [nodes, setNodes] = React.useState<TaskNode[]>([]);
   const [edges, setEdges] = React.useState<Edge[]>([]);
   const [totalNodes, setTotalNodes] = React.useState(0);
   const [truncated, setTruncated] = React.useState(false);
+  const [focusTarget, setFocusTarget] = React.useState<{ id: string; nonce: number }>({
+    id: nodeParam,
+    nonce: nodeParam ? 1 : 0,
+  });
+  React.useEffect(() => {
+    if (nodeParam) {
+      setFocusTarget((prev) => ({ id: nodeParam, nonce: prev.nonce + 1 }));
+    }
+  }, [nodeParam]);
+  const focusNode = React.useCallback((id: string) => {
+    const clean = id.replace(/^#/, "").trim();
+    if (!clean) return;
+    setFocusTarget((prev) => ({ id: clean, nonce: prev.nonce + 1 }));
+  }, []);
   // 图体检：只读报告。干净时不渲染任何东西——干净图不该占版面。
   const [audit, setAudit] = React.useState<GraphAuditReport | null>(null);
   const [auditOpen, setAuditOpen] = React.useState(false);
@@ -154,9 +172,18 @@ export function GraphTab({ taskId }: { taskId: string }) {
             </b>
           </span>
           {health.contradictions_active > 0 && (
-            <Badge variant="destructive" className="h-5 px-1.5 text-[11px]">
-              未决矛盾 {health.contradictions_active}
-            </Badge>
+            <button
+              type="button"
+              onClick={() => {
+                const ce = edges.find((e) => e.rel === "contradicts");
+                if (ce) focusNode(ce.src);
+              }}
+              title="点击定位到矛盾事实节点"
+            >
+              <Badge variant="destructive" className="h-5 cursor-pointer px-1.5 text-[11px] hover:opacity-90">
+                未决矛盾 {health.contradictions_active}
+              </Badge>
+            </button>
           )}
           {health.content_artifacts_total > 0 && (
             <span className="text-muted-foreground">
@@ -207,7 +234,26 @@ export function GraphTab({ taskId }: { taskId: string }) {
                       <Badge variant={issue.severity === "error" ? "destructive" : "secondary"}>
                         {graphAuditIssueLabel(issue.code)}
                       </Badge>
-                      {refs.length > 0 && <span className="font-mono text-muted-foreground">{refs.join(" ")}</span>}
+                      {refs.length > 0 && (
+                        <span className="flex flex-wrap items-center gap-1.5 font-mono text-muted-foreground">
+                          {refs.map((ref) => {
+                            const match = ref.match(/#(\d+)/);
+                            return match ? (
+                              <button
+                                key={ref}
+                                type="button"
+                                onClick={() => focusNode(match[1])}
+                                className="text-primary underline underline-offset-2 hover:opacity-80"
+                                title="在探索链路图中居中定位该节点"
+                              >
+                                {ref}
+                              </button>
+                            ) : (
+                              <span key={ref}>{ref}</span>
+                            );
+                          })}
+                        </span>
+                      )}
                     </div>
                     {issue.detail && <p className="mt-1 text-muted-foreground">{issue.detail}</p>}
                   </div>
@@ -227,7 +273,15 @@ export function GraphTab({ taskId }: { taskId: string }) {
               图规模较大：仅加载最新 {nodes.length} 个探索节点（共 {totalNodes} 个）；历史完整节点可在「播报板」检索。
             </div>
           )}
-          <ExplorationGraph key={taskId} nodes={nodes} edges={edges} className="h-[72vh]" taskId={taskId} />
+          <ExplorationGraph
+            key={taskId}
+            nodes={nodes}
+            edges={edges}
+            className="h-[72vh]"
+            taskId={taskId}
+            focusNodeId={focusTarget.id || undefined}
+            focusNonce={focusTarget.nonce}
+          />
         </CardContent>
       </Card>
     </div>

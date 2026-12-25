@@ -238,6 +238,7 @@ import type {
   UsageStats,
   VerificationLedgerRow,
   WebSearchTestResult,
+  WorkerSlotsResponse,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -801,6 +802,11 @@ export const api = {
   taskScheduling: (id: string, intentId?: string) =>
     get<SchedulingReport>(`/tasks/${id}/scheduling${intentId ? `?intent_id=${encodeURIComponent(intentId)}` : ""}`),
   taskPlannerState: (id: string) => get<TaskPlannerState>(`/tasks/${encodeURIComponent(id)}/planner-state`),
+  taskWorkerSlots: (id: string) =>
+    get<WorkerSlotsResponse>(`/tasks/${encodeURIComponent(id)}/worker-slots`).then((r) => ({
+      slots: arr(r.slots),
+      count: r.count ?? 0,
+    })),
   taskLeadTraces: (id: string, state = "", offset = 0) => {
     const query = new URLSearchParams({ limit: String(LEAD_TRACE_PAGE_SIZE), offset: String(offset) });
     if (state) query.set("state", state);

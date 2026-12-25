@@ -2,9 +2,12 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ActivityIcon,
   AlertTriangleIcon,
+  ArrowUpRightIcon,
   BanIcon,
   BellRingIcon,
   BookOpenIcon,
@@ -12,6 +15,7 @@ import {
   CheckIcon,
   ClockIcon,
   CoinsIcon,
+  CpuIcon,
   LightbulbIcon,
   ListChecksIcon,
   PencilIcon,
@@ -21,6 +25,7 @@ import {
   RotateCcwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
   TargetIcon,
   Trash2Icon,
   XIcon,
@@ -134,15 +139,17 @@ function StatCard({
 
 export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; sseConnected?: boolean }) {
   const [showPlannerState, setShowPlannerState] = React.useState(false);
+  const [showPolicies, setShowPolicies] = React.useState(false);
   const [showGoals, setShowGoals] = React.useState(true);
   const [showHints, setShowHints] = React.useState(true);
   const [showConstraints, setShowConstraints] = React.useState(true);
-  const [showScope, setShowScope] = React.useState(true);
+  const [showScope, setShowScope] = React.useState(false);
   const {
     task,
     stats,
     intents,
     plannerState,
+    workerSlots,
     coverage,
     rerunning,
     resuming,
@@ -290,10 +297,15 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
   const blockedByDepsPager = useClientPagination(blockedByDeps, 5, taskId);
   const blockedPager = useClientPagination(blocked, 10, taskId);
 
+  let scopePolicyLabel = "范围默认";
+  if (task?.asset_scope_policy === "exact") {
+    scopePolicyLabel = "精确目标";
+  } else if (task?.asset_scope_policy === "target") {
+    scopePolicyLabel = "同根域目标";
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <TaskRelationsCard taskId={taskId} />
-      <ModelConfigPreview taskId={taskId} />
       {/* 遗留物（P43）：我们留在目标上的东西。放在最前面——任务收尾前最该被看见的一条，
           没清掉的 webshell 就是留在客户系统上的后门。
           active 与 unknown 分开说：unknown 是"没去确认还在不在"，并进未清理会把
@@ -333,7 +345,356 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
           </CardContent>
         </Card>
       )}
-      {/* 原始任务描述与目标(创建时填写的),置顶便于随时回看。 */}
+
+      {/* 运行驾驶舱：心跳 + 实时并发 Worker 槽位（点击直达会话） */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ActivityIcon className="size-4 text-blue-500" /> 运行驾驶舱
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div>
+              <div className="text-muted-foreground text-xs">引擎态</div>
+              <StatusBadge
+                domain="engine"
+                value={stats?.engine_mode ?? task?.engine_mode ?? "idle"}
+                dot
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <div className="text-muted-foreground text-xs">运行中 Worker</div>
+              <div className="mt-1 font-semibold text-lg tabular-nums">
+                {running.length}
+                {workerSlots.length > 0 ? (
+                  <span className="font-normal text-muted-foreground text-xs"> / {workerSlots.length} 槽位</span>
+                ) : null}
+              </div>
+            </div>
+            <div>
+              <div className="text-muted-foreground text-xs">最近活动</div>
+              <div className="mt-1 inline-flex items-center gap-1 text-sm">
+                <ClockIcon className="size-3.5" />
+                {task?.last_activity ? new Date(task.last_activity).toLocaleTimeString("zh-CN") : "—"}
+              </div>
+            </div>
+            <div>
+              <div className="text-muted-foreground text-xs">
+                目标 {task?.goals_met ?? 0}/{task?.goals_total ?? 0}
+              </div>
+              <Progress value={goalsPct} className="mt-2" />
+            </div>
+            {task?.completed_unix && task.completed_unix > 0 ? (
+              <div>
+                <div className="text-muted-foreground text-xs">完成时间</div>
+                <div className="mt-1 inline-flex items-center gap-1 text-sm">
+                  <ClockIcon className="size-3.5" />
+                  {new Date(task.completed_unix * 1000).toLocaleString("zh-CN")}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {workerSlots.length > 0 && (
+            <div className="border-t pt-2.5">
+              <div className="mb-1.5 flex items-center gap-1.5 text-muted-foreground text-xs">
+                <CpuIcon className="size-3.5" />
+                <span>并发 Worker 槽位（点击运行中槽位直达会话）</span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                {workerSlots.map((slot) => {
+                  const busy = slot.state === "running" || slot.state === "paused";
+                  let boxTone = "bg-muted/30 text-muted-foreground";
+                  let dotTone = "bg-muted-foreground/40";
+                  if (slot.state === "running") {
+                    boxTone = "border-blue-500/40 bg-blue-500/5 hover:bg-blue-500/10";
+                    dotTone = "animate-pulse bg-blue-500";
+                  } else if (slot.state === "paused") {
+                    boxTone = "border-amber-500/40 bg-amber-500/5 hover:bg-amber-500/10";
+                    dotTone = "bg-amber-500";
+                  }
+                  const slotClass = `flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${boxTone}`;
+                  const slotBody = (
+                    <>
+                      <span className={`size-2 shrink-0 rounded-full ${dotTone}`} />
+                      <span className="shrink-0 font-medium font-mono">Slot #{slot.slot}</span>
+                      {slot.intent_id ? (
+                        <span className="min-w-0 flex-1 truncate">
+                          <span className="font-mono text-muted-foreground">#{slot.intent_id}</span>{" "}
+                          {slot.summary || "(执行中)"}
+                        </span>
+                      ) : (
+                        <span className="flex-1 truncate text-muted-foreground">空闲</span>
+                      )}
+                      {busy && slot.intent_id ? (
+                        <ArrowUpRightIcon className="size-3 shrink-0 text-muted-foreground" />
+                      ) : null}
+                    </>
+                  );
+                  return slot.intent_id ? (
+                    <Link
+                      key={slot.slot}
+                      href={`/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=sessions&session=${encodeURIComponent(`intent:${slot.intent_id}`)}`}
+                      className={slotClass}
+                    >
+                      {slotBody}
+                    </Link>
+                  ) : (
+                    <div key={slot.slot} className={slotClass}>
+                      {slotBody}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {validationTotal > 0 && (
+            <div className="border-t pt-2 text-xs">
+              <span className="text-muted-foreground">自动打法指纹验证（独立配额，不占探索上限）：</span>
+              运行中 <strong className="tabular-nums">{validationRunning}</strong>
+              {validationCap > 0 ? ` / 上限 ${validationCap}` : ""} · 待验证{" "}
+              <strong className="tabular-nums">{validationQueued}</strong> · 已结束{" "}
+              <strong className="tabular-nums">{validationDone}</strong> · 共{" "}
+              <strong className="tabular-nums">{validationTotal}</strong>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Work set：进行中意图（可点击直达会话） / 需要关注 / 最近发现 */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <TargetIcon className="size-4" /> 进行中意图
+              {running.length > 0 && (
+                <span className="font-normal text-muted-foreground text-xs">（{running.length}）</span>
+              )}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-1.5">
+            {runningPager.pageItems.map((i) => (
+              <Link
+                key={i.id}
+                href={`/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=sessions&session=${encodeURIComponent(`intent:${i.id}`)}`}
+                className="flex items-center gap-2 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-accent/60"
+                title="点击打开该 Worker 会话"
+              >
+                <StatusBadge domain="intent" value={i.state} />
+                <span className="shrink-0 font-mono text-muted-foreground text-xs">#{i.id}</span>
+                <span className="min-w-0 flex-1 truncate">{nodeSummary(i) || "(无摘要)"}</span>
+                <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              </Link>
+            ))}
+            {running.length === 0 && <p className="text-muted-foreground text-sm">暂无进行中意图</p>}
+            <TablePagination
+              {...runningPager.paginationProps}
+              compactNumbers
+              summaryLabel={`共 ${running.length} 条`}
+            />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <AlertTriangleIcon className="size-4 text-amber-500" /> 需要关注
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="font-semibold text-2xl text-red-600 tabular-nums">{totalFindings}</div>
+                <div className="text-muted-foreground text-xs">确认漏洞</div>
+              </div>
+              <div>
+                <div className="font-semibold text-2xl text-blue-600 tabular-nums">{totalRunning}</div>
+                <div className="text-muted-foreground text-xs">执行中</div>
+              </div>
+              <div>
+                <div className="font-semibold text-2xl tabular-nums">{totalOpen}</div>
+                <div className="text-muted-foreground text-xs">frontier 待领</div>
+              </div>
+              <div>
+                <div className="font-semibold text-2xl text-red-600 tabular-nums">
+                  {totalBlocked + totalExhausted + totalStopped + totalNoOutput}
+                </div>
+                <div className="text-muted-foreground text-xs">异常/中断意图</div>
+              </div>
+            </div>
+            {(totalBlocked > 0 || totalExhausted > 0 || totalStopped > 0 || totalNoOutput > 0) && (
+              <div className="border-t pt-2 text-muted-foreground text-xs">
+                出错 {totalBlocked} · 耗尽 {totalExhausted} · 停止 {totalStopped} · 无产出 {totalNoOutput}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <BugIcon className="size-4 text-red-500" /> 最近发现
+              {totalFindings > 0 && (
+                <span className="font-normal text-muted-foreground text-xs">（{totalFindings}）</span>
+              )}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-1.5">
+            {findingsPager.pageItems.map((f) =>
+              f.finding_id ? (
+                <Link
+                  key={f.id}
+                  href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}`}
+                  className="flex items-center gap-2 rounded-md px-1.5 py-1 text-sm transition-colors hover:bg-accent/60"
+                >
+                  <StatusBadge domain="severity" value={f.severity} dot />
+                  <span className="min-w-0 flex-1 truncate">{f.summary}</span>
+                  <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                </Link>
+              ) : (
+                <div key={f.id} className="flex items-center gap-2 px-1.5 py-1 text-sm">
+                  <StatusBadge domain="severity" value={f.severity} dot />
+                  <span className="min-w-0 flex-1 truncate">{f.summary}</span>
+                </div>
+              ),
+            )}
+            {totalFindings === 0 && <p className="text-muted-foreground text-sm">暂无发现</p>}
+            <TablePagination
+              {...findingsPager.paginationProps}
+              compactNumbers
+              summaryLabel={`共 ${totalFindings} 条`}
+            />
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 依赖阻塞：open 但 strict 前置仍活跃 */}
+      {blockedByDeps.length > 0 && (
+        <Card className="border-amber-500/30">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <ClockIcon className="size-4 text-amber-500" /> 依赖阻塞意图
+              <span className="font-normal text-muted-foreground text-xs">
+                （共 {totalBlockedByDeps} 条，等待前置产出）
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {blockedByDepsPager.pageItems.map((i) => (
+              <div key={i.intent_id} className="rounded-md border border-amber-500/20 bg-amber-500/5 px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 font-mono text-muted-foreground text-xs">#{i.intent_id}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm">{i.summary || "(无摘要)"}</span>
+                </div>
+                <div className="mt-1 text-muted-foreground text-xs">
+                  前置：{i.blockers?.length ? i.blockers.map((b) => `#${b.id} ${b.state}`).join("、") : "未知"}
+                  {i.depends_on?.length ? `（共 ${i.depends_on.length} 条依赖）` : ""}
+                </div>
+              </div>
+            ))}
+            <TablePagination {...blockedByDepsPager.paginationProps} />
+            {totalBlockedByDeps > blockedByDeps.length && (
+              <p className="text-muted-foreground text-xs">
+                统计接口仅返回前 {blockedByDeps.length} 条依赖阻塞样本；其余等 planner 处理后刷新。
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Blocked intents — 出错/被拦的意图，可一键重跑 */}
+      {blocked.length > 0 && (
+        <Card className="border-red-500/30">
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <AlertTriangleIcon className="size-4 text-red-500" /> 被拦/出错意图
+              <span className="font-normal text-muted-foreground text-xs">（共 {blocked.length} 条，可重跑）</span>
+            </CardTitle>
+            <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
+              <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
+              全部重跑
+            </Button>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {blockedPager.pageItems.map((i) => (
+              <div key={i.id} className="flex items-center gap-2 text-sm">
+                <StatusBadge domain="intent" value={i.state} />
+                <span className="shrink-0 font-mono text-muted-foreground text-xs">#{i.id}</span>
+                <Link
+                  href={`/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=sessions&session=${encodeURIComponent(`intent:${i.id}`)}`}
+                  className="min-w-0 flex-1 truncate hover:text-primary hover:underline"
+                >
+                  {nodeSummary(i) || "(无摘要)"}
+                </Link>
+                {i.blocked_reason && (
+                  <Badge variant="outline" className="shrink-0 text-[10px]">
+                    {i.blocked_reason}
+                  </Badge>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 shrink-0 px-2 text-xs"
+                  disabled={rerunning.has(i.id)}
+                  onClick={() => void rerunOne(i.id)}
+                >
+                  <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
+                  重跑
+                </Button>
+              </div>
+            ))}
+            <TablePagination {...blockedPager.paginationProps} />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 终态证明复核告警 */}
+      {taskIsTerminal(task?.status ?? "") &&
+        goals.some((g) => (g.proof_review?.needs_review ?? 0) > 0 || (g.proof_review?.history_unknown ?? 0) > 0) && (
+          <Card className="border-amber-500/40">
+            <CardHeader className="space-y-0">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <AlertTriangleIcon className="size-4 text-amber-500" />
+                任务执行已结束，但目标证明仍需复核
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-muted-foreground text-xs">
+                已达成目标中有 {goals.reduce((n, g) => n + (g.proof_review?.needs_review ?? 0), 0)} 条证明待复核
+                {goals.some((g) => (g.proof_review?.history_unknown ?? 0) > 0) &&
+                  `，其中 ${goals.reduce((n, g) => n + (g.proof_review?.history_unknown ?? 0), 0)} 条历史版本未知`}
+                。请展开「目标管理」逐条核对，不要把任务结束等同于证据仍有效。
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
+      {/* 终态但仍有未执行意图 */}
+      {taskIsTerminal(task?.status ?? "") && open.length > 0 && (
+        <Card className="border-amber-500/40">
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <AlertTriangleIcon className="size-4 text-amber-500" />
+              任务执行已结束，但仍有 {open.length} 条意图从未执行
+            </CardTitle>
+            <Button size="sm" disabled={resuming} onClick={() => void resumeTerminal()}>
+              <PlayIcon className={`size-3.5 ${resuming ? "animate-pulse" : ""}`} />
+              继续运行
+            </Button>
+          </CardHeader>
+          <CardContent>
+            <p className="text-muted-foreground text-xs">
+              这些方向还在 frontier 里：点「继续运行」让 worker
+              重新领取执行（已写回图谱的事实与漏洞保留）；跑完、frontier 抽干后任务会再次收束。
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 原始任务描述与目标(创建时填写的) */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -943,12 +1304,50 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
           </p>
         )}
       </CollapsibleOverviewCard>
-      <TaskAssetScopeCard taskId={taskId} policy={task?.asset_scope_policy} />
-      <TaskLootExecCard taskId={taskId} enabled={task?.loot_exec_enabled} />
-      <TaskCredentialBudgetCard taskId={taskId} budget={task?.credential_attempt_budget} />
-      <TaskWorkerCountCard taskId={taskId} count={task?.worker_count} />
-      <TaskHoneypotCard taskId={taskId} />
-      <TaskRuntimeCard task={task} />
+      {/* 任务策略与运行配置（3.A：合并 7 张低频配置卡，默认折叠并在标题栏显示关键摘要） */}
+      <CollapsibleOverviewCard
+        title="任务策略与运行配置"
+        icon={<SlidersHorizontalIcon className="size-4 text-primary" />}
+        meta={
+          <span className="inline-flex flex-wrap items-center gap-1 font-normal">
+            <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+              并发 {task?.worker_count && task.worker_count > 0 ? task.worker_count : "默认"}
+            </Badge>
+            <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+              {scopePolicyLabel}
+            </Badge>
+            <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+              战果自动执行 {task?.loot_exec_enabled ? "开" : "关"}
+            </Badge>
+            {task?.credential_attempt_budget && task.credential_attempt_budget > 0 ? (
+              <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+                凭据预算 {task.credential_attempt_budget}
+              </Badge>
+            ) : null}
+          </span>
+        }
+        description={
+          showPolicies
+            ? "资产范围策略、战果自动执行、凭据尝试预算、并发 Worker 数、反蜜罐、运行时长与任务拦截规则。"
+            : "已收起 7 项运行策略与拦截规则配置，点击右侧「展开配置」按需调整。"
+        }
+        open={showPolicies}
+        onOpenChange={setShowPolicies}
+        openLabel="收起配置"
+        closedLabel="展开配置"
+      >
+        <div className="flex flex-col gap-3">
+          <TaskAssetScopeCard taskId={taskId} policy={task?.asset_scope_policy} />
+          <TaskLootExecCard taskId={taskId} enabled={task?.loot_exec_enabled} />
+          <TaskCredentialBudgetCard taskId={taskId} budget={task?.credential_attempt_budget} />
+          <TaskWorkerCountCard taskId={taskId} count={task?.worker_count} />
+          <TaskHoneypotCard taskId={taskId} />
+          <TaskRuntimeCard task={task} />
+          <TaskInterceptRulesCard taskId={taskId} />
+        </div>
+      </CollapsibleOverviewCard>
+      <TaskRelationsCard taskId={taskId} />
+      <ModelConfigPreview taskId={taskId} />
       <Collapsible open={showPlannerState} onOpenChange={setShowPlannerState}>
         <Card>
           <CardHeader>
@@ -1025,7 +1424,6 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
         </Card>
       </Collapsible>
       <ExplorationTrackingCard key={taskId} taskId={taskId} />
-      <TaskInterceptRulesCard taskId={taskId} />
       {coverage?.enabled && coverage.scope_rows > 0 && (
         <Card>
           <CardHeader>
@@ -1068,6 +1466,14 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
               （按模型统计{tokenTotals.calls > 0 ? `，共 ${tokenTotals.calls} 次调用` : ""}）
             </span>
           </CardTitle>
+          <CardAction>
+            <Button asChild size="sm" variant="outline">
+              <Link href={`/function/llm-records?task=${encodeURIComponent(taskId)}`}>
+                原始调用记录
+                <ArrowUpRightIcon data-icon="inline-end" />
+              </Link>
+            </Button>
+          </CardAction>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {tokenBudget > 0 && (
@@ -1283,273 +1689,6 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
           <p className="text-muted-foreground text-sm">暂无测试范围，添加后可作为资产覆盖度的分母。</p>
         )}
       </CollapsibleOverviewCard>
-      {/* Heartbeat */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <ActivityIcon className="size-4 text-blue-500" /> 心跳
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <div>
-            <div className="text-muted-foreground text-xs">引擎态</div>
-            <StatusBadge
-              domain="engine"
-              value={stats?.engine_mode ?? task?.engine_mode ?? "idle"}
-              dot
-              className="mt-1"
-            />
-          </div>
-          <div>
-            <div className="text-muted-foreground text-xs">运行中 Worker</div>
-            <div className="mt-1 font-semibold text-lg tabular-nums">{running.length}</div>
-          </div>
-          <div>
-            <div className="text-muted-foreground text-xs">最近活动</div>
-            <div className="mt-1 inline-flex items-center gap-1 text-sm">
-              <ClockIcon className="size-3.5" />
-              {task?.last_activity ? new Date(task.last_activity).toLocaleTimeString("zh-CN") : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground text-xs">
-              目标 {task?.goals_met ?? 0}/{task?.goals_total ?? 0}
-            </div>
-            <Progress value={goalsPct} className="mt-2" />
-          </div>
-          {task?.completed_unix && task.completed_unix > 0 ? (
-            <div>
-              <div className="text-muted-foreground text-xs">完成时间</div>
-              <div className="mt-1 inline-flex items-center gap-1 text-sm">
-                <ClockIcon className="size-3.5" />
-                {new Date(task.completed_unix * 1000).toLocaleString("zh-CN")}
-              </div>
-            </div>
-          ) : null}
-          {validationTotal > 0 && (
-            <div className="col-span-2 border-t pt-2 text-xs sm:col-span-4">
-              <span className="text-muted-foreground">自动打法指纹验证（独立配额，不占探索上限）：</span>
-              运行中 <strong className="tabular-nums">{validationRunning}</strong>
-              {validationCap > 0 ? ` / 上限 ${validationCap}` : ""} · 待验证{" "}
-              <strong className="tabular-nums">{validationQueued}</strong> · 已结束{" "}
-              <strong className="tabular-nums">{validationDone}</strong> · 共{" "}
-              <strong className="tabular-nums">{validationTotal}</strong>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Work set */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <TargetIcon className="size-4" /> 进行中意图
-              {running.length > 0 && (
-                <span className="font-normal text-muted-foreground text-xs">（{running.length}）</span>
-              )}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {runningPager.pageItems.map((i) => (
-              <div key={i.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge domain="intent" value={i.state} />
-                <span className="shrink-0 font-mono text-muted-foreground text-xs">#{i.id}</span>
-                <span className="min-w-0 flex-1 truncate">{nodeSummary(i) || "(无摘要)"}</span>
-              </div>
-            ))}
-            {running.length === 0 && <p className="text-muted-foreground text-sm">暂无进行中意图</p>}
-            <TablePagination
-              {...runningPager.paginationProps}
-              compactNumbers
-              summaryLabel={`共 ${running.length} 条`}
-            />
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <AlertTriangleIcon className="size-4 text-amber-500" /> 需要关注
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2 text-sm">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <div className="font-semibold text-2xl text-red-600 tabular-nums">{totalFindings}</div>
-                <div className="text-muted-foreground text-xs">确认漏洞</div>
-              </div>
-              <div>
-                <div className="font-semibold text-2xl text-blue-600 tabular-nums">{totalRunning}</div>
-                <div className="text-muted-foreground text-xs">执行中</div>
-              </div>
-              <div>
-                <div className="font-semibold text-2xl tabular-nums">{totalOpen}</div>
-                <div className="text-muted-foreground text-xs">frontier 待领</div>
-              </div>
-              <div>
-                <div className="font-semibold text-2xl text-red-600 tabular-nums">
-                  {totalBlocked + totalExhausted + totalStopped + totalNoOutput}
-                </div>
-                <div className="text-muted-foreground text-xs">异常/中断意图</div>
-              </div>
-            </div>
-            {(totalBlocked > 0 || totalExhausted > 0 || totalStopped > 0 || totalNoOutput > 0) && (
-              <div className="border-t pt-2 text-muted-foreground text-xs">
-                出错 {totalBlocked} · 耗尽 {totalExhausted} · 停止 {totalStopped} · 无产出 {totalNoOutput}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <BugIcon className="size-4 text-red-500" /> 最近发现
-              {totalFindings > 0 && (
-                <span className="font-normal text-muted-foreground text-xs">（{totalFindings}）</span>
-              )}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {findingsPager.pageItems.map((f) => (
-              <div key={f.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge domain="severity" value={f.severity} dot />
-                <span className="min-w-0 flex-1 truncate">{f.summary}</span>
-              </div>
-            ))}
-            {totalFindings === 0 && <p className="text-muted-foreground text-sm">暂无发现</p>}
-            <TablePagination
-              {...findingsPager.paginationProps}
-              compactNumbers
-              summaryLabel={`共 ${totalFindings} 条`}
-            />
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* 依赖阻塞：open 但 strict 前置仍活跃。它不是执行失败，不能和下面的
-          state=blocked（出错/被拦）混为一谈；planner 会被看门狗唤醒解阻。 */}
-      {blockedByDeps.length > 0 && (
-        <Card className="border-amber-500/30">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <ClockIcon className="size-4 text-amber-500" /> 依赖阻塞意图
-              <span className="font-normal text-muted-foreground text-xs">
-                （共 {totalBlockedByDeps} 条，等待前置产出）
-              </span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {blockedByDepsPager.pageItems.map((i) => (
-              <div key={i.intent_id} className="rounded-md border border-amber-500/20 bg-amber-500/5 px-3 py-2">
-                <div className="flex items-center gap-2">
-                  <span className="shrink-0 font-mono text-xs text-muted-foreground">#{i.intent_id}</span>
-                  <span className="min-w-0 flex-1 truncate text-sm">{i.summary || "(无摘要)"}</span>
-                </div>
-                <div className="mt-1 text-muted-foreground text-xs">
-                  前置：{i.blockers?.length ? i.blockers.map((b) => `#${b.id} ${b.state}`).join("、") : "未知"}
-                  {i.depends_on?.length ? `（共 ${i.depends_on.length} 条依赖）` : ""}
-                </div>
-              </div>
-            ))}
-            <TablePagination {...blockedByDepsPager.paginationProps} />
-            {totalBlockedByDeps > blockedByDeps.length && (
-              <p className="text-muted-foreground text-xs">
-                统计接口仅返回前 {blockedByDeps.length} 条依赖阻塞样本；其余等 planner 处理后刷新。
-              </p>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Blocked intents — 出错/被拦(如 LLM 网络问题)的意图，可一键重跑：置回 open，
-          worker 会重新认领、从头再跑（已写回图谱的数据保留）；任务若已终态/暂停会自动复活。 */}
-      {blocked.length > 0 && (
-        <Card className="border-red-500/30">
-          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <AlertTriangleIcon className="size-4 text-red-500" /> 被拦/出错意图
-              <span className="font-normal text-muted-foreground text-xs">（共 {blocked.length} 条，可重跑）</span>
-            </CardTitle>
-            <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
-              <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
-              全部重跑
-            </Button>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {blockedPager.pageItems.map((i) => (
-              <div key={i.id} className="flex items-center gap-2 text-sm">
-                <StatusBadge domain="intent" value={i.state} />
-                <span className="shrink-0 font-mono text-muted-foreground text-xs">#{i.id}</span>
-                <span className="min-w-0 flex-1 truncate">{nodeSummary(i) || "(无摘要)"}</span>
-                {i.blocked_reason && (
-                  <Badge variant="outline" className="shrink-0 text-[10px]">
-                    {i.blocked_reason}
-                  </Badge>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 shrink-0 px-2 text-xs"
-                  disabled={rerunning.has(i.id)}
-                  onClick={() => void rerunOne(i.id)}
-                >
-                  <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
-                  重跑
-                </Button>
-              </div>
-            ))}
-            <TablePagination {...blockedPager.paginationProps} />
-          </CardContent>
-        </Card>
-      )}
-
-      {/* 任务执行结束不等于证明一定有效：已达成目标如果还有待复核/历史版本未知的
-          证明，必须在终态页明确说出来，不能让“done”吞掉复核缺口。 */}
-      {taskIsTerminal(task?.status ?? "") &&
-        goals.some((g) => (g.proof_review?.needs_review ?? 0) > 0 || (g.proof_review?.history_unknown ?? 0) > 0) && (
-          <Card className="border-amber-500/40">
-            <CardHeader className="space-y-0">
-              <CardTitle className="flex items-center gap-2 text-sm">
-                <AlertTriangleIcon className="size-4 text-amber-500" />
-                任务执行已结束，但目标证明仍需复核
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-muted-foreground text-xs">
-                已达成目标中有 {goals.reduce((n, g) => n + (g.proof_review?.needs_review ?? 0), 0)} 条证明待复核
-                {goals.some((g) => (g.proof_review?.history_unknown ?? 0) > 0) &&
-                  `，其中 ${goals.reduce((n, g) => n + (g.proof_review?.history_unknown ?? 0), 0)} 条历史版本未知`}
-                。请展开「目标管理」逐条核对，不要把任务结束等同于证据仍有效。
-              </p>
-            </CardContent>
-          </Card>
-        )}
-
-      {/* 终态但仍有未执行意图：任务因目标达成/收束而结束，frontier 里却留着从未跑过的
-          方向（规划者已停跑，没人再领）。明确解释状态 + 一键继续运行。 */}
-      {taskIsTerminal(task?.status ?? "") && open.length > 0 && (
-        <Card className="border-amber-500/40">
-          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <AlertTriangleIcon className="size-4 text-amber-500" />
-              任务执行已结束，但仍有 {open.length} 条意图从未执行
-            </CardTitle>
-            <Button size="sm" disabled={resuming} onClick={() => void resumeTerminal()}>
-              <PlayIcon className={`size-3.5 ${resuming ? "animate-pulse" : ""}`} />
-              继续运行
-            </Button>
-          </CardHeader>
-          <CardContent>
-            <p className="text-muted-foreground text-xs">
-              这些方向还在 frontier 里：点「继续运行」让 worker
-              重新领取执行（已写回图谱的事实与漏洞保留）；跑完、frontier 抽干后任务会再次收束。
-            </p>
-          </CardContent>
-        </Card>
-      )}
-
       {/* Stat cards */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
         <StatCard label="待领意图" value={totalOpen} icon={ShieldCheckIcon} sub="可领（前置已满足）" />

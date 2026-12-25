@@ -1,5 +1,9 @@
 "use client";
 
+import * as React from "react";
+
+import Link from "next/link";
+
 import {
   ArrowUpIcon,
   ChevronDownIcon,
@@ -7,11 +11,13 @@ import {
   ClockIcon,
   FileJsonIcon,
   FileTextIcon,
+  GitBranchIcon,
   Loader2Icon,
   PaperclipIcon,
   PlusIcon,
   RotateCcwIcon,
   RotateCwIcon,
+  SearchIcon,
   SquareIcon,
   Trash2Icon,
   WifiOffIcon,
@@ -38,6 +44,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
@@ -100,6 +107,14 @@ function mainComposerCopy(
 // resolutionLabel names the LLM a session runs on. The badge shows this alone and
 // keeps the model id in its tooltip. Env-backed configs can arrive without a name,
 // so fall back to the model id rather than rendering an empty badge.
+
+function isWorkerIssueStatus(st?: string): boolean {
+  return st === "blocked" || st === "exhausted" || st === "stopped" || st === "no_output" || st === "paused";
+}
+
+function isWorkerDoneStatus(st?: string): boolean {
+  return st === "done" || st === "negative" || st === "race_lost";
+}
 
 export function SessionsTab({ taskId }: { taskId: string }) {
   const {
@@ -191,6 +206,34 @@ export function SessionsTab({ taskId }: { taskId: string }) {
   } = useSessionsState(taskId);
 
   const mainCopy = mainComposerCopy(mainBusy, mainSteerBlocked, mainRunningSeg, active.seg ?? 0, isBtwCommand(input));
+
+  // P2：左侧 Worker 会话快速搜索与状态筛选（长任务数十条意图时快速定位活跃/异常 Worker）。
+  const [workerSearch, setWorkerSearch] = React.useState("");
+  const [workerFilter, setWorkerFilter] = React.useState<"all" | "running" | "issue" | "done">("all");
+  const workerFilterCounts = React.useMemo(() => {
+    let runningN = 0;
+    let issueN = 0;
+    let doneN = 0;
+    for (const w of grouped.worker) {
+      if (w.status === "running" || w.live) runningN++;
+      else if (isWorkerIssueStatus(w.status)) issueN++;
+      else if (isWorkerDoneStatus(w.status)) doneN++;
+    }
+    return { all: grouped.worker.length, running: runningN, issue: issueN, done: doneN };
+  }, [grouped.worker]);
+  const filteredWorkers = React.useMemo(() => {
+    const q = workerSearch.trim().toLowerCase();
+    return grouped.worker.filter((w) => {
+      if (workerFilter === "running" && !(w.status === "running" || w.live)) return false;
+      if (workerFilter === "issue" && !isWorkerIssueStatus(w.status)) return false;
+      if (workerFilter === "done" && !isWorkerDoneStatus(w.status)) return false;
+      if (!q) return true;
+      const meta = sessionMeta.get(w.intent_id ?? "");
+      const title = (meta?.title ?? w.title ?? "").toLowerCase();
+      const num = String(sessionWorkerNo(w));
+      return title.includes(q) || num.includes(q) || (w.intent_id ?? "").toLowerCase().includes(q);
+    });
+  }, [grouped.worker, workerFilter, workerSearch, sessionMeta]);
 
   // 会话导出：把当前已加载的会话（Markdown 可读版 / JSON 原样）落盘。
   // 用当前页的 activity，而不是再向后端要一份——所见即所得，也不会把未加载的更早历史
@@ -388,7 +431,56 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                         </button>
                       )}
                     </div>
-                    {items.map((s) => {
+                    {role === "worker" && grouped.worker.length > 0 && (
+                      <div className="mb-1.5 flex flex-col gap-1.5 px-1">
+                        <div className="relative">
+                          <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-muted-foreground" />
+                          <Input
+                            value={workerSearch}
+                            onChange={(e) => setWorkerSearch(e.target.value)}
+                            placeholder="搜 Worker #id / 摘要"
+                            aria-label="搜索 Worker 会话"
+                            className="h-7 pr-6 pl-6 text-xs"
+                          />
+                          {workerSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setWorkerSearch("")}
+                              aria-label="清空搜索"
+                              className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                            >
+                              <XIcon className="size-3" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(
+                            [
+                              { key: "all", label: "全部", n: workerFilterCounts.all },
+                              { key: "running", label: "运行中", n: workerFilterCounts.running },
+                              { key: "issue", label: "异常", n: workerFilterCounts.issue },
+                              { key: "done", label: "已完成", n: workerFilterCounts.done },
+                            ] as const
+                          ).map((chip) => (
+                            <button
+                              key={chip.key}
+                              type="button"
+                              onClick={() => setWorkerFilter(chip.key)}
+                              aria-pressed={workerFilter === chip.key}
+                              className={cn(
+                                "rounded px-1.5 py-0.5 text-[10px] transition-colors",
+                                workerFilter === chip.key
+                                  ? "bg-primary text-primary-foreground"
+                                  : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground",
+                              )}
+                            >
+                              {chip.label} {chip.n}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(role === "worker" ? filteredWorkers : items).map((s) => {
                       const meta = s.role === "worker" ? sessionMeta.get(s.intent_id ?? "") : undefined;
                       return (
                         <SessionItem
@@ -421,6 +513,23 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                         />
                       );
                     })}
+                    {role === "worker" && filteredWorkers.length === 0 && (
+                      <div className="px-2 py-2 text-center text-muted-foreground text-xs">
+                        无匹配的 Worker
+                        {(workerSearch || workerFilter !== "all") && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWorkerSearch("");
+                              setWorkerFilter("all");
+                            }}
+                            className="ml-1.5 text-primary underline underline-offset-2"
+                          >
+                            重置筛选
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {role === "worker" && intentsHasMore && (
                       <button
                         type="button"
@@ -474,6 +583,22 @@ export function SessionsTab({ taskId }: { taskId: string }) {
                 );
               })()}
               <SideQuestionButton side={side} />
+              {active.role === "worker" && active.intent_id && (
+                <Button
+                  asChild
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  title="在探索链路中定位该意图"
+                >
+                  <Link
+                    href={`/function/tasks/detail?id=${encodeURIComponent(taskId)}&tab=graph&node=${encodeURIComponent(active.intent_id)}`}
+                    aria-label="在探索链路中定位该意图"
+                  >
+                    <GitBranchIcon className="size-3.5" />
+                  </Link>
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="ghost"

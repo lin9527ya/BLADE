@@ -56,10 +56,10 @@ function targetText(it: LootItem): string {
   return [it.host, it.where, it.category, it.exposure].filter(Boolean).join(" · ") || "—";
 }
 
-export function LootLedgerSection({ initialKind }: { initialKind?: string }) {
+export function LootLedgerSection({ initialKind, initialTask }: { initialKind?: string; initialTask?: string }) {
   const [kind, setKind] = React.useState(initialKind && KIND_LABEL[initialKind] ? initialKind : "all");
   const [state, setState] = React.useState("");
-  const [task, setTask] = React.useState("");
+  const [task, setTask] = React.useState(initialTask ?? "");
   const [company, setCompany] = React.useState(0);
   const [campaign, setCampaign] = React.useState(0);
   const [page, setPage] = React.useState(1);
@@ -76,6 +76,13 @@ export function LootLedgerSection({ initialKind }: { initialKind?: string }) {
       setPage(1);
     }
   }, [initialKind]);
+
+  React.useEffect(() => {
+    if (initialTask !== undefined) {
+      setTask(initialTask);
+      setPage(1);
+    }
+  }, [initialTask]);
 
   React.useEffect(() => {
     void api

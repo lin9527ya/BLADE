@@ -20,6 +20,7 @@ import type {
   TaskNode,
   TaskPlannerState,
   TaskScopeRow,
+  WorkerSlot,
 } from "@/lib/types";
 
 // 总览页签的状态与取数：任务/统计/意图/令牌/目标/约束/覆盖等。
@@ -30,6 +31,7 @@ export function useOverviewState(taskId: string, sseConnected = false) {
   const [intents, setIntents] = React.useState<TaskNode[]>([]);
   const [findings, setFindings] = React.useState<Finding[]>([]);
   const [plannerState, setPlannerState] = React.useState<TaskPlannerState | null>(null);
+  const [workerSlots, setWorkerSlots] = React.useState<WorkerSlot[]>([]);
   const [coverage, setCoverage] = React.useState<{
     enabled: boolean;
     scope_rows: number;
@@ -532,6 +534,14 @@ export function useOverviewState(taskId: string, sseConnected = false) {
             .catch(() => {
               // Planner state is optional read-only metadata.
             });
+          api
+            .taskWorkerSlots(taskId)
+            .then((ws) => {
+              if (alive()) setWorkerSlots(ws.slots);
+            })
+            .catch(() => {
+              // Worker slots are optional live telemetry.
+            });
         } finally {
           loading = false;
         }
@@ -573,6 +583,7 @@ export function useOverviewState(taskId: string, sseConnected = false) {
     findings,
     setFindings,
     plannerState,
+    workerSlots,
     coverage,
     setCoverage,
     rerunning,

@@ -986,6 +986,22 @@ export interface TaskPlannerState {
   updated_at?: string;
 }
 
+export interface WorkerSlot {
+  slot: number;
+  name: string;
+  session: string;
+  state: string;
+  intent_id?: string;
+  summary?: string;
+  started_at?: string;
+  last_activity?: string;
+}
+
+export interface WorkerSlotsResponse {
+  slots: WorkerSlot[];
+  count: number;
+}
+
 // 播报板一页:按创建顺序分页的节点 + 这一页涉及的边 + 边另一端的节点(refs,按 id 索引),
 // 这样每条播报都能说清「从哪来、产出了什么」,而不用把整张图拉下来。
 export interface ExplorationNodePage {

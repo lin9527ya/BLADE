@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
 
 import { ServerCog as ServerCogIcon } from "lucide-react";
 
@@ -35,6 +36,8 @@ export const OPS_SECTIONS = [
 export type OpsSectionId = (typeof OPS_SECTIONS)[number]["id"];
 
 function OpsWorkbenchInner({ initialSection }: { initialSection?: OpsSectionId }) {
+  const searchParams = useSearchParams();
+  const taskParam = searchParams.get("task") ?? "";
   const [active, setActive] = useWorkbenchTab({
     sections: OPS_SECTIONS,
     initialSection,
@@ -54,7 +57,7 @@ function OpsWorkbenchInner({ initialSection }: { initialSection?: OpsSectionId }
       {active === "diagnostics" && <DiagnosticsPanel />}
       {active === "logs" && <LogsPanel />}
       {active === "storage" && <StoragePanel />}
-      {active === "llm-records" && <LLMRecordsPanel />}
+      {active === "llm-records" && <LLMRecordsPanel initialTaskId={taskParam} />}
     </WorkbenchShell>
   );
 }
