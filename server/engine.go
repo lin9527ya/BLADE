@@ -2308,11 +2308,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// 不是 running，那条 CAS 必然失败并打出误导性的"落库失败"日志。
 	if errors.Is(workCause, agent.AbortRaceLost) {
 		e.detachWork(intent.ID, runHandle)
+		_, _ = store.RetireMidRunHintsForIntent(intent.ID)
 		log.Printf("[worker %s] task %s 意图 #%d 赛马落败，运行已停止", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
 	action, completeWork := e.detachWork(intent.ID, runHandle)
+	_, _ = store.RetireMidRunHintsForIntent(intent.ID)
 	// A caller may stop waiting and release its in-memory reservation before the
 	// agent honors cancellation. The named context cause remains authoritative and
 	// still settles the stopped run into a recoverable state.

@@ -105,9 +105,13 @@ func SeedPlaybookValidationIntents(ts *db.ExplorationStore, as *db.AssetStore, t
 	}
 	seeded := make([]PlaybookValidationSeed, 0, len(candidates))
 	maxPerTask := playbookAutoValidationMaxPerTask()
+	selfTaskID := strconv.FormatInt(taskID, 10)
 	for _, c := range candidates {
 		if c.ID <= 0 || len(c.AssetIDs) == 0 {
 			continue
+		}
+		if strings.TrimSpace(c.SourceTaskID) == selfTaskID {
+			continue // 本任务刚沉淀出的打法/技巧卡片，不再回灌给本任务自动重测
 		}
 		if _, ok := existing[c.ID]; ok {
 			continue // 本任务已自动触发过（含已结束/已删除），不重复播种

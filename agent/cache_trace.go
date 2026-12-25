@@ -48,6 +48,40 @@ func cachePartOf(raw json.RawMessage) cachePart {
 	return cachePart{Bytes: len(raw), SHA256: hex.EncodeToString(sum[:])}
 }
 
+// stripCacheControl recursively removes ephemeral "cache_control" markers from
+// decoded JSON values. Anthropic prompt caching rolls cache_control forward on
+// the trailing messages every turn; stripping it before hashing prevents false
+// history_rewritten CACHE_BREAK alarms while preserving real content-mutation checks.
+func stripCacheControl(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		delete(x, "cache_control")
+		for k, child := range x {
+			x[k] = stripCacheControl(child)
+		}
+		return x
+	case []any:
+		for i, child := range x {
+			x[i] = stripCacheControl(child)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func cacheMessagePartOf(raw json.RawMessage) cachePart {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if len(raw) > 0 && decoder.Decode(&value) == nil {
+		value = stripCacheControl(value)
+		raw, _ = json.Marshal(value)
+	}
+	sum := sha256.Sum256(raw)
+	return cachePart{Bytes: len(raw), SHA256: hex.EncodeToString(sum[:])}
+}
+
 func requestCacheSignature(raw string) (cacheSignature, error) {
 	var req struct {
 		Model        string            `json:"model"`
@@ -94,7 +128,7 @@ func requestCacheSignature(raw string) (cacheSignature, error) {
 	out.SystemStatic = systemStaticPartOf(req.System, out.System)
 	out.Tools = cachePartOf(req.Tools)
 	for _, msg := range req.Messages {
-		out.Messages = append(out.Messages, cachePartOf(msg))
+		out.Messages = append(out.Messages, cacheMessagePartOf(msg))
 	}
 	// 断点只报标准结构位置，不遍历自定义工具入参或输出原文。
 	for _, section := range []struct {

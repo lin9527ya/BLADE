@@ -376,3 +376,58 @@ func TestSeedPlaybookValidationIntentsPerTaskCap(t *testing.T) {
 		t.Fatalf("validation states=%v err=%v", states, err)
 	}
 }
+
+// TestSeedPlaybookValidationIntentsSkipsSelfAuthoredCards：本任务刚沉淀出的打法/技巧
+// 卡片（source_task_id == 当前 taskID）不得再回灌给本任务自动重测；来自其他任务的同指纹
+// 卡片仍正常自动播种。
+func TestSeedPlaybookValidationIntentsSkipsSelfAuthoredCards(t *testing.T) {
+	d := testDB(t)
+	as := d.Assets()
+	task, err := d.CreateTaskWithOptions("playbook self-echo guard", "skip self authored cards", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID, expID := task.ID, task.ExplorationID
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM attack_playbooks WHERE title LIKE 'test-playbook-selfecho%'`)
+		_, _ = d.Exec(`DELETE FROM assets WHERE domain LIKE '%pb-selfecho.example%' OR url LIKE '%pb-selfecho.example%'`)
+		_ = d.DeleteTask(taskID)
+		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+		d.Close()
+	})
+	if _, err := as.AddAgentScope(taskID, "root_domain", "pb-selfecho.example", "test scope", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+		URL: "https://www.pb-selfecho.example/", Technologies: []string{"Flask", "selfechotech"},
+		FaviconMMH3: "-selfecho-99", PageTitle: "SelfEcho Fixture", TaskID: taskID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fp := db.PlaybookFingerprint{Technologies: []string{"flask", "selfechotech"}, FaviconMMH3: "-selfecho-99", ServiceName: "https", Port: 443}
+	selfCard, _, err := as.UpsertPlaybook(db.Playbook{
+		Fingerprint: fp, TechniqueKey: "selfecho-same-task-card",
+		Title: "test-playbook-selfecho same-task", Steps: "step 1", Evidence: "ev 1",
+		Confidence: db.ConfidenceHigh, SourceTaskID: fmt.Sprint(taskID),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCard, _, err := as.UpsertPlaybook(db.Playbook{
+		Fingerprint: fp, TechniqueKey: "selfecho-other-task-card",
+		Title: "test-playbook-selfecho other-task", Steps: "step 2", Evidence: "ev 2",
+		Confidence: db.ConfidenceHigh, SourceTaskID: fmt.Sprint(taskID + 99999),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st := d.Exploration(expID)
+	seeded, err := SeedPlaybookValidationIntents(st, as, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seeded) != 1 || seeded[0].PlaybookID != otherCard.ID || !seeded[0].Created {
+		t.Fatalf("expected only other-task card #%d to seed (skipping self card #%d), got %+v", otherCard.ID, selfCard.ID, seeded)
+	}
+}

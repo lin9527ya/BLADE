@@ -207,3 +207,26 @@ VALUES($1,'hint',$2,$3,'active',$4) RETURNING id`,
 	}
 	return id, true, nil
 }
+
+// RetireMidRunHintsForIntent marks active mid-run check-in hints targeting
+// intentID as consumed once that worker either finishes or produces a real
+// yield, preventing stale check-in advisories from cluttering the blackboard.
+// Human hints and other hint sources are never touched.
+func (s *ExplorationStore) RetireMidRunHintsForIntent(intentID int64) (int64, error) {
+	if s == nil || s.db == nil || intentID <= 0 {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='consumed', updated_at=now()
+WHERE exploration_id=$1
+  AND kind='hint'
+  AND state='active'
+  AND payload->>'source'=$2
+  AND payload->'target_intent_ids' @> to_jsonb($3::bigint)`,
+		s.expID, HintSourceMidRunCheck, intentID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}

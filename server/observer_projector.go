@@ -26,7 +26,7 @@ const (
 	observerFallbackInterval    = 20 * time.Second
 	observerWakeDebounce        = 150 * time.Millisecond
 	observerDefaultCooldown     = 20 * time.Second
-	observerMidRunCheckStep     = 14
+	observerMidRunCheckStep     = 22
 	observerMidRunCheckMaxCount = 2
 	observerDeterministicStream = "deterministic_observer"
 	observerLLMStream           = "llm_projector"
@@ -273,6 +273,7 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 		if yields > entry.lastYields {
 			entry.midRunCheckCount = 0
 			entry.lastMidRunCheckCalls = sig.ToolResults
+			_, _ = t.Store.RetireMidRunHintsForIntent(intentID)
 		}
 		entry.lastYields = yields
 		entry.lastMaxCmd = sig.MaxSameCommand
@@ -397,7 +398,7 @@ func shouldEmitMidRunCheck(toolResults, yields int, entry *observerIntentState) 
 }
 
 // maybeEmitMidRunCheck wakes the event-driven Planner with a low-noise advisory
-// (at most 2 times per zero-yield intent, at >=14 and >=28 tool calls) when a
+// (at most 2 times per zero-yield intent, at >=22 and >=44 tool calls) when a
 // running worker is not repeating commands (so stagnation does not fire) and
 // has no active background execution yet has produced zero yields.
 //

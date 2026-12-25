@@ -256,3 +256,51 @@ func TestCacheStickinessProbeVerdicts(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefixGuardIgnoresRollingAnthropicCacheControlMarkers(t *testing.T) {
+	guard := NewPrefixGuard(nil)
+	sys := []map[string]any{{"type": "text", "text": "static system", "cache_control": map[string]any{"type": "ephemeral"}}}
+	tools := []map[string]any{{"name": "Bash", "input_schema": map[string]any{"type": "object"}}}
+
+	// Turn 1: cache_control on messages[1] (last user block).
+	msgs1 := []map[string]any{
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 1"}}},
+		{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "reply 1"}}},
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 2", "cache_control": map[string]any{"type": "ephemeral"}}}},
+	}
+	r1, b1 := makeGuardReq(t, "exp14-worker-i1", map[string]any{"model": "deepseek-v4.1-flash", "system": sys, "tools": tools, "messages": msgs1})
+	c1 := guard.InspectRequest(r1, b1)
+	if c1 == nil || c1.BreakCause != "" {
+		t.Fatalf("turn 1 should not report break: %+v", c1)
+	}
+
+	// Turn 2: Anthropic rolling cache_control moves from messages[2] to messages[4]; content is strictly append-only.
+	msgs2 := []map[string]any{
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 1"}}},
+		{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "reply 1"}}},
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 2"}}},
+		{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "reply 2"}}},
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 3", "cache_control": map[string]any{"type": "ephemeral"}}}},
+	}
+	r2, b2 := makeGuardReq(t, "exp14-worker-i1", map[string]any{"model": "deepseek-v4.1-flash", "system": sys, "tools": tools, "messages": msgs2})
+	c2 := guard.InspectRequest(r2, b2)
+	if c2 == nil || !c2.LocalPrefixIntact || c2.BreakCause != "" {
+		t.Fatalf("rolling cache_control must NOT trigger false CACHE_BREAK, got %+v", c2)
+	}
+
+	// Turn 3: genuine text mutation in messages[2] MUST still fire history_rewritten.
+	msgs3 := []map[string]any{
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 1"}}},
+		{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "reply 1"}}},
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 2 MUTATED"}}},
+		{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "reply 2"}}},
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 3"}}},
+		{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "reply 3"}}},
+		{"role": "user", "content": []map[string]any{{"type": "text", "text": "turn 4", "cache_control": map[string]any{"type": "ephemeral"}}}},
+	}
+	r3, b3 := makeGuardReq(t, "exp14-worker-i1", map[string]any{"model": "deepseek-v4.1-flash", "system": sys, "tools": tools, "messages": msgs3})
+	c3 := guard.InspectRequest(r3, b3)
+	if c3 == nil || c3.BreakCause != "history_rewritten" {
+		t.Fatalf("real message content mutation must still trigger history_rewritten, got %+v", c3)
+	}
+}

@@ -97,8 +97,8 @@ func (s *ExplorationStore) PlaybookValidationIntentIDs() (map[int64]int64, error
 	rows, err := s.db.Query(`SELECT id, COALESCE(payload->>'playbook_id','')
 FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent'
-  AND COALESCE(payload->>'intent_kind','')=$2
-ORDER BY id`, s.expID, IntentKindPlaybookValidation)
+  AND COALESCE(payload->>'playbook_id','') <> ''
+ORDER BY id`, s.expID)
 	if err != nil {
 		return nil, err
 	}
