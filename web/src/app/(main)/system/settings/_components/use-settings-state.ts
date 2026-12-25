@@ -165,6 +165,13 @@ export function useSettingsState(initialSection?: SectionId) {
     false,
   );
   const [savingStagnationAutoConclude, setSavingStagnationAutoConclude] = React.useState(false);
+  const [plannerAutoContextReset, setPlannerAutoContextReset] = useSettingsField(
+    drafts,
+    "plannerAutoContextReset",
+    ["planner_auto_context_reset"],
+    true,
+  );
+  const [savingPlannerAutoContextReset, setSavingPlannerAutoContextReset] = React.useState(false);
   const [oastEnabled, setOastEnabled] = useSettingsField(drafts, "oastEnabled", ["oast_enabled"], false);
   const [oastTokenSet, setOastTokenSet] = React.useState(false);
   const [oastTokenInput, setOastTokenInput] = useSettingsField(drafts, "oastTokenInput", ["oast_token"], "", true);
@@ -463,6 +470,7 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("retestTriadGateMode", s.retest_triad_gate_mode === "block" ? "block" : "warn", ticket);
       drafts.applyField("hostileAutoFreeze", !!s.hostile_target_auto_freeze, ticket);
       drafts.applyField("stagnationAutoConclude", !!s.stagnation_auto_conclude, ticket);
+      drafts.applyField("plannerAutoContextReset", s.planner_auto_context_reset !== false, ticket);
       drafts.applyField("oastEnabled", !!s.oast_enabled, ticket);
       if (applyReadonly) setOastTokenSet(!!s.oast_token_set);
       drafts.applyField("oastDomain", s.oast_domain || "requestrepo.com", ticket);
@@ -1215,6 +1223,24 @@ export function useSettingsState(initialSection?: SectionId) {
       .finally(() => setSavingStagnationAutoConclude(false));
   };
 
+  const togglePlannerAutoContextReset = (v: boolean) => {
+    setPlannerAutoContextReset(v);
+    setSavingPlannerAutoContextReset(true);
+    saveSettings({ planner_auto_context_reset: v })
+      .then(() => {
+        toast.success(
+          v
+            ? "已开启 Planner 持续偏航自动清空上下文（仅清旧热历史，保持静态前缀缓存亲和与待办/图谱）"
+            : "已关闭 Planner 自动清空上下文（最大化延续热会话缓存，必要时仍可手动清空）",
+        );
+      })
+      .catch((e) => {
+        setPlannerAutoContextReset(!v);
+        toast.error(`保存失败：${(e as Error).message}`);
+      })
+      .finally(() => setSavingPlannerAutoContextReset(false));
+  };
+
   const saveRetestTriadGateMode = (v: "warn" | "block") => {
     const prev = retestTriadGateMode;
     setRetestTriadGateMode(v);
@@ -1775,6 +1801,9 @@ export function useSettingsState(initialSection?: SectionId) {
     stagnationAutoConclude,
     savingStagnationAutoConclude,
     toggleStagnationAutoConclude,
+    plannerAutoContextReset,
+    savingPlannerAutoContextReset,
+    togglePlannerAutoContextReset,
     oastEnabled,
     oastTokenSet,
     noiseLevel,

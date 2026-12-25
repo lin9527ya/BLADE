@@ -394,3 +394,65 @@ VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ
 		}
 	}
 }
+
+func TestCrossLoopAdvisorySteerArbitration(t *testing.T) {
+	e := NewEngine(nil)
+	const intentA int64 = 101
+	const intentB int64 = 102
+	e.workMu.Lock()
+	e.work[intentA] = &workExecution{taskID: 1, cancel: func(error) {}, done: make(chan error)}
+	e.work[intentB] = &workExecution{taskID: 1, cancel: func(error) {}, done: make(chan error)}
+	e.workMu.Unlock()
+
+	// 1. First advisory steer on intentA succeeds.
+	sent, err := e.SteerWorkAdvisory(intentA, "observer_stagnation", "stagnation reminder #1")
+	if err != nil || !sent {
+		t.Fatalf("expected first advisory steer to send, got sent=%v err=%v", sent, err)
+	}
+
+	// 2. Immediate advisory steer from a different automatic loop on the same intent is throttled.
+	beforeThrottled := advisorySteerThrottledTotal.Load()
+	sent, err = e.SteerWorkAdvisory(intentA, "observer_breakthrough", "breakthrough broadcast")
+	if err != nil || sent {
+		t.Fatalf("expected second cross-loop advisory steer within cooldown to be throttled, got sent=%v err=%v", sent, err)
+	}
+	if advisorySteerThrottledTotal.Load() <= beforeThrottled {
+		t.Fatal("expected advisorySteerThrottledTotal counter to increment")
+	}
+
+	// 3. Another running intent has an independent cooldown and receives its advisory steer.
+	sent, err = e.SteerWorkAdvisory(intentB, "hint:escalation", "escalation advisory for intentB")
+	if err != nil || !sent {
+		t.Fatalf("expected independent intentB advisory steer to send, got sent=%v err=%v", sent, err)
+	}
+
+	// 4. Urgent steers (Planner/hostile/TMS SteerWork & operator SteerWorkHuman) bypass the advisory cooldown.
+	if err := e.SteerWork(intentA, "urgent hostile canary alert"); err != nil {
+		t.Fatalf("urgent SteerWork must bypass advisory cooldown: %v", err)
+	}
+	if err := e.SteerWorkHuman(intentA, "operator immediate instruction"); err != nil {
+		t.Fatalf("urgent SteerWorkHuman must bypass advisory cooldown: %v", err)
+	}
+
+	// Verify exact FIFO delivery order on intentA: advisory #1 -> urgent planner -> urgent human (throttled #2 absent).
+	m1, ok1 := e.drainSteer(intentA)
+	m2, ok2 := e.drainSteer(intentA)
+	m3, ok3 := e.drainSteer(intentA)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected 3 delivered messages on intentA, got ok=(%v,%v,%v)", ok1, ok2, ok3)
+	}
+	if m1.text != "stagnation reminder #1" || m2.text != "urgent hostile canary alert" || m3.text != "operator immediate instruction" || m3.from != steerFromHuman {
+		t.Fatalf("unexpected FIFO steer messages: m1=%+v m2=%+v m3=%+v", m1, m2, m3)
+	}
+	if extra, ok := e.drainSteer(intentA); ok {
+		t.Fatalf("expected no extra throttled message on intentA, got %+v", extra)
+	}
+
+	// 5. After cooldown expires, advisory steers resume cleanly.
+	e.advisorySteerCooldown = 15 * time.Millisecond
+	time.Sleep(25 * time.Millisecond)
+	sent, err = e.SteerWorkAdvisory(intentA, "observer_breakthrough", "breakthrough after cooldown")
+	if err != nil || !sent {
+		t.Fatalf("expected advisory steer to succeed after cooldown, got sent=%v err=%v", sent, err)
+	}
+}

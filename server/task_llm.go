@@ -130,13 +130,9 @@ func (r *taskLLMRuntime) poolSessionHint() string {
 	if t, _ := r.s.m.Task(r.taskID); t != nil && t.ExpID > 0 {
 		switch r.agentKey {
 		case "planner":
-			seg := 0
-			if t.Store != nil {
-				if st, found, err := t.Store.LoadPlannerState(tidOfTask(t)); err == nil && found {
-					seg = st.ContextSeg
-				}
-			}
-			return agent.PlannerSessionID(t.ExpID, seg)
+			return agent.PlannerPromptCacheKey(t.ExpID)
+		case "mainagent":
+			return agent.MainPromptCacheKey(t.ExpID)
 		}
 	}
 	return ""
@@ -1395,6 +1391,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetWebSearchFunc(func() agent.WebSearchOpts { return s.webSearchFor("planner") })
 	pl.SetConstraintInject(s.constraintInjectPlanner)                               // 操作约束注入 planner(可配置,默认开)
 	pl.SetBoundedView(s.plannerBoundedView)                                         // 默认态势：有界黑板视图 / 全量
+	pl.SetAutoContextResetEnabled(s.plannerAutoContextResetEnabled)                 // 持续偏航/长期零产出自动清空热上下文（可配置，默认开）
 	pl.SetWorkerConcurrency(func() int { return s.engine.taskConcurrencyLimit(t) }) // 队列背压与预算跟随任务并发槽
 	pl.SetNotifyWorkers(t.NotifyWorkers)                                            // add_intent 落库后立即唤醒独立 worker 调度
 	pl.SetExecService(s.m.Executions().ForTask(t.ID))                               // P13 长任务托管执行(planner 也能起/查/停)

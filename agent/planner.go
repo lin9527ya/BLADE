@@ -114,6 +114,7 @@ type Planner struct {
 	// hot rounds with stalled routes / goal gaps. Always preserves TodoWrite,
 	// blackboard graph, and running workers.
 	autoResetMu           sync.Mutex
+	autoResetEnabledFn    func() bool // nil = enabled by default (read per schedule/consume)
 	pendingAutoResetExpID int64
 	pendingAutoResetKind  string
 	pendingAutoResetWhy   string
@@ -224,6 +225,40 @@ func PlannerSessionID(explorationID int64, seg ...int) string {
 		return fmt.Sprintf("exp%d-planner-s%d", explorationID, s)
 	}
 	return fmt.Sprintf("exp%d-planner", explorationID)
+}
+
+// PlannerPromptCacheKey returns a task-scoped prompt-cache and sticky-routing key
+// that stays constant across context_seg resets, mirroring WorkerPromptCacheKey.
+// Keeping cache affinity independent from the per-segment transcript session ID
+// preserves the static system+tools KV cache and avoids llmpool member / gateway
+// replica drift whenever Planner resets its conversation context.
+func PlannerPromptCacheKey(explorationID int64) string {
+	return fmt.Sprintf("exp%d-planner", explorationID)
+}
+
+// SetAutoContextResetEnabled wires a runtime resolver deciding whether automatic
+// cognitive un-anchoring resets (persistent_drift / low_yield_reconcile) are allowed.
+// nil = enabled by default. Manual ResetContext is never blocked by this toggle.
+func (p *Planner) SetAutoContextResetEnabled(fn func() bool) {
+	if p == nil {
+		return
+	}
+	p.autoResetMu.Lock()
+	p.autoResetEnabledFn = fn
+	p.autoResetMu.Unlock()
+}
+
+func (p *Planner) autoContextResetEnabled() bool {
+	if p == nil {
+		return true
+	}
+	p.autoResetMu.Lock()
+	fn := p.autoResetEnabledFn
+	p.autoResetMu.Unlock()
+	if fn == nil {
+		return true
+	}
+	return fn()
 }
 
 // SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
@@ -1442,7 +1477,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
 	plannerSID := PlannerSessionID(ts.ID(), contextSeg)
-	ctx = llmpool.WithCacheAffinity(ctx, plannerSID)
+	plannerCacheKey := PlannerPromptCacheKey(ts.ID())
+	ctx = llmpool.WithCacheAffinity(ctx, plannerCacheKey)
 	ctx = WithArtifactArchiver(ctx, ts, taskDir, 0)
 	opts := agentcore.Options{
 		Provider:                p.prov,
@@ -1455,7 +1491,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		EnableWebFetch:          false, // BLADE-owned WebFetch（带任务拟真 UA + 记录代理 + CA 校验）挂在 Tools 里
 		WebFetchCACert:          proxyCA,
 		OmitCurrentDateReminder: true,
-		PromptCacheKey:          plannerSID,
+		PromptCacheKey:          plannerCacheKey,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
 		EnableWebSearch:          false, // BLADE-owned web_search（含 Brave HTML 回退）挂在 Tools 里
@@ -2067,6 +2103,9 @@ func (p *Planner) ScheduleAutoContextReset(expID int64, kind, reason string) boo
 	if p == nil || expID <= 0 || strings.TrimSpace(kind) == "" {
 		return false
 	}
+	if !p.autoContextResetEnabled() {
+		return false
+	}
 	now := time.Now()
 	p.autoResetMu.Lock()
 	defer p.autoResetMu.Unlock()
@@ -2090,6 +2129,14 @@ func (p *Planner) ScheduleAutoContextReset(expID int64, kind, reason string) boo
 // Never clears TodoWrite or interrupts workers.
 func (p *Planner) consumeAutoContextReset(ts *db.ExplorationStore, taskID int64, triggers []TriggerEvent, now time.Time) (newSeg int, kind string, reason string, didReset bool) {
 	if p == nil {
+		return 0, "", "", false
+	}
+	if !p.autoContextResetEnabled() {
+		p.autoResetMu.Lock()
+		p.pendingAutoResetExpID = 0
+		p.pendingAutoResetKind = ""
+		p.pendingAutoResetWhy = ""
+		p.autoResetMu.Unlock()
 		return 0, "", "", false
 	}
 	expID := explorationID(ts)

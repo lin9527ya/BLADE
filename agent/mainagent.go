@@ -16,6 +16,7 @@ import (
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/guard"
 	"github.com/lin9527ya/blade/intercept"
+	"github.com/lin9527ya/blade/llmpool"
 )
 
 // MainAgent is the thin human-interface orchestrator (docs §4.2 / §7). The human
@@ -86,6 +87,13 @@ func MainSessionID(explorationID int64, seg int) string {
 	if seg > 0 {
 		return fmt.Sprintf("exp%d-main-s%d", explorationID, seg)
 	}
+	return fmt.Sprintf("exp%d-main", explorationID)
+}
+
+// MainPromptCacheKey returns a task-scoped prompt-cache and sticky-routing key
+// that stays constant across main-agent conversation resets so the static
+// system+tools prefix remains hot on the same pool member / gateway cache bucket.
+func MainPromptCacheKey(explorationID int64) string {
 	return fmt.Sprintf("exp%d-main", explorationID)
 }
 
@@ -345,6 +353,8 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		}
 	}
 	system, boundary := deferredSystemWithDynamic(staticSys, def, dynamicSys)
+	mainCacheKey := MainPromptCacheKey(ts.ID())
+	ctx = llmpool.WithCacheAffinity(ctx, mainCacheKey)
 	opts := agentcore.Options{
 		Provider:                m.prov,
 		SystemPrompt:            system,
@@ -355,7 +365,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		PermissionMode:          permission.ModeBypass,
 		EnableWebFetch:          false, // BLADE-owned WebFetch（带任务拟真 UA + 记录代理 + CA 校验）挂在 Tools 里
 		OmitCurrentDateReminder: true,
-		PromptCacheKey:          MainSessionID(ts.ID(), mainSeg),
+		PromptCacheKey:          mainCacheKey,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
 		EnableWebSearch:          false, // BLADE-owned web_search（含 Brave HTML 回退）挂在 Tools 里

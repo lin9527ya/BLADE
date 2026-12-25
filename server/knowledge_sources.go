@@ -16,9 +16,8 @@ import (
 type KnowledgeEventKind string
 
 const (
-	KSEventAssetsChanged  KnowledgeEventKind = "assets_changed"
-	KSEventTrafficWindow  KnowledgeEventKind = "traffic_window"
-	KSEventSampleUploaded KnowledgeEventKind = "sample_uploaded"
+	KSEventAssetsChanged KnowledgeEventKind = "assets_changed"
+	KSEventTrafficWindow KnowledgeEventKind = "traffic_window"
 )
 
 var knowledgeSourceLeadsTotal atomic.Int64

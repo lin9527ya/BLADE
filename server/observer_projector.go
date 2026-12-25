@@ -200,7 +200,14 @@ func (e *Engine) runObserverTick(ctx context.Context, t *Task, st *observerTaskS
 				if !e.isWorkRunning(targetID) {
 					continue
 				}
-				if e.SteerWork(targetID, msg) == nil {
+				if b.Kind == db.KindHint {
+					// Human strategic hints are urgent and bypass the cross-loop advisory cooldown.
+					if e.SteerWork(targetID, msg) == nil {
+						observerSteerBreakthroughTotal.Add(1)
+					}
+					continue
+				}
+				if sent, err := e.SteerWorkAdvisory(targetID, "observer_breakthrough", msg); err == nil && sent {
 					observerSteerBreakthroughTotal.Add(1)
 				}
 			}
@@ -295,7 +302,7 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 		msg = fmt.Sprintf("【自动止损建议】多次纠偏后仍持续产生相同输出/命令（max_same_command=%d, max_same_output=%d）且无新进展。建议立刻调用 save_checkpoint 记下已尝试边界，并用 record_fact(polarity=\"negative\") + conclude_intent 优雅收尾以释放并发槽位。",
 			sig.MaxSameCommand, sig.MaxSameOutput)
 	}
-	if err := e.SteerWork(intentID, msg); err == nil {
+	if sent, err := e.SteerWorkAdvisory(intentID, "observer_stagnation", msg); err == nil && sent {
 		observerSteerStagnationTotal.Add(1)
 		entry.steerCount++
 		entry.lastSteer = time.Now()

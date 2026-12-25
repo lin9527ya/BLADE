@@ -89,6 +89,30 @@ func TestPlannerScheduleAndConsumeAutoResetLifecycle(t *testing.T) {
 	if p.ScheduleAutoContextReset(expID, AutoResetReasonPersistentDrift, "right after manual reset") {
 		t.Fatal("manual ResetContext must arm auto-reset cooldown")
 	}
+
+	// Disabling auto-context-reset toggle suppresses both scheduling and consuming,
+	// while manual ResetContext continues to work cleanly.
+	p.autoResetMu.Lock()
+	p.lastAutoResetAt = time.Time{}
+	p.autoResetMu.Unlock()
+	enabled := false
+	p.SetAutoContextResetEnabled(func() bool { return enabled })
+	if p.ScheduleAutoContextReset(expID, AutoResetReasonPersistentDrift, "disabled") {
+		t.Fatal("disabled auto-reset toggle must reject ScheduleAutoContextReset")
+	}
+	// If already scheduled before toggle turned off, consume must cancel it cleanly.
+	enabled = true
+	if !p.ScheduleAutoContextReset(expID, AutoResetReasonPersistentDrift, "scheduled while on") {
+		t.Fatal("expected schedule when toggle enabled")
+	}
+	enabled = false
+	if _, _, _, did := p.consumeAutoContextReset(nil, 0, nil, time.Now()); did {
+		t.Fatal("disabled auto-reset toggle must suppress consumeAutoContextReset")
+	}
+	// Manual reset still works even when automatic reset toggle is disabled.
+	if st, err := p.ResetContext(nil, 0, false); err != nil || st.ContextSeg < 3 {
+		t.Fatalf("manual ResetContext must still succeed when auto-reset disabled: st=%+v err=%v", st, err)
+	}
 }
 
 func TestPlannerObserveRoundYieldProgressAndAnchoringSignals(t *testing.T) {

@@ -700,7 +700,7 @@ func TestMainAgentResetPlannerContextToolEndToEnd(t *testing.T) {
 	}
 
 	bundle := s.agentsForTask(task)
-	if got := bundle.plannerRuntime.poolSessionHint(); got != agent.PlannerSessionID(task.ExpID, 0) {
+	if got := bundle.plannerRuntime.poolSessionHint(); got != agent.PlannerPromptCacheKey(task.ExpID) {
 		t.Fatalf("initial poolSessionHint=%q, want exp%d-planner", got, task.ExpID)
 	}
 	reply, err := bundle.main.Chat(t.Context(), tidOfTask(task), 0, s.m.Assets(), task.Store, task.Goal, "帮我清空 planner 上下文", nil, task.Notify, func() {}, task.NotifyGoal, task.NotifyHint)
@@ -717,7 +717,9 @@ func TestMainAgentResetPlannerContextToolEndToEnd(t *testing.T) {
 	if st.ContextSeg != 1 || st.LastRoundNote != "" || len(st.Todos) != 1 {
 		t.Fatalf("expected context_seg=1, empty note, preserved todo; got %+v", st)
 	}
-	if got := bundle.plannerRuntime.poolSessionHint(); got != agent.PlannerSessionID(task.ExpID, 1) {
-		t.Fatalf("post-reset poolSessionHint=%q, want exp%d-planner-s1", got, task.ExpID)
+	// Pool routing hint MUST remain constant across context_seg resets so the
+	// static system+tools prefix cache stays hot on the same pool member.
+	if got := bundle.plannerRuntime.poolSessionHint(); got != agent.PlannerPromptCacheKey(task.ExpID) {
+		t.Fatalf("post-reset poolSessionHint=%q, want constant %q", got, agent.PlannerPromptCacheKey(task.ExpID))
 	}
 }

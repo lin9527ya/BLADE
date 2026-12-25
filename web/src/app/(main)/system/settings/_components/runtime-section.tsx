@@ -44,6 +44,9 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
     stagnationAutoConclude,
     savingStagnationAutoConclude,
     toggleStagnationAutoConclude,
+    plannerAutoContextReset,
+    savingPlannerAutoContextReset,
+    togglePlannerAutoContextReset,
     boundedView,
     setBoundedView,
     savingBoundedView,
@@ -235,6 +238,14 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
           checked={stagnationAutoConclude}
           disabled={!loaded || savingStagnationAutoConclude}
           onChange={toggleStagnationAutoConclude}
+        />
+        <SwitchRow
+          id="planner-auto-context-reset"
+          label="Planner 持续偏航 / 长期零产出自动清空旧上下文"
+          hint="默认开启：连续偏航纠偏（≥2 次）或热会话长期零产出且存在停滞路线时，自动切换至干净上下文解除认知锚定（保留黑板事实、待办与在跑意图，且保持静态 System+Tools 前缀缓存与模型池节点亲和）。若追求极致热会话历史缓存命中，可关闭本项，仅在需要时手动清空。"
+          checked={plannerAutoContextReset}
+          disabled={!loaded || savingPlannerAutoContextReset}
+          onChange={togglePlannerAutoContextReset}
         />
       </SubBlock>
 

@@ -223,6 +223,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"hostile_target_auto_freeze": s.m.pg.GetBool(settingHostileTargetAutoFreeze, false),
 		// 客观停滞自动止损（默认 false：仅写带前提的 Dead-End 与分叉建议，不强杀 Worker；开启后在多次纠偏零进展且无在跑长任务时自动止损）。
 		"stagnation_auto_conclude": s.m.pg.GetBool(settingStagnationAutoConclude, false),
+		// Planner 持续偏航 / 长期零产出自动清空旧热上下文（默认 true：保留静态前缀缓存与待办/图谱，仅重置旧热对话；关闭后需手动清空）。
+		"planner_auto_context_reset": s.plannerAutoContextResetEnabled(),
 		// 新 high/critical finding 后提示 planner 评估下一跳（非强制意图）。
 		"attack_chain_continuation": s.m.pg.GetBool(settingAttackChainContinuation, true),
 		// 对已确认但无详细报告的 finding 触发 reporter 补写（默认关）。
@@ -550,6 +552,14 @@ type settingsRequest struct {
 	RetestTriadGateMode      *string `json:"retest_triad_gate_mode"`
 	HostileTargetAutoFreeze  *bool   `json:"hostile_target_auto_freeze"`
 	StagnationAutoConclude   *bool   `json:"stagnation_auto_conclude"`
+	PlannerAutoContextReset  *bool   `json:"planner_auto_context_reset"`
+}
+
+func (s *Server) plannerAutoContextResetEnabled() bool {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return true
+	}
+	return s.m.pg.GetBool(settingPlannerAutoContextReset, true)
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -973,6 +983,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.StagnationAutoConclude != nil {
 		pending[settingStagnationAutoConclude] = strconv.FormatBool(*req.StagnationAutoConclude)
+	}
+	if req.PlannerAutoContextReset != nil {
+		pending[settingPlannerAutoContextReset] = strconv.FormatBool(*req.PlannerAutoContextReset)
 	}
 	if req.AttackChainContinuation != nil {
 		pending[settingAttackChainContinuation] = strconv.FormatBool(*req.AttackChainContinuation)

@@ -2488,6 +2488,8 @@ export interface Settings {
   hostile_target_auto_freeze?: boolean;
   /** 客观停滞自动止损（默认关：仅写带前提的 Dead-End 与分叉建议，不强杀 Worker；开启后在多次纠偏零进展且无在跑长任务时自动止损）。 */
   stagnation_auto_conclude?: boolean;
+  /** Planner 持续偏航 / 长期零产出自动清空旧上下文（默认开；关闭后仅保留手动清空入口）。 */
+  planner_auto_context_reset?: boolean;
   /** 凭据明文保真：节点接口/战果台账直接带 secret（默认开）。 */
   credential_plaintext_fidelity?: boolean;
   oast_enabled: boolean; // 带外确认（OAST）总开关，默认关闭

@@ -247,8 +247,10 @@ type Engine struct {
 	// The worker's PreToolUse hook drains it before its next tool call and hands the
 	// message to the model (blocking that call) so it re-plans — no kill needed.
 	// 每条带来源，见 steerMsg：worker 看到的归属文案必须如实。
-	steerMu  sync.Mutex
-	steerBox map[int64][]steerMsg
+	steerMu               sync.Mutex
+	steerBox              map[int64][]steerMsg
+	advisorySteerAt       map[int64]time.Time // per-intent shared cooldown across automatic advisory steer loops
+	advisorySteerCooldown time.Duration       // 0 => defaultAdvisorySteerCooldown (45s), <0 => disabled (tests)
 
 	// lastTopic remembers the most recently dispatched/finished route and assets
 	// per task for soft topic-affine routing (KV-cache & run-dir warmth).
@@ -774,8 +776,9 @@ func NewEngine(m *Manager) *Engine {
 		egressBreaker: newEgressBreaker(),
 		execCancel:    map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]steerMsg{},
-		lastTopic:      map[string]db.TopicAffinityHint{},
-		plannerRunning: map[string]bool{}, plannerCancel: map[string]context.CancelCauseFunc{},
+		advisorySteerAt: map[int64]time.Time{},
+		lastTopic:       map[string]db.TopicAffinityHint{},
+		plannerRunning:  map[string]bool{}, plannerCancel: map[string]context.CancelCauseFunc{},
 		plannerRunSeq: map[string]uint64{}, plannerSteer: map[string][]string{},
 		runtimes: map[string]*taskRuntime{}}
 }
@@ -1233,7 +1236,8 @@ func (e *Engine) detachWork(intentID int64, expected ...*workExecution) (action 
 	}
 	e.workMu.Unlock()
 	e.steerMu.Lock()
-	delete(e.steerBox, intentID) // drop any undelivered steering for a finished work
+	delete(e.steerBox, intentID)        // drop any undelivered steering for a finished work
+	delete(e.advisorySteerAt, intentID) // release advisory steer cooldown tracking
 	e.steerMu.Unlock()
 	if run == nil {
 		return action, func(error) {}
@@ -1372,11 +1376,62 @@ func (m steerMsg) render() string {
 	return "【规划者实时纠偏】" + m.text + "\n（这是规划者对本意图的即时指令" + tail
 }
 
+const defaultAdvisorySteerCooldown = 45 * time.Second
+
+var advisorySteerThrottledTotal atomic.Int64
+
 // SteerWork queues a mid-run course-correction for the work running intentID (the
 // planner's steer_work tool). The worker delivers it before its next tool call and
 // re-plans — no kill. Errors if no work is currently running that intent.
 func (e *Engine) SteerWork(intentID int64, msg string) error {
 	return e.steer(intentID, steerMsg{from: steerFromPlanner, text: msg})
+}
+
+// SteerWorkAdvisory queues a non-urgent automatic advisory steer (e.g. observer
+// stagnation reminder, non-human breakthrough broadcast, escalation hint) under
+// a shared per-intent cooldown across all automatic loops so background observers
+// cannot bombard a running worker back-to-back. Urgent steers (SteerWorkHuman,
+// Planner explicit SteerWork, hostile canary alerts, TMS invalidation, human
+// strategic hints) bypass this cooldown.
+// Returns (true, nil) when queued, or (false, nil) when suppressed by cooldown.
+func (e *Engine) SteerWorkAdvisory(intentID int64, source, msg string) (bool, error) {
+	if strings.TrimSpace(msg) == "" {
+		return false, fmt.Errorf("提示消息不能为空")
+	}
+	e.workMu.Lock()
+	run := e.work[intentID]
+	if run == nil || run.action != "" {
+		e.workMu.Unlock()
+		return false, fmt.Errorf("意图 %d 当前没有运行中的 work（可能已结束或未被领取）", intentID)
+	}
+	cooldown := e.advisorySteerCooldown
+	if cooldown == 0 {
+		cooldown = defaultAdvisorySteerCooldown
+	}
+	now := time.Now()
+	e.steerMu.Lock()
+	if cooldown > 0 {
+		if last, ok := e.advisorySteerAt[intentID]; ok && now.Sub(last) < cooldown {
+			remaining := (cooldown - now.Sub(last)).Round(time.Second)
+			e.steerMu.Unlock()
+			e.workMu.Unlock()
+			advisorySteerThrottledTotal.Add(1)
+			log.Printf("[steer-arbiter] intent #%d: throttled advisory steer (source=%s, remaining=%s)",
+				intentID, source, remaining)
+			return false, nil
+		}
+	}
+	if e.advisorySteerAt == nil {
+		e.advisorySteerAt = map[int64]time.Time{}
+	}
+	if e.steerBox == nil {
+		e.steerBox = map[int64][]steerMsg{}
+	}
+	e.advisorySteerAt[intentID] = now
+	e.steerBox[intentID] = append(e.steerBox[intentID], steerMsg{from: steerFromPlanner, text: msg})
+	e.steerMu.Unlock()
+	e.workMu.Unlock()
+	return true, nil
 }
 
 // SteerWorkHuman queues a mid-run hint authored by the operator (会话页对运行中的 Worker

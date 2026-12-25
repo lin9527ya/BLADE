@@ -53,8 +53,15 @@ func (e *Engine) EmitSystemHint(t *Task, spec db.SystemHintSpec, steerWorkers bo
 			}
 		}
 	}
+	isUrgent := spec.Source == db.HintSourceHuman ||
+		spec.Source == db.HintSourceHostile ||
+		spec.Source == db.HintSourceTMS
 	for iid := range targetSet {
-		_ = e.SteerWork(iid, spec.Text)
+		if isUrgent {
+			_ = e.SteerWork(iid, spec.Text)
+		} else {
+			_, _ = e.SteerWorkAdvisory(iid, "hint:"+spec.Source, spec.Text)
+		}
 	}
 	return id, true, nil
 }

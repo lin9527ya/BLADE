@@ -97,3 +97,39 @@ func TestWorkerCacheAffinityStableAcrossIntents(t *testing.T) {
 		t.Fatalf("different task affinity = %q", got)
 	}
 }
+
+func TestPlannerAndMainCacheAffinityStableAcrossContextSegResets(t *testing.T) {
+	if got := PlannerPromptCacheKey(12); got != "exp12-planner" {
+		t.Fatalf("PlannerPromptCacheKey = %q, want exp12-planner", got)
+	}
+	if got := MainPromptCacheKey(12); got != "exp12-main" {
+		t.Fatalf("MainPromptCacheKey = %q, want exp12-main", got)
+	}
+	if PlannerSessionID(12, 1) == PlannerPromptCacheKey(12) {
+		t.Fatal("PlannerSessionID(seg=1) must stay distinct from constant PlannerPromptCacheKey")
+	}
+	if MainSessionID(12, 1) == MainPromptCacheKey(12) {
+		t.Fatal("MainSessionID(seg=1) must stay distinct from constant MainPromptCacheKey")
+	}
+
+	// Gateway session header uses constant CacheAffinity even after contextSeg bumps to 1.
+	base := &fakeRT{}
+	rt := quotaAwareTransport{base: base, sessionHeaderKey: "x-opencode-session"}
+	ctx := transcript.WithSessionID(context.Background(), PlannerSessionID(12, 1))
+	ctx = llmpool.WithCacheAffinity(ctx, PlannerPromptCacheKey(12))
+	if _, err := rt.RoundTrip(newReq(ctx)); err != nil {
+		t.Fatalf("RoundTrip planner seg1: %v", err)
+	}
+	if got := base.seen.Header.Get("x-opencode-session"); got != "exp12-planner" {
+		t.Fatalf("planner seg1 header = %q, want exp12-planner", got)
+	}
+
+	ctxMain := transcript.WithSessionID(context.Background(), MainSessionID(12, 2))
+	ctxMain = llmpool.WithCacheAffinity(ctxMain, MainPromptCacheKey(12))
+	if _, err := rt.RoundTrip(newReq(ctxMain)); err != nil {
+		t.Fatalf("RoundTrip main seg2: %v", err)
+	}
+	if got := base.seen.Header.Get("x-opencode-session"); got != "exp12-main" {
+		t.Fatalf("main seg2 header = %q, want exp12-main", got)
+	}
+}

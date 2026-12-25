@@ -174,6 +174,9 @@ func (e *Engine) maybeScheduleDriftAutoReset(t *Task, wakes int) bool {
 	if e == nil || t == nil || wakes < 2 {
 		return false
 	}
+	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlannerAutoContextReset, true) {
+		return false
+	}
 	planner, _ := e.snapshotFor(t)
 	if planner == nil {
 		return false

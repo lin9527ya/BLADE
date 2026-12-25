@@ -507,6 +507,8 @@ const (
 	// 敌对目标反制陷阱自动冻结开关（默认关：仅实时向兄弟 Worker 广播告警并落黑板；开启后触发即暂停任务）。
 	settingHostileTargetAutoFreeze = "hostile_target_auto_freeze"
 	settingStagnationAutoConclude  = "stagnation_auto_conclude"
+	// Planner 持续偏航 / 长期零产出自动清空旧热上下文开关（默认开；关闭后仅保留手动清空入口）。
+	settingPlannerAutoContextReset = "planner_auto_context_reset"
 	// 新 high/critical finding 后给 planner 的「评估下一跳」提醒（非强制意图）。
 	settingAttackChainContinuation = "attack_chain_continuation"
 	// 空报告巡检：对已确认但仍无详细报告的 finding 触发 reporter 补写（默认关）。
