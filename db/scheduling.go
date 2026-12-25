@@ -113,6 +113,19 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 }
 
 func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time.Time, excludeValidation bool) ([]*Node, map[int64]string, IntentDispatchSignals, error) {
+	if !s.InReadSnapshot() {
+		var (
+			candidates []*Node
+			routes     map[int64]string
+			signals    IntentDispatchSignals
+		)
+		err := s.ReadSnapshot(context.Background(), func(_ *DB, view *ExplorationStore) error {
+			var rerr error
+			candidates, routes, signals, rerr = view.rankedFrontierWithSignalsFiltered(limit, now, excludeValidation)
+			return rerr
+		})
+		return candidates, routes, signals, err
+	}
 	candidateLimit := limit * 6
 	if candidateLimit < 120 {
 		candidateLimit = 120

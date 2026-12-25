@@ -178,7 +178,7 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 		if err != nil {
 			return nil, err
 		}
-		return result, tx.Commit()
+		return result, commitBlackboardTx(tx, "authority_exec")
 	}
 	return d.DB.ExecContext(ctx, query, args...)
 }

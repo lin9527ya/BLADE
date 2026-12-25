@@ -254,12 +254,14 @@ WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','waitin
   AND payload->>'dedup_key'=$2
 ORDER BY id ASC LIMIT 1 FOR UPDATE`, s.expID, dedupKey).Scan(&existingID, &existingPriority)
 	if err == nil && existingID > 0 {
-		if priority > existingPriority {
-			if _, uerr := tx.Exec(`UPDATE exploration_nodes SET priority=$1, content_version=content_version+1 WHERE id=$2`, priority, existingID); uerr != nil {
-				return 0, false, uerr
-			}
+		if _, uerr := tx.Exec(`UPDATE exploration_nodes
+SET priority = GREATEST(priority, $1),
+    payload = jsonb_set(payload, '{dedup_merge_count}', to_jsonb(COALESCE(CASE WHEN (payload->>'dedup_merge_count') ~ '^[0-9]+$' THEN (payload->>'dedup_merge_count')::int ELSE 0 END, 0) + 1), true),
+    content_version = content_version + 1
+WHERE id = $2`, priority, existingID); uerr != nil {
+			return 0, false, uerr
 		}
-		if err := tx.Commit(); err != nil {
+		if err := commitBlackboardTx(tx, "intent_dedup_merge"); err != nil {
 			return 0, false, err
 		}
 		return existingID, true, nil
@@ -272,7 +274,7 @@ ORDER BY id ASC LIMIT 1 FOR UPDATE`, s.expID, dedupKey).Scan(&existingID, &exist
 	if err != nil {
 		return 0, false, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitBlackboardTx(tx, "intent_dedup_insert"); err != nil {
 		return 0, false, err
 	}
 	return id, false, nil

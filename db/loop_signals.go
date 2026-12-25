@@ -108,6 +108,7 @@ type IntentLoopSignals struct {
 	MaxSameOutput    int `json:"max_same_output"`
 	DistinctCommands int `json:"distinct_commands"`
 	DistinctOutputs  int `json:"distinct_outputs"`
+	ToolResults      int `json:"tool_results"`
 }
 
 // IntentLoopSignals summarizes one intent's execution history for the worker's
@@ -134,6 +135,8 @@ WHERE t.exploration_id=$1 AND e.intent_id=$2`, s.expID, intentID).Scan(
   SELECT COUNT(*) c FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
   WHERE t.exploration_id=$1 AND e.intent_id=$2 AND e.output_sha256<>'' GROUP BY e.output_sha256
 ) x`, s.expID, intentID).Scan(&sig.MaxSameOutput)
+	_ = s.db.QueryRow(`SELECT COUNT(*)::int FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result'`, s.expID, intentID).Scan(&sig.ToolResults)
 	return sig, nil
 }
 

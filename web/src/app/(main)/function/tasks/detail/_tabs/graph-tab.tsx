@@ -142,6 +142,11 @@ export function GraphTab({ taskId }: { taskId: string }) {
           <span>
             Dead-End <b className="tabular-nums">{health.dead_ends_total}</b>
           </span>
+          {(health.dedup_merged_total ?? 0) > 0 && (
+            <span>
+              去重归并 <b className="tabular-nums">{health.dedup_merged_total}</b>
+            </span>
+          )}
           <span>
             活跃提示{" "}
             <b className="tabular-nums">

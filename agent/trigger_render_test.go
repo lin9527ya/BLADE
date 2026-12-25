@@ -3,6 +3,8 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"github.com/lin9527ya/blade/db"
 )
 
 // 触发器必须把「终态」和「退回续跑」讲清楚：no_output 与 done 对下一轮的含义完全
@@ -55,5 +57,30 @@ func TestRenderTriggersBatchesAndCapsOutput(t *testing.T) {
 	out = renderTriggers(ts, many)
 	if !strings.Contains(out, "另有 6 条较早触发未展开") {
 		t.Fatalf("render cap missing: %s", out)
+	}
+}
+
+func TestRenderTriggersMidRunCheckAdvisory(t *testing.T) {
+	if p := TriggerPriority("midrun_check"); p != 2 {
+		t.Fatalf("expected midrun_check priority=2, got %d", p)
+	}
+	got := renderTriggers(new(db.ExplorationStore), []TriggerEvent{{
+		Kind:     "midrun_check",
+		IntentID: 42,
+		Count:    14,
+		Summary:  "深度验证 JWT 签名绕过",
+	}})
+	for _, want := range []string{
+		"运行中意图抽检建议",
+		"意图 #42",
+		"14 次工具调用",
+		"get_worker_output(intent_id=42)",
+		"steer_work",
+		"kill_work",
+		"深度验证 JWT 签名绕过",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("midrun_check render missing %q: %s", want, got)
+		}
 	}
 }

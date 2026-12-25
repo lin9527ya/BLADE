@@ -197,7 +197,7 @@ func (s *ExplorationStore) AddFactGraphCascade(payload map[string]any, origin st
 		}
 	}
 	out.WokenIntents = woken
-	if err := tx.Commit(); err != nil {
+	if err := commitBlackboardTx(tx, "fact_graph_cascade"); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -254,7 +254,7 @@ func (s *ExplorationStore) AddLinkedNodeWake(kind string, payload map[string]any
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitBlackboardTx(tx, "linked_node_wake"); err != nil {
 		return 0, nil, err
 	}
 	return id, woken, nil

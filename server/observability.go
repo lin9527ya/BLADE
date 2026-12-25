@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lin9527ya/blade/agent"
+	"github.com/lin9527ya/blade/db"
 )
 
 // readyz is intentionally unauthenticated (like /api/health): load balancers and
@@ -97,12 +98,27 @@ func (s *Server) metricsPrometheus(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "blade_observer_steers_total{reason=\"tms_premise_invalidated\"} %d\n", tmsCascadeSteersTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_observer_dead_ends_total Explicit precondition-scoped Dead-End facts recorded by the stagnation observer.\n# TYPE blade_observer_dead_ends_total counter\n")
 	fmt.Fprintf(&b, "blade_observer_dead_ends_total %d\n", observerDeadEndsTotal.Load())
+	fmt.Fprintf(&b, "# HELP blade_observer_midrun_checks_total Low-noise Planner check-in advisories emitted for long-running zero-yield workers.\n# TYPE blade_observer_midrun_checks_total counter\n")
+	fmt.Fprintf(&b, "blade_observer_midrun_checks_total %d\n", observerMidRunChecksTotal.Load())
+	driftResets, lowYieldResets := agent.PlannerAutoContextResetsSnapshot()
+	fmt.Fprintf(&b, "# HELP blade_planner_auto_context_resets_total Automatic cognitive un-anchoring context resets triggered for Planner without interrupting workers.\n# TYPE blade_planner_auto_context_resets_total counter\n")
+	fmt.Fprintf(&b, "blade_planner_auto_context_resets_total{reason=\"persistent_drift\"} %d\n", driftResets)
+	fmt.Fprintf(&b, "blade_planner_auto_context_resets_total{reason=\"low_yield_reconcile\"} %d\n", lowYieldResets)
 	fmt.Fprintf(&b, "# HELP blade_system_hints_emitted_total Typed deduplicated system hints emitted onto the blackboard.\n# TYPE blade_system_hints_emitted_total counter\n")
 	fmt.Fprintf(&b, "blade_system_hints_emitted_total %d\n", systemHintsEmittedTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_knowledge_source_leads_total Structured pointer leads indexed by 0-Token deterministic knowledge sources.\n# TYPE blade_knowledge_source_leads_total counter\n")
 	fmt.Fprintf(&b, "blade_knowledge_source_leads_total %d\n", knowledgeSourceLeadsTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_projection_budget_trims_total Blackboard projection views trimmed to stay within the global character budget.\n# TYPE blade_projection_budget_trims_total counter\n")
 	fmt.Fprintf(&b, "blade_projection_budget_trims_total %d\n", agent.ProjectionBudgetTrimsTotal())
+	bbFlush := db.BlackboardFlushMetrics()
+	fmt.Fprintf(&b, "# HELP blade_blackboard_flush_commits_total Instrumented blackboard write commits triggering deferred outbox flush.\n# TYPE blade_blackboard_flush_commits_total counter\n")
+	fmt.Fprintf(&b, "blade_blackboard_flush_commits_total %d\n", bbFlush.CommitsTotal)
+	fmt.Fprintf(&b, "# HELP blade_blackboard_flush_slow_total Blackboard write commits exceeding 50ms (deferred flush / lock wait).\n# TYPE blade_blackboard_flush_slow_total counter\n")
+	fmt.Fprintf(&b, "blade_blackboard_flush_slow_total %d\n", bbFlush.SlowCommitsTotal)
+	fmt.Fprintf(&b, "# HELP blade_blackboard_flush_max_ms Maximum observed blackboard write commit/flush duration in milliseconds.\n# TYPE blade_blackboard_flush_max_ms gauge\n")
+	fmt.Fprintf(&b, "blade_blackboard_flush_max_ms %d\n", bbFlush.MaxCommitMS)
+	fmt.Fprintf(&b, "# HELP blade_blackboard_flush_avg_ms Average observed blackboard write commit/flush duration in milliseconds.\n# TYPE blade_blackboard_flush_avg_ms gauge\n")
+	fmt.Fprintf(&b, "blade_blackboard_flush_avg_ms %d\n", bbFlush.AvgCommitMS)
 	fmt.Fprintf(&b, "# HELP blade_hostile_target_alerts_total Deterministic anti-counterattack trap and canary alerts.\n# TYPE blade_hostile_target_alerts_total counter\n")
 	fmt.Fprintf(&b, "blade_hostile_target_alerts_total{kind=\"canary\"} %d\n", hostileAlertCanaryTotal.Load())
 	fmt.Fprintf(&b, "blade_hostile_target_alerts_total{kind=\"trap\"} %d\n", hostileAlertTrapTotal.Load())

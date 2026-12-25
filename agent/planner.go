@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lin9527ya/Norma/agentcore"
@@ -106,6 +107,23 @@ type Planner struct {
 	todoMu     sync.Mutex
 	todos      map[int64]*actool.TodoStore
 	todoLoaded map[int64]bool // 每进程只从 DB 恢复一次；模型主动清空后不再回填
+
+	// Track A cognitive un-anchoring (0-token automatic hot-session reset):
+	// scheduled either by Engine on persistent drift_correction (wakes >= 2) or
+	// by Planner itself at a full-reconcile boundary after prolonged zero-yield
+	// hot rounds with stalled routes / goal gaps. Always preserves TodoWrite,
+	// blackboard graph, and running workers.
+	autoResetMu           sync.Mutex
+	pendingAutoResetExpID int64
+	pendingAutoResetKind  string
+	pendingAutoResetWhy   string
+	lastAutoResetAt       time.Time
+
+	// Per-exploration yield progress tracker (protected by planMu).
+	yieldTrackExpID   int64
+	yieldTrackInit    bool
+	lastYieldScore    int
+	lowYieldHotRounds int
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
@@ -772,6 +790,17 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 				detail = "deepen 聚焦已超过生命周期上限"
 			}
 			eb.WriteString("\n- 【聚焦复核（平台定时器，不是人工提示）】" + detail)
+		case "midrun_check":
+			sm := strings.TrimSpace(ev.Summary)
+			if sm == "" {
+				sm = intentSummary(ts, ev.IntentID)
+			}
+			n := ev.Count
+			if n <= 0 {
+				n = 1
+			}
+			eb.WriteString(fmt.Sprintf("\n- 【运行中意图抽检建议（仅供参考，非停滞拦截）】意图 #%d（%s）已连续执行 %d 次工具调用且尚无事实/发现写回（未触发重复命令停滞，可能正在深挖，也可能出现语义偏航）。可按需调用 get_worker_output(intent_id=%d) 抽检：方向正确请继续放行（无需任何操作），若已偏离目标可用 steer_work 纠偏或 kill_work 止损。",
+				ev.IntentID, clipLine(sm, 160), n, ev.IntentID))
 		case "drift_correction":
 			// 平台自动纠偏：不是图变了，也不是人工提示，而是"有产出但产出类型
 			// 持续错误"。它必须明确到可执行动作，否则模型只会再写一段总结。
@@ -1391,6 +1420,22 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 单轮墙钟预算：优先用 agent 配置的 run_seconds（默认 1200s），有任务 deadline 时
 	// 再夹逼到剩余时间。到点由 SDK 进收尾（不是硬杀），已想清楚的结论能落地。
 	tc := taskClockFrom(ctx)
+	if !hasHumanChatTrigger(triggers) && !tc.Final && !resumePlannerSession() {
+		if newSeg, resetKind, resetWhy, didReset := p.consumeAutoContextReset(ts, taskID, triggers, time.Now()); didReset {
+			contextSeg = newSeg
+			if !hasContextResetTrigger(triggers) {
+				triggers = append([]TriggerEvent{{Kind: "context_reset", Detail: resetWhy}}, triggers...)
+			}
+			if emit != nil {
+				emit(db.Activity{
+					Worker:  "planner",
+					Kind:    "round",
+					Summary: fmt.Sprintf("自动清空 Planner 旧上下文（%s）· 切换至干净上下文 #%d", resetKind, contextSeg),
+					Detail:  resetWhy,
+				})
+			}
+		}
+	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.roundDur)
 	settle := wrapupSettlement("planner", nil)
 	if tc.DeadlineUnix > 0 {
@@ -1545,6 +1590,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		situation = renderGraphOverview(bb, false)
 	}
 	nextChangeCursor := extractBlackboardCursor(bb, prevChangeCursor)
+	if !tc.Final && !resumePlannerSession() {
+		p.observeRoundYieldProgress(ts.ID(), bb, keepSession, !useDelta)
+	}
 	budgetBanner := renderFrontierBudgetBanner(bb)
 	situational := renderTriggers(ts, triggers) + budgetBanner + situation
 	if block := scopeViolationBlock(ts, taskID, time.Now()); block != "" {
@@ -1913,6 +1961,225 @@ func (p *Planner) resolveContextSeg(ts *db.ExplorationStore, taskID int64) int {
 	return p.contextSeg
 }
 
+const (
+	AutoResetReasonPersistentDrift   = "persistent_drift"
+	AutoResetReasonLowYieldReconcile = "low_yield_reconcile"
+)
+
+var (
+	// PlannerAutoResetCooldown bounds automatic cognitive un-anchoring resets
+	// so Planner never enters a cold-start loop. var so tests can shrink it.
+	PlannerAutoResetCooldown = 10 * time.Minute
+	// plannerLowYieldResetThreshold is the number of consecutive hot rounds
+	// without any new (findings + footholds + credentials + met goals) before
+	// scheduling a clean un-anchoring reset at a full-reconcile boundary.
+	plannerLowYieldResetThreshold = 10
+
+	plannerAutoContextResetsDriftTotal    atomic.Int64
+	plannerAutoContextResetsLowYieldTotal atomic.Int64
+)
+
+// PlannerAutoContextResetsSnapshot returns cumulative process-level automatic
+// cognitive un-anchoring resets by reason for observability metrics.
+func PlannerAutoContextResetsSnapshot() (persistentDrift int64, lowYield int64) {
+	return plannerAutoContextResetsDriftTotal.Load(), plannerAutoContextResetsLowYieldTotal.Load()
+}
+
+type plannerAnchoringSignals struct {
+	YieldScore       int
+	HasStalledRoutes bool
+	HasGoalGap       bool
+}
+
+func extractBlackboardAnchoringSignals(bb map[string]any) plannerAnchoringSignals {
+	var sig plannerAnchoringSignals
+	if bb == nil {
+		return sig
+	}
+	if n, ok := budgetInt(bb["findings_total"]); ok && n > 0 {
+		sig.YieldScore += n
+	}
+	if n, ok := budgetInt(bb["footholds_total"]); ok && n > 0 {
+		sig.YieldScore += n
+	}
+	if n, ok := budgetInt(bb["credentials_total"]); ok && n > 0 {
+		sig.YieldScore += n
+	}
+	switch gs := bb["goals"].(type) {
+	case []map[string]any:
+		for _, g := range gs {
+			if st, _ := g["state"].(string); st == "met" {
+				sig.YieldScore++
+			}
+		}
+	case []any:
+		for _, item := range gs {
+			if g, ok := item.(map[string]any); ok {
+				if st, _ := g["state"].(string); st == "met" {
+					sig.YieldScore++
+				}
+			}
+		}
+	}
+	if hint, ok := bb["exploration_hint"].(map[string]any); ok {
+		switch sr := hint["stalled_routes"].(type) {
+		case []string:
+			sig.HasStalledRoutes = len(sr) > 0
+		case []any:
+			sig.HasStalledRoutes = len(sr) > 0
+		}
+	}
+	if budget, ok := bb["frontier_budget"].(map[string]any); ok {
+		if n, ok := budgetInt(budget["goal_gap_count"]); ok && n > 0 {
+			sig.HasGoalGap = true
+		}
+		if b, ok := budget["capability_bottleneck"].(bool); ok && b {
+			sig.HasGoalGap = true
+		}
+	}
+	return sig
+}
+
+func hasContextResetTrigger(evs []TriggerEvent) bool {
+	for _, ev := range evs {
+		if ev.Kind == "context_reset" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBreakthroughTrigger(evs []TriggerEvent) bool {
+	for _, ev := range evs {
+		switch ev.Kind {
+		case "finding", "foothold", "credential":
+			return true
+		}
+	}
+	return false
+}
+
+// ScheduleAutoContextReset requests a lossless cognitive un-anchoring reset
+// (drop hot session + clear lastRoundNote + bump contextSeg, keeping TodoWrite,
+// blackboard graph, and running workers intact) to take effect cleanly at the
+// start of the next autonomous planning round. Respects PlannerAutoResetCooldown.
+func (p *Planner) ScheduleAutoContextReset(expID int64, kind, reason string) bool {
+	if p == nil || expID <= 0 || strings.TrimSpace(kind) == "" {
+		return false
+	}
+	now := time.Now()
+	p.autoResetMu.Lock()
+	defer p.autoResetMu.Unlock()
+	if !p.lastAutoResetAt.IsZero() && PlannerAutoResetCooldown > 0 && now.Sub(p.lastAutoResetAt) < PlannerAutoResetCooldown {
+		return false
+	}
+	if p.pendingAutoResetExpID == expID && p.pendingAutoResetKind != "" {
+		// Upgrade low_yield_reconcile to persistent_drift if needed; otherwise dedup.
+		if p.pendingAutoResetKind == AutoResetReasonPersistentDrift || kind != AutoResetReasonPersistentDrift {
+			return false
+		}
+	}
+	p.pendingAutoResetExpID = expID
+	p.pendingAutoResetKind = kind
+	p.pendingAutoResetWhy = strings.TrimSpace(reason)
+	return true
+}
+
+// consumeAutoContextReset applies a scheduled cognitive un-anchoring reset at
+// the start of Plan() under planMu (before session creation / takeHotSession).
+// Never clears TodoWrite or interrupts workers.
+func (p *Planner) consumeAutoContextReset(ts *db.ExplorationStore, taskID int64, triggers []TriggerEvent, now time.Time) (newSeg int, kind string, reason string, didReset bool) {
+	if p == nil {
+		return 0, "", "", false
+	}
+	expID := explorationID(ts)
+	p.autoResetMu.Lock()
+	if p.pendingAutoResetKind == "" || (expID > 0 && p.pendingAutoResetExpID != expID) {
+		p.autoResetMu.Unlock()
+		return 0, "", "", false
+	}
+	kind = p.pendingAutoResetKind
+	reason = p.pendingAutoResetWhy
+	// If a low-yield reset was scheduled on the previous reconcile round, cancel
+	// it cleanly when a breakthrough arrived before this round started.
+	if kind == AutoResetReasonLowYieldReconcile && hasBreakthroughTrigger(triggers) {
+		p.pendingAutoResetExpID = 0
+		p.pendingAutoResetKind = ""
+		p.pendingAutoResetWhy = ""
+		p.autoResetMu.Unlock()
+		return 0, "", "", false
+	}
+	if !p.lastAutoResetAt.IsZero() && PlannerAutoResetCooldown > 0 && now.Sub(p.lastAutoResetAt) < PlannerAutoResetCooldown {
+		p.pendingAutoResetExpID = 0
+		p.pendingAutoResetKind = ""
+		p.pendingAutoResetWhy = ""
+		p.autoResetMu.Unlock()
+		return 0, "", "", false
+	}
+	p.pendingAutoResetExpID = 0
+	p.pendingAutoResetKind = ""
+	p.pendingAutoResetWhy = ""
+	p.lastAutoResetAt = now
+	p.autoResetMu.Unlock()
+
+	p.dropHotSession()
+	p.lastRoundNote = ""
+	p.yieldTrackInit = false
+	p.lowYieldHotRounds = 0
+
+	if ts != nil && taskID > 0 {
+		if st, err := ts.ResetPlannerContext(taskID, false); err == nil {
+			p.contextSeg = st.ContextSeg
+		} else {
+			p.contextSeg++
+		}
+	} else {
+		p.contextSeg++
+	}
+	switch kind {
+	case AutoResetReasonPersistentDrift:
+		plannerAutoContextResetsDriftTotal.Add(1)
+	case AutoResetReasonLowYieldReconcile:
+		plannerAutoContextResetsLowYieldTotal.Add(1)
+	}
+	return p.contextSeg, kind, reason, true
+}
+
+// observeRoundYieldProgress tracks consecutive hot rounds without new concrete
+// progress (findings + footholds + credentials + met goals). When a hot session
+// has gone >= plannerLowYieldResetThreshold rounds without yield AND objective
+// stall/goal-gap signals are present at a full-reconcile boundary, it schedules
+// a lossless un-anchoring reset for the next autonomous round.
+func (p *Planner) observeRoundYieldProgress(expID int64, bb map[string]any, keepSession, isFullReconcile bool) {
+	if p == nil || expID <= 0 || bb == nil {
+		return
+	}
+	sig := extractBlackboardAnchoringSignals(bb)
+	if !p.yieldTrackInit || p.yieldTrackExpID != expID {
+		p.yieldTrackExpID = expID
+		p.yieldTrackInit = true
+		p.lastYieldScore = sig.YieldScore
+		p.lowYieldHotRounds = 0
+		return
+	}
+	if sig.YieldScore > p.lastYieldScore {
+		p.lastYieldScore = sig.YieldScore
+		p.lowYieldHotRounds = 0
+		return
+	}
+	if !keepSession {
+		p.lowYieldHotRounds = 0
+		p.lastYieldScore = sig.YieldScore
+		return
+	}
+	p.lowYieldHotRounds++
+	if isFullReconcile && p.lowYieldHotRounds >= plannerLowYieldResetThreshold && (sig.HasStalledRoutes || sig.HasGoalGap) {
+		why := fmt.Sprintf("热会话已连续 %d 轮未新增高价值成果（finding/foothold/credential/目标达成）且存在停滞路线或目标缺口，自动清空旧上下文从黑板权威快照重新审视（保留待办与在跑意图）",
+			p.lowYieldHotRounds)
+		p.ScheduleAutoContextReset(expID, AutoResetReasonLowYieldReconcile, why)
+	}
+}
+
 // ResetContext drops the planner's in-memory hot session and cross-round conclusion
 // summary, optionally clears persisted TodoWrite items, and advances the DB context
 // segment so subsequent rounds start cleanly from the authoritative blackboard view.
@@ -1925,6 +2192,14 @@ func (p *Planner) ResetContext(ts *db.ExplorationStore, taskID int64, clearTodos
 	}
 	p.planMu.Lock()
 	defer p.planMu.Unlock()
+	p.autoResetMu.Lock()
+	p.pendingAutoResetExpID = 0
+	p.pendingAutoResetKind = ""
+	p.pendingAutoResetWhy = ""
+	p.lastAutoResetAt = time.Now()
+	p.autoResetMu.Unlock()
+	p.yieldTrackInit = false
+	p.lowYieldHotRounds = 0
 	p.dropHotSession()
 	p.lastRoundNote = ""
 	if ts != nil {
@@ -2047,7 +2322,7 @@ func TriggerPriority(kind string) int {
 		return 3
 	// race_won：赛马已决出，同组兄弟被取消——这是结论级事件（等同 finding 的信息量），
 	// 立即可唤醒并入档，不必等下一批。
-	case "capability_fact", "lead_fact", "proposal", "foothold", "credential", "supersede", "wake", "playbook_validation":
+	case "capability_fact", "lead_fact", "proposal", "foothold", "credential", "supersede", "wake", "playbook_validation", "midrun_check":
 		return 2
 	// wake：休眠意图的前置刚被满足、已转回 open。比普通 fact 重要（它解锁了
 	// 一条已经写好的方向），但不必立即打断——mid 去抖即可，worker 侧另有 NotifyWorkers。

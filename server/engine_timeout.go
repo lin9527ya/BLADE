@@ -157,10 +157,36 @@ func (e *Engine) maybeWakeDriftCorrection(t *Task) {
 
 	detail := formatDriftCorrectionDetail(assess, wakes)
 	log.Printf("[drift] task %s wake planner (第 %d 次): %s", t.ID, wakes, detail)
+	if e.maybeScheduleDriftAutoReset(t, wakes) {
+		log.Printf("[drift] task %s scheduled lossless planner auto-context-reset on wake #%d", t.ID, wakes)
+	}
 	if e.m != nil {
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "drift_correction", Summary: detail})
 	}
 	t.NotifyDriftCorrection(detail)
+}
+
+// maybeScheduleDriftAutoReset breaks Planner hot-session cognitive anchoring
+// when the same capability drift persists past the first corrective wake
+// (wakes >= 2). It never interrupts running workers or clears TodoWrite; the
+// reset takes effect cleanly at the start of the next autonomous planner round.
+func (e *Engine) maybeScheduleDriftAutoReset(t *Task, wakes int) bool {
+	if e == nil || t == nil || wakes < 2 {
+		return false
+	}
+	planner, _ := e.snapshotFor(t)
+	if planner == nil {
+		return false
+	}
+	expID := t.ExpID
+	if expID <= 0 && t.Store != nil {
+		expID = t.Store.ID()
+	}
+	if expID <= 0 {
+		return false
+	}
+	why := fmt.Sprintf("连续第 %d 次能力目标偏航纠偏仍未破局，自动清空旧热会话以解除认知锚定（保留黑板事实、待办与在跑意图）", wakes)
+	return planner.ScheduleAutoContextReset(expID, agent.AutoResetReasonPersistentDrift, why)
 }
 
 func driftCorrectionSignature(a db.DriftCorrectionAssessment) string {

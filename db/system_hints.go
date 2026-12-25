@@ -10,12 +10,13 @@ import (
 
 // Unified system hint sources (Blackboard 2.0 P0.2).
 const (
-	HintSourceHuman      = "human"
-	HintSourceTMS        = "tms"
-	HintSourceHostile    = "hostile"
-	HintSourceStagnation = "stagnation"
-	HintSourceEscalation = "escalation"
-	HintSourceKnowledge  = "knowledge_source"
+	HintSourceHuman       = "human"
+	HintSourceTMS         = "tms"
+	HintSourceHostile     = "hostile"
+	HintSourceStagnation  = "stagnation"
+	HintSourceEscalation  = "escalation"
+	HintSourceKnowledge   = "knowledge_source"
+	HintSourceMidRunCheck = "midrun_check"
 
 	DefaultSystemHintTTL = 30 * time.Minute
 	MaxSystemHintsInView = 5
@@ -143,7 +144,7 @@ func (s *ExplorationStore) AddSystemHint(spec SystemHintSpec) (int64, bool, erro
 			ttl = DefaultSystemHintTTL
 		}
 		payload["expires_at"] = time.Now().UTC().Add(ttl).Format(time.RFC3339)
-		if src == HintSourceKnowledge || src == HintSourceStagnation || src == HintSourceEscalation {
+		if src == HintSourceKnowledge || src == HintSourceStagnation || src == HintSourceEscalation || src == HintSourceMidRunCheck {
 			payload["advisory"] = true
 		}
 	}

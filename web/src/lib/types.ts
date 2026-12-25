@@ -259,6 +259,7 @@ export interface BlackboardHealthSummary {
   intents_terminal: number;
   intents_with_yield: number;
   intent_yield_rate: number;
+  dedup_merged_total?: number;
   dead_ends_total: number;
   ks_leads_total: number;
   ks_leads_adopted: number;

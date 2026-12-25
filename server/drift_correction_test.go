@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
 )
 
@@ -118,5 +119,31 @@ func TestWorkerSettleMarksDriftDirty(t *testing.T) {
 	}
 	if tk.takeDriftDirty() {
 		t.Fatal("drift flag must be consumed exactly once")
+	}
+}
+
+func TestMaybeScheduleDriftAutoResetEscalatesOnSecondWake(t *testing.T) {
+	prevCooldown := agent.PlannerAutoResetCooldown
+	agent.PlannerAutoResetCooldown = 5 * time.Minute
+	t.Cleanup(func() { agent.PlannerAutoResetCooldown = prevCooldown })
+
+	planner := agent.NewPlanner(nil, "test-model", t.TempDir(), nil, 0, 0)
+	e := &Engine{}
+	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+		return planner, nil
+	})
+	tk := &Task{ID: "9", ExpID: 55}
+
+	// First drift wake stays in the hot session to preserve KV cache.
+	if e.maybeScheduleDriftAutoReset(tk, 1) {
+		t.Fatal("wake #1 must NOT schedule auto context reset")
+	}
+	// Second persistent drift wake escalates to a lossless cognitive un-anchoring reset.
+	if !e.maybeScheduleDriftAutoReset(tk, 2) {
+		t.Fatal("wake #2 must schedule auto context reset")
+	}
+	// Subsequent wake while already pending is cleanly deduped.
+	if e.maybeScheduleDriftAutoReset(tk, 3) {
+		t.Fatal("already-pending auto context reset must be deduped")
 	}
 }

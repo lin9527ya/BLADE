@@ -12,6 +12,7 @@ type BlackboardHealthSummary struct {
 	IntentsTerminal       int     `json:"intents_terminal"`
 	IntentsWithYield      int     `json:"intents_with_yield"`
 	IntentYieldRate       float64 `json:"intent_yield_rate"`
+	DedupMergedTotal      int     `json:"dedup_merged_total"`
 	DeadEndsTotal         int     `json:"dead_ends_total"`
 	KSLeadsTotal          int     `json:"ks_leads_total"`
 	KSLeadsAdopted        int     `json:"ks_leads_adopted"`
@@ -32,7 +33,7 @@ func (s *ExplorationStore) BlackboardHealthSummary(ctx context.Context) (*Blackb
 		return out, nil
 	}
 	err := s.ReadSnapshot(ctx, func(_ *DB, view *ExplorationStore) error {
-		// 1. Intent counts + terminal yield rate.
+		// 1. Intent counts, terminal yield rate, and persisted dedup merge total.
 		if err := view.db.QueryRowContext(ctx, `
 SELECT
   COUNT(*)::int,
@@ -46,10 +47,11 @@ SELECT
           AND d.kind IN ('fact','finding','foothold','credential')
           AND d.state NOT IN ('dismissed','deleted')
       )
-  )::int
+  )::int,
+  COALESCE(SUM(CASE WHEN (n.payload->>'dedup_merge_count') ~ '^[0-9]+$' THEN (n.payload->>'dedup_merge_count')::int ELSE 0 END), 0)::int
 FROM exploration_nodes n
 WHERE n.exploration_id = $1 AND n.kind = 'intent' AND n.state <> 'deleted'`, view.expID).Scan(
-			&out.IntentsTotal, &out.IntentsTerminal, &out.IntentsWithYield,
+			&out.IntentsTotal, &out.IntentsTerminal, &out.IntentsWithYield, &out.DedupMergedTotal,
 		); err != nil {
 			return err
 		}

@@ -18,6 +18,7 @@ var (
 	observerSteerStagnationTotal   atomic.Int64
 	observerSteerBreakthroughTotal atomic.Int64
 	observerDeadEndsTotal          atomic.Int64
+	observerMidRunChecksTotal      atomic.Int64
 	tmsCascadeSteersTotal          atomic.Int64
 )
 
@@ -25,20 +26,24 @@ const (
 	observerFallbackInterval    = 20 * time.Second
 	observerWakeDebounce        = 150 * time.Millisecond
 	observerDefaultCooldown     = 20 * time.Second
+	observerMidRunCheckStep     = 14
+	observerMidRunCheckMaxCount = 2
 	observerDeterministicStream = "deterministic_observer"
 	observerLLMStream           = "llm_projector"
 )
 
 type observerIntentState struct {
-	steerCount      int
-	lastSteer       time.Time
-	lastMaxCmd      int
-	lastMaxOut      int
-	lastDistinctCmd int
-	lastDistinctOut int
-	lastYields      int
-	deadEndWritten  bool
-	initialized     bool
+	steerCount           int
+	lastSteer            time.Time
+	lastMaxCmd           int
+	lastMaxOut           int
+	lastDistinctCmd      int
+	lastDistinctOut      int
+	lastYields           int
+	midRunCheckCount     int
+	lastMidRunCheckCalls int
+	deadEndWritten       bool
+	initialized          bool
 }
 
 func (e *Engine) stagnationAutoConcludeEnabled() bool {
@@ -258,16 +263,25 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 		(entry.initialized && (sig.DistinctOutputs > entry.lastDistinctOut || sig.DistinctCommands > entry.lastDistinctCmd)) {
 		entry.steerCount = 0
 		entry.deadEndWritten = false
+		if yields > entry.lastYields {
+			entry.midRunCheckCount = 0
+			entry.lastMidRunCheckCalls = sig.ToolResults
+		}
 		entry.lastYields = yields
 		entry.lastMaxCmd = sig.MaxSameCommand
 		entry.lastMaxOut = sig.MaxSameOutput
 		entry.lastDistinctCmd = sig.DistinctCommands
 		entry.lastDistinctOut = sig.DistinctOutputs
+		// Even when commands/outputs are distinct (not repeating), emit at most
+		// 2 low-noise Planner check-in advisories if the worker runs long with
+		// zero yields so Planner can optionally inspect for semantic drift.
+		e.maybeEmitMidRunCheck(t, intentID, sig, yields, entry)
 		return
 	}
 	isLooping := sig.MaxSameCommand >= 4 || sig.MaxSameOutput >= 3
 	grew := sig.MaxSameCommand > entry.lastMaxCmd || sig.MaxSameOutput > entry.lastMaxOut
 	if !isLooping || !grew {
+		e.maybeEmitMidRunCheck(t, intentID, sig, yields, entry)
 		return
 	}
 	if !entry.lastSteer.IsZero() && st.steerCooldown > 0 && time.Since(entry.lastSteer) < st.steerCooldown {
@@ -365,6 +379,64 @@ func (e *Engine) recordStagnationDeadEnd(t *Task, intentID int64, sig db.IntentL
 		e.cancelWork(intentID, agent.Causef("stagnation_auto_conclude",
 			"意图连续重复输出且无新进展，已按设置自动止损",
 			"intent #%d (max_same_command=%d, max_same_output=%d)", intentID, sig.MaxSameCommand, sig.MaxSameOutput))
+	}
+}
+
+func shouldEmitMidRunCheck(toolResults, yields int, entry *observerIntentState) bool {
+	if entry == nil || yields > 0 || entry.midRunCheckCount >= observerMidRunCheckMaxCount {
+		return false
+	}
+	return toolResults >= entry.lastMidRunCheckCalls+observerMidRunCheckStep
+}
+
+// maybeEmitMidRunCheck wakes the event-driven Planner with a low-noise advisory
+// (at most 2 times per zero-yield intent, at >=14 and >=28 tool calls) when a
+// running worker is not repeating commands (so stagnation does not fire) and
+// has no active background execution yet has produced zero yields.
+//
+// Autonomy guardrail: NEVER interrupts or SteerWorks the running worker.
+func (e *Engine) maybeEmitMidRunCheck(t *Task, intentID int64, sig db.IntentLoopSignals, yields int, entry *observerIntentState) {
+	if e == nil || t == nil || t.Store == nil || intentID <= 0 {
+		return
+	}
+	if !shouldEmitMidRunCheck(sig.ToolResults, yields, entry) {
+		return
+	}
+	nextCount := entry.midRunCheckCount + 1
+
+	var intentSummary string
+	var assetIDs []int64
+	if node, err := t.Store.GetNode(intentID); err == nil && node != nil {
+		var p map[string]any
+		if json.Unmarshal(node.Payload, &p) == nil {
+			intentSummary, _ = p["summary"].(string)
+		}
+	}
+	if anchors, err := t.Store.NodeAnchors(intentID); err == nil {
+		assetIDs = anchors
+	}
+	label := strings.TrimSpace(intentSummary)
+	if label == "" {
+		label = fmt.Sprintf("意图 #%d", intentID)
+	}
+	hintText := fmt.Sprintf("【运行中意图抽检建议（仅供参考）】意图 #%d（%s）已连续执行 %d 次工具调用且尚无事实/发现写回（无活跃长扫描、未触发重复停滞）。可按需调用 get_worker_output(intent_id=%d) 抽检：方向正确请继续放行，若已偏离目标可用 steer_work 纠偏或 kill_work 止损。",
+		intentID, preview(label, 120), sig.ToolResults, intentID)
+	_, created, _ := e.EmitSystemHint(t, db.SystemHintSpec{
+		Source:          db.HintSourceMidRunCheck,
+		Text:            hintText,
+		Priority:        6,
+		DedupKey:        fmt.Sprintf("midrun_check:intent:%d:n:%d", intentID, nextCount),
+		TTL:             15 * time.Minute,
+		AssetIDs:        assetIDs,
+		TargetIntentIDs: []int64{intentID},
+	}, false)
+	entry.midRunCheckCount = nextCount
+	entry.lastMidRunCheckCalls = sig.ToolResults
+	if created {
+		observerMidRunChecksTotal.Add(1)
+		t.NotifyMidRunCheck(intentID, sig.ToolResults, label)
+		log.Printf("[observer] task %s intent #%d: mid-run zero-yield check-in #%d (tool_results=%d)",
+			t.ID, intentID, entry.midRunCheckCount, sig.ToolResults)
 	}
 }
 

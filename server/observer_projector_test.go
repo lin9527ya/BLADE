@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -172,5 +173,224 @@ func TestTaskNotifyObserverIsEventDrivenAndZeroSafe(t *testing.T) {
 	case <-tk.observerWake:
 	default:
 		t.Fatal("expected NotifyDone to wake observer immediately")
+	}
+}
+
+func TestTaskNotifyMidRunCheckQueuesEventAndWakesPlanner(t *testing.T) {
+	var nilTask *Task
+	nilTask.NotifyMidRunCheck(1, 14, "ignored")
+
+	tk := &Task{
+		ID:     "midrun-wake",
+		notify: make(chan struct{}, 1),
+	}
+	tk.NotifyMidRunCheck(0, 14, "invalid intent")
+	tk.NotifyMidRunCheck(10, 0, "invalid count")
+	select {
+	case <-tk.notify:
+		t.Fatal("invalid NotifyMidRunCheck arguments must not wake planner")
+	default:
+	}
+
+	tk.NotifyMidRunCheck(42, 14, "verify OAuth redirect flow")
+	select {
+	case <-tk.notify:
+	default:
+		t.Fatal("expected NotifyMidRunCheck to wake planner immediately")
+	}
+	evs := tk.drainTriggers()
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 queued trigger, got %+v", evs)
+	}
+	if evs[0].Kind != "midrun_check" || evs[0].IntentID != 42 || evs[0].Count != 14 || evs[0].Summary != "verify OAuth redirect flow" {
+		t.Fatalf("unexpected trigger payload: %+v", evs[0])
+	}
+}
+
+func TestShouldEmitMidRunCheckThresholdsAndExemptions(t *testing.T) {
+	if shouldEmitMidRunCheck(100, 0, nil) {
+		t.Fatal("nil entry must not trigger")
+	}
+	st := &observerIntentState{}
+	// Below threshold -> false.
+	if shouldEmitMidRunCheck(13, 0, st) {
+		t.Fatal("13 calls must not trigger first check-in")
+	}
+	// Productive worker (yields > 0) -> always exempt.
+	if shouldEmitMidRunCheck(50, 1, st) {
+		t.Fatal("yields > 0 must always exempt intent from mid-run zero-yield check-in")
+	}
+	// First check-in at 14.
+	if !shouldEmitMidRunCheck(14, 0, st) {
+		t.Fatal("14 zero-yield calls must trigger check-in #1")
+	}
+	st.midRunCheckCount = 1
+	st.lastMidRunCheckCalls = 14
+	// 15..27 must not trigger #2.
+	if shouldEmitMidRunCheck(27, 0, st) {
+		t.Fatal("27 calls must not trigger check-in #2")
+	}
+	// Second check-in at 28.
+	if !shouldEmitMidRunCheck(28, 0, st) {
+		t.Fatal("28 zero-yield calls must trigger check-in #2")
+	}
+	st.midRunCheckCount = 2
+	st.lastMidRunCheckCalls = 28
+	// Cap at 2: 42+ must never trigger #3.
+	if shouldEmitMidRunCheck(100, 0, st) {
+		t.Fatal("must cap at 2 advisories per zero-yield intent")
+	}
+	// Catch-up jump safety: if first check fired at 30, #2 waits until 44.
+	jump := &observerIntentState{midRunCheckCount: 1, lastMidRunCheckCalls: 30}
+	if shouldEmitMidRunCheck(43, 0, jump) {
+		t.Fatal("catch-up spacing must require at least 14 new calls before #2")
+	}
+	if !shouldEmitMidRunCheck(44, 0, jump) {
+		t.Fatal("catch-up spacing must allow #2 after 14 new calls")
+	}
+}
+
+func TestObserverMidRunCheckInAdvisesPlannerWithoutInterruptingWorker(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer m.Close()
+
+	e := NewEngine(m)
+	task, err := m.CreateTask("MidRun check test", "verify 0-token mid-run check-in", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = m.pg.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
+	}()
+
+	assetID, err := m.Assets().UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "https://midrun.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM assets WHERE id=$1`, assetID) })
+
+	// 1. Long-running zero-yield worker with 14 distinct tool_result calls (not repeating).
+	driftIntent, err := task.Store.AddIntentGraph(map[string]any{
+		"summary":   "zero-yield deep probe",
+		"asset_ids": []int64{assetID},
+	}, 7, []int64{assetID}, "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2. Productive worker with yields > 0 (must be exempted even at 20 tool calls).
+	productiveIntent, err := task.Store.AddIntentGraph(map[string]any{
+		"summary":   "productive deep probe",
+		"asset_ids": []int64{assetID},
+	}, 7, []int64{assetID}, "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3. Active background scan worker (must be exempted even at 20 tool calls & 0 yields).
+	activeScanIntent, err := task.Store.AddIntentGraph(map[string]any{
+		"summary":   "active background scan",
+		"asset_ids": []int64{assetID},
+	}, 7, []int64{assetID}, "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tid := parseIntDefault(task.ID)
+	for _, iid := range []int64{driftIntent, productiveIntent, activeScanIntent} {
+		_ = task.Store.SetNodeState(iid, "running")
+		e.workMu.Lock()
+		e.work[iid] = &workExecution{taskID: tid, cancel: func(error) {}, done: make(chan error)}
+		e.workMu.Unlock()
+	}
+
+	// Give productiveIntent 1 yielded fact and activeScanIntent 1 running tool_execution.
+	if _, err := task.Store.AddFactGraph(map[string]any{
+		"summary": "confirmed GraphQL introspection enabled",
+	}, "worker", []int64{assetID}, productiveIntent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`INSERT INTO tool_executions(task_id, intent_id, worker, tool, command, status)
+VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ','running')`,
+		task.ID, activeScanIntent); err != nil {
+		t.Fatal(err)
+	}
+
+	appendResults := func(iid int64, worker string, start, count int) {
+		for i := 0; i < count; i++ {
+			if _, err := task.Store.AppendActivity(db.Activity{
+				NodeID:  &iid,
+				Worker:  worker,
+				Kind:    "tool_result",
+				Tool:    "Bash",
+				Summary: fmt.Sprintf("distinct probe output #%d", start+i),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Seed 14 results on driftIntent, 20 on productiveIntent, 20 on activeScanIntent.
+	appendResults(driftIntent, "work#1", 1, 14)
+	appendResults(productiveIntent, "work#2", 1, 20)
+	appendResults(activeScanIntent, "work#3", 1, 20)
+
+	// Drain any prior triggers before ticking observer.
+	_ = task.drainTriggers()
+
+	st := newObserverTaskState()
+	st.breakthroughInit = true
+	e.runObserverTick(context.Background(), task, st)
+
+	// Guardrail: driftIntent must NOT be steered or interrupted directly.
+	if msg, ok := e.drainSteer(driftIntent); ok {
+		t.Fatalf("mid-run check must NEVER SteerWork the running worker, got %+v", msg)
+	}
+
+	// Exactly 1 midrun_check trigger for driftIntent (none for productive/activeScan).
+	evs := task.drainTriggers()
+	var midRunEvs []int64
+	for _, ev := range evs {
+		if ev.Kind == "midrun_check" {
+			midRunEvs = append(midRunEvs, ev.IntentID)
+		}
+	}
+	if len(midRunEvs) != 1 || midRunEvs[0] != driftIntent {
+		t.Fatalf("expected exactly 1 midrun_check for driftIntent #%d, got %+v (all=%+v)", driftIntent, midRunEvs, evs)
+	}
+
+	// Calls 15..27 must NOT fire check #2 yet.
+	appendResults(driftIntent, "work#1", 15, 13)
+	e.runObserverTick(context.Background(), task, st)
+	for _, ev := range task.drainTriggers() {
+		if ev.Kind == "midrun_check" {
+			t.Fatalf("unexpected early second midrun_check at 27 calls: %+v", ev)
+		}
+	}
+
+	// Call 28 triggers check #2 (still without SteerWork).
+	appendResults(driftIntent, "work#1", 28, 1)
+	e.runObserverTick(context.Background(), task, st)
+	if msg, ok := e.drainSteer(driftIntent); ok {
+		t.Fatalf("second mid-run check must NEVER SteerWork the running worker, got %+v", msg)
+	}
+	secondCount := 0
+	for _, ev := range task.drainTriggers() {
+		if ev.Kind == "midrun_check" && ev.IntentID == driftIntent && ev.Count == 28 {
+			secondCount++
+		}
+	}
+	if secondCount != 1 {
+		t.Fatalf("expected second midrun_check at 28 calls, got count=%d", secondCount)
+	}
+
+	// Call 42+ must NOT fire a 3rd check (hard cap = 2 per zero-yield intent).
+	appendResults(driftIntent, "work#1", 29, 15)
+	e.runObserverTick(context.Background(), task, st)
+	for _, ev := range task.drainTriggers() {
+		if ev.Kind == "midrun_check" {
+			t.Fatalf("midrun_check must cap at 2 advisories per intent, got extra: %+v", ev)
+		}
 	}
 }

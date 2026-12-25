@@ -3870,6 +3870,23 @@ func (t *Task) NotifyFocusReview(detail string) {
 	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "focus_review", Detail: detail})
 }
 
+// NotifyMidRunCheck wakes the event-driven planner with a low-noise advisory
+// when a long-running worker has executed many tool calls with zero yielded
+// facts/findings/loot and no active background scan. It never interrupts or
+// steers the worker; planner decides whether to inspect via get_worker_output
+// and either leave it running, steer_work, or kill_work.
+func (t *Task) NotifyMidRunCheck(intentID int64, toolCalls int, summary string) {
+	if t == nil || intentID <= 0 || toolCalls <= 0 {
+		return
+	}
+	t.notifyImmediateTrigger(agent.TriggerEvent{
+		Kind:     "midrun_check",
+		IntentID: intentID,
+		Count:    toolCalls,
+		Summary:  strings.TrimSpace(summary),
+	})
+}
+
 // markDriftDirty records a worker settle/finding for the event-driven arm of the
 // drift corrector. It is intentionally cheap and never blocks.
 func (t *Task) markDriftDirty() {

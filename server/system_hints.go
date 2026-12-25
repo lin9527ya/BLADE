@@ -33,8 +33,8 @@ func (e *Engine) EmitSystemHint(t *Task, spec db.SystemHintSpec, steerWorkers bo
 		Summary: fmt.Sprintf("[%s] %s", spec.Source, preview(spec.Text, 160)),
 	})
 
-	// Never interrupt running workers for low-urgency knowledge_source pointers.
-	if !steerWorkers || spec.Source == db.HintSourceKnowledge {
+	// Never interrupt running workers for low-urgency knowledge_source or midrun_check advisories.
+	if !steerWorkers || spec.Source == db.HintSourceKnowledge || spec.Source == db.HintSourceMidRunCheck {
 		return id, true, nil
 	}
 
