@@ -11,7 +11,7 @@ import (
 
 func (t *ToolSet) addHypothesis() actool.CoreTool {
 	return t.writeExpTool("add_hypothesis",
-		"登记一条可验证假设（独立于事实/漏洞的推理层节点），可选把已有 fact/finding 作为支持或反驳证据连到假设（supports/refutes）。假设只是待验证主张，不会自动变成事实或证明目标；证据是否充分仍由规划者判断。",
+		"登记一条**跨意图共享**的可验证工作假设（单条意图内的局部假设直接写在 add_intent.hypothesis 即可，避免双轨重复）。可选把已有 fact/finding 作为 supports/refutes 证据连到假设；假设只是待验证主张，不会自动变成事实或证明目标。",
 		obj(map[string]any{
 			"summary":      str("一句话假设摘要（必填）"),
 			"hypothesis":   str("可选：完整假设描述/预期结果"),
@@ -31,7 +31,11 @@ func (t *ToolSet) addHypothesis() actool.CoreTool {
 			if a.Summary == "" {
 				return actool.Errorf("summary 必填"), nil
 			}
-			id, err := t.ts.AddHypothesis(a.Summary, a.Hypothesis, pidList(a.AssetIDs))
+			origin := t.worker
+			if origin == "" {
+				origin = "planner"
+			}
+			id, err := t.ts.AddHypothesisFrom(a.Summary, a.Hypothesis, origin, pidList(a.AssetIDs), t.ownerNode)
 			if err != nil {
 				return actool.Errorf("add_hypothesis: " + err.Error()), nil
 			}

@@ -1,6 +1,10 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/lin9527ya/blade/agent"
+)
 
 // explorationInvariants 是图完整性体检的只读入口：GET /api/exploration/invariants?task=<id>。
 //
@@ -17,6 +21,10 @@ func (s *Server) explorationInvariants(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if health, herr := t.Store.BlackboardHealthSummary(r.Context()); herr == nil && health != nil {
+		health.ProjectionTrimsTotal = agent.ProjectionBudgetTrimsTotal()
+		rep.Health = health
 	}
 	writeJSON(w, http.StatusOK, rep)
 }

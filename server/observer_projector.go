@@ -22,7 +22,8 @@ var (
 )
 
 const (
-	observerPollInterval        = 5 * time.Second
+	observerFallbackInterval    = 20 * time.Second
+	observerWakeDebounce        = 150 * time.Millisecond
 	observerDefaultCooldown     = 20 * time.Second
 	observerDeterministicStream = "deterministic_observer"
 	observerLLMStream           = "llm_projector"
@@ -104,12 +105,32 @@ func (e *Engine) observerLoop(ctx context.Context, t *Task) {
 		st.breakthroughInit = true
 	}
 
-	ticker := time.NewTicker(observerPollInterval)
+	ticker := time.NewTicker(observerFallbackInterval)
 	defer ticker.Stop()
+	wakeCh := t.observerWake
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-wakeCh:
+			// Short debounce coalesces rapid bursts (e.g. concurrent tool_result
+			// writes) while delivering same-asset breakthroughs in <200ms.
+			timer := time.NewTimer(observerWakeDebounce)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			// Drain any extra wake queued during debounce.
+			select {
+			case <-wakeCh:
+			default:
+			}
+			if e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
+				continue
+			}
+			e.runObserverTick(ctx, t, st)
 		case <-ticker.C:
 			if e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
 				continue

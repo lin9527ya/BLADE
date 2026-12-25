@@ -32,16 +32,17 @@ import (
 // （SearchExtraTools 自 11-26 起零调用）——等于把纠偏能力藏了起来，逼模型改用
 // "重派一条新意图"来绕开问题。
 var plannerDeferredTools = []string{
-	// 只保留 0.9.42 的低频/目录型工具。探索、回溯、证据核对、路线先验、
-	// 依赖自救与纠偏工具必须直接可见：SearchExtraTools 在生产里长期零调用，
-	// deferred 等于把这些能力从模型工具面上删除。
-	"record_playbook",
+	// 保持 <= 7 的克制基线（见 planner_deferred_test.go），把真正存在于
+	// PlannerTools 且仅在低频/收官/簿记阶段使用的工具放入 deferred，替换掉已不在
+	// PlannerTools 里的旧名字，避免浪费 Zone-0 工具 schema token；所有探索、
+	// 回溯、证据核对与就地纠偏工具保持一等可见。
 	"record_playbook_feedback",
-	"promote_knowledge",
-	"merge_findings",
 	"set_dependency_mode",
 	"drop_dependency",
 	"reopen_intent",
+	"accept_artifact_risk",
+	"accept_footprint_risk",
+	"set_hypothesis_state",
 }
 
 // mergeDeferred 把内置 deferred 工具并入本轮 DeferredInfo：既要藏 schema、列进
@@ -99,6 +100,7 @@ var workerDeferredTools = []string{
 	"opsec_notes",
 	"list_footprints",
 	"report_detection_check",
+	"submit_task_result", // conclude_intent 已直接支持结构化 evidence_ids/artifact_ids/open_questions，避免双轨重复总结
 }
 
 func deferWorkerTools(base []actool.CoreTool) []string {

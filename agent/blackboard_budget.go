@@ -6,7 +6,16 @@ import (
 	"log"
 	"os"
 	"sort"
+	"sync/atomic"
 )
+
+var projectionBudgetTrimsTotal atomic.Uint64
+
+// ProjectionBudgetTrimsTotal returns the process-wide count of blackboard
+// projection views that exceeded the global char budget and were trimmed.
+func ProjectionBudgetTrimsTotal() uint64 {
+	return projectionBudgetTrimsTotal.Load()
+}
 
 // Global per-wake budget for the bounded blackboard view. Individual section
 // caps still apply, but a long-running task can stack many of them into one
@@ -111,6 +120,7 @@ func applyProjectionBudgetWith(out map[string]any, budget int) map[string]any {
 	}
 	stats := map[string]any{"bytes": total, "budget": budget}
 	if len(trimmed) > 0 {
+		projectionBudgetTrimsTotal.Add(1)
 		stats["trimmed"] = trimmed
 		out["budget_trimmed"] = trimmed
 	}

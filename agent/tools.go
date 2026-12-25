@@ -4512,19 +4512,25 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 // 完成时以语义为准；失败/超时收尾仍记 blocked/exhausted——没跑成不是结论。
 func (t *ToolSet) concludeIntent() actool.CoreTool {
 	return t.writeExpTool("conclude_intent",
-		"声明你领到的意图的【语义终态】——只在该方向真正得出结论时调用一次：\n"+
+		"声明你领到的意图的【语义终态】——只在该方向真正得出结论时调用一次（可选顺带传入 evidence_ids/artifact_ids/open_questions，自动写入结构化收尾摘要，无需再重复调用 submit_task_result）：\n"+
 			"  · negative：探针确实发出且有回包，回包【明确否定】了该假设（note 写清是什么证据否定）。\n"+
 			"  · out-of-scope：该方向超出了任务授权范围（note 写清越界点）。\n"+
 			"  · blocked：平台或外部因素导致本意图**无法执行**——出口代理不可用、平台故障、目标整站不可达等（note 写清是哪一种、证据是什么）。这是「外部阻断」，不是方向结论，也不是「没打进去」的委婉说法。\n"+
 			"正常完成时意图将以你声明的语义收尾；若因失败/超时收尾仍是 blocked/exhausted——没测成不得用本工具包装成结论。",
 		obj(map[string]any{
-			"outcome": str("negative（探针实证否定）| out-of-scope（超出授权范围）| blocked（平台/外部阻断，无法执行）"),
-			"note":    str("一句话原因：negative 写清是什么证据否定；out-of-scope 写清越界点；blocked 写清外部阻断的类型与证据"),
+			"outcome":        str("negative（探针实证否定）| out-of-scope（超出授权范围）| blocked（平台/外部阻断，无法执行）"),
+			"note":           str("一句话原因：negative 写清是什么证据否定；out-of-scope 写清越界点；blocked 写清外部阻断的类型与证据"),
+			"evidence_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：支撑该结论的关键事实/发现 id"},
+			"artifact_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：相关产物/执行 id"},
+			"open_questions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：仍待后续跟进的未解问题"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Outcome string `json:"outcome"`
-				Note    string `json:"note"`
+				Outcome       string            `json:"outcome"`
+				Note          string            `json:"note"`
+				EvidenceIDs   []json.RawMessage `json:"evidence_ids"`
+				ArtifactIDs   []json.RawMessage `json:"artifact_ids"`
+				OpenQuestions []string          `json:"open_questions"`
 			}
 			_ = json.Unmarshal(in, &a)
 			outcome := strings.TrimSpace(a.Outcome)
@@ -4557,6 +4563,30 @@ func (t *ToolSet) concludeIntent() actool.CoreTool {
 			}
 			if err := t.ts.SetIntentSemanticOutcome(t.ownerNode, outcome, note); err != nil {
 				return actool.Errorf("conclude_intent: " + err.Error()), nil
+			}
+			// 收口双轨：同步把结构化结果写入 intent.payload.result，避免 Worker 重复调 submit_task_result。
+			evIDs := pidList(a.EvidenceIDs)
+			artIDs := pidList(a.ArtifactIDs)
+			if note != "" || len(evIDs) > 0 || len(artIDs) > 0 || len(a.OpenQuestions) > 0 {
+				status := "completed"
+				if outcome == "blocked" {
+					status = "blocked"
+				}
+				summary := note
+				if summary == "" {
+					summary = outcome
+				}
+				res := map[string]any{"status": status, "summary": summary}
+				if len(evIDs) > 0 {
+					res["evidence_ids"] = evIDs
+				}
+				if len(artIDs) > 0 {
+					res["artifact_ids"] = artIDs
+				}
+				if len(a.OpenQuestions) > 0 {
+					res["open_questions"] = a.OpenQuestions
+				}
+				_ = t.ts.SetIntentResult(t.ownerNode, res)
 			}
 			msg := fmt.Sprintf("已记录意图 #%d 的语义终态 %s：正常完成时以 %s 收尾；若因失败/超时收尾仍记 blocked/exhausted。", t.ownerNode, outcome, outcome)
 			if t.writes.Total() == 0 {

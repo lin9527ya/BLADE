@@ -1568,6 +1568,9 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = time.Now()
 	}
+	if r.Kind == "tool_result" {
+		t.NotifyObserver()
+	}
 	e.bc.Publish(t.ID, r)
 	e.touch(t.ID)
 	// 任务级「目标连续不可达」熔断：所有 worker/planner 活动都经过这里，统一观察

@@ -101,6 +101,8 @@ func (s *Server) metricsPrometheus(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "blade_system_hints_emitted_total %d\n", systemHintsEmittedTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_knowledge_source_leads_total Structured pointer leads indexed by 0-Token deterministic knowledge sources.\n# TYPE blade_knowledge_source_leads_total counter\n")
 	fmt.Fprintf(&b, "blade_knowledge_source_leads_total %d\n", knowledgeSourceLeadsTotal.Load())
+	fmt.Fprintf(&b, "# HELP blade_projection_budget_trims_total Blackboard projection views trimmed to stay within the global character budget.\n# TYPE blade_projection_budget_trims_total counter\n")
+	fmt.Fprintf(&b, "blade_projection_budget_trims_total %d\n", agent.ProjectionBudgetTrimsTotal())
 	fmt.Fprintf(&b, "# HELP blade_hostile_target_alerts_total Deterministic anti-counterattack trap and canary alerts.\n# TYPE blade_hostile_target_alerts_total counter\n")
 	fmt.Fprintf(&b, "blade_hostile_target_alerts_total{kind=\"canary\"} %d\n", hostileAlertCanaryTotal.Load())
 	fmt.Fprintf(&b, "blade_hostile_target_alerts_total{kind=\"trap\"} %d\n", hostileAlertTrapTotal.Load())

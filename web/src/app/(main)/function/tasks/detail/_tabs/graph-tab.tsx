@@ -108,9 +108,63 @@ export function GraphTab({ taskId }: { taskId: string }) {
   );
 
   const summary = graphAuditSummary(audit);
+  const health = audit?.health;
+  const showHealth =
+    health &&
+    (health.intents_total > 0 ||
+      health.ks_leads_total > 0 ||
+      health.dead_ends_total > 0 ||
+      health.active_human_hints > 0 ||
+      health.active_system_hints > 0);
+  const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
 
   return (
     <div className="flex flex-col gap-3">
+      {showHealth && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border bg-card px-3 py-2 text-xs">
+          <span className="font-medium text-foreground">黑板效能</span>
+          <span>
+            意图有效产出率{" "}
+            <b className="tabular-nums">{health.intents_terminal > 0 ? pct(health.intent_yield_rate) : "—"}</b>
+            <span className="text-muted-foreground">
+              {" "}
+              ({health.intents_with_yield}/{health.intents_terminal} 终态 · 共 {health.intents_total})
+            </span>
+          </span>
+          <span>
+            0-Token 线索采纳{" "}
+            <b className="tabular-nums">{health.ks_leads_total > 0 ? pct(health.ks_lead_adoption_rate) : "—"}</b>
+            <span className="text-muted-foreground">
+              {" "}
+              ({health.ks_leads_adopted}/{health.ks_leads_total})
+            </span>
+          </span>
+          <span>
+            Dead-End <b className="tabular-nums">{health.dead_ends_total}</b>
+          </span>
+          <span>
+            活跃提示{" "}
+            <b className="tabular-nums">
+              人工 {health.active_human_hints} / 系统 {health.active_system_hints}
+            </b>
+          </span>
+          {health.contradictions_active > 0 && (
+            <Badge variant="destructive" className="h-5 px-1.5 text-[11px]">
+              未决矛盾 {health.contradictions_active}
+            </Badge>
+          )}
+          {health.content_artifacts_total > 0 && (
+            <span className="text-muted-foreground">
+              CAS 归档 <b className="text-foreground tabular-nums">{health.content_artifacts_total}</b>
+            </span>
+          )}
+          {(health.projection_trims_total ?? 0) > 0 && (
+            <span className="text-muted-foreground">
+              预算裁剪 <b className="text-foreground tabular-nums">{health.projection_trims_total}</b>
+            </span>
+          )}
+        </div>
+      )}
       {!summary.clean && (
         <Card
           className={

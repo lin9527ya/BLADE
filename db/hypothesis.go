@@ -5,18 +5,36 @@ import (
 	"fmt"
 )
 
-// Hypothesis nodes separate an explicit expectation from confirmed facts.
-// Evidence facts/findings point at a hypothesis with supports/refutes edges;
-// the hypothesis state stays advisory until a caller/promotion explicitly changes it.
+// Hypothesis nodes separate an explicit cross-intent working expectation from
+// confirmed facts. Evidence facts/findings point at a hypothesis with
+// supports/refutes edges; single-intent hypotheses belong directly in
+// intent.payload.hypothesis.
 func (s *ExplorationStore) AddHypothesis(summary, hypothesis string, anchors []int64) (int64, error) {
+	return s.AddHypothesisFrom(summary, hypothesis, "planner", anchors, 0)
+}
+
+// AddHypothesisFrom creates a hypothesis node with explicit origin and optional
+// producerIntentID lineage edge (intent --yields--> hypothesis).
+func (s *ExplorationStore) AddHypothesisFrom(summary, hypothesis, origin string, anchors []int64, producerIntentID int64) (int64, error) {
 	if summary == "" {
 		summary = hypothesis
+	}
+	if origin == "" {
+		origin = "planner"
 	}
 	payload := map[string]any{"summary": summary}
 	if hypothesis != "" {
 		payload["hypothesis"] = hypothesis
 	}
-	return s.AddNode(KindHypothesis, payload, 5, "open", "planner", anchors)
+	id, err := s.AddNode(KindHypothesis, payload, 5, "open", origin, anchors)
+	if err != nil {
+		return 0, err
+	}
+	if producerIntentID > 0 {
+		_, _ = s.db.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+			s.expID, producerIntentID, RelYields, id)
+	}
+	return id, nil
 }
 
 func (s *ExplorationStore) LinkHypothesisEvidence(hypothesisID int64, rel string, evidenceIDs []int64) error {

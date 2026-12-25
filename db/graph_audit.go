@@ -31,11 +31,12 @@ type GraphIssue struct {
 // GraphAuditReport 是一次体检的完整结论。Counts 按 Code 精确汇总；只有 Issues 示例按类截断。
 // dependency_cycle 的单位是循环强连通分量，不是简单环数。
 type GraphAuditReport struct {
-	ExplorationID int64           `json:"exploration_id"`
-	CheckedAt     time.Time       `json:"checked_at"`
-	Counts        map[string]int  `json:"counts"`
-	Issues        []GraphIssue    `json:"issues"`
-	Truncated     map[string]bool `json:"truncated,omitempty"`
+	ExplorationID int64                    `json:"exploration_id"`
+	CheckedAt     time.Time                `json:"checked_at"`
+	Counts        map[string]int           `json:"counts"`
+	Issues        []GraphIssue             `json:"issues"`
+	Truncated     map[string]bool          `json:"truncated,omitempty"`
+	Health        *BlackboardHealthSummary `json:"health,omitempty"`
 }
 
 // Clean 报告"没有 error 级问题"；warn 不影响它（warn 多为正常中间态）。

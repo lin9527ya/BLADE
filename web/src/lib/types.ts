@@ -254,12 +254,30 @@ export interface GraphAuditIssue {
   detail?: string;
 }
 
+export interface BlackboardHealthSummary {
+  intents_total: number;
+  intents_terminal: number;
+  intents_with_yield: number;
+  intent_yield_rate: number;
+  dead_ends_total: number;
+  ks_leads_total: number;
+  ks_leads_adopted: number;
+  ks_lead_adoption_rate: number;
+  active_human_hints: number;
+  active_system_hints: number;
+  contradictions_active: number;
+  hypotheses_open: number;
+  content_artifacts_total: number;
+  projection_trims_total?: number;
+}
+
 export interface GraphAuditReport {
   exploration_id: number;
   checked_at: string;
   counts: Record<string, number>;
   issues: GraphAuditIssue[];
   truncated?: Record<string, boolean>;
+  health?: BlackboardHealthSummary;
 }
 
 // Task asset view — server-side enriched, paginated.

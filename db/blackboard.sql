@@ -569,3 +569,10 @@ CREATE INDEX IF NOT EXISTS idx_exploration_nodes_intent_dedup
 CREATE INDEX IF NOT EXISTS idx_exploration_nodes_hint_dedup
   ON exploration_nodes(exploration_id, (payload->>'dedup_key'))
   WHERE kind='hint' AND state='active' AND payload ? 'dedup_key';
+
+-- Partial index for ScopedWorkerContext full-history area dead-end lookup
+-- (confirmed negative/dead_end facts and ruled_out findings).
+CREATE INDEX IF NOT EXISTS idx_expnodes_dead_ends
+  ON exploration_nodes(exploration_id, id DESC)
+  WHERE (kind='fact' AND state='confirmed' AND (payload->>'polarity'='negative' OR payload->>'fact_type'='dead_end'))
+     OR (kind='finding' AND state='ruled_out');

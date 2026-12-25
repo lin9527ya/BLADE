@@ -135,3 +135,42 @@ VALUES ($1,$2,'work#2','run_execution','curl https://obs.example.test/decoy','co
 	}
 	_ = time.Now()
 }
+
+func TestTaskNotifyObserverIsEventDrivenAndZeroSafe(t *testing.T) {
+	// Zero-value and nil safety.
+	var nilTask *Task
+	nilTask.NotifyObserver()
+	zeroTask := &Task{}
+	zeroTask.NotifyObserver()
+
+	tk := &Task{
+		ID:           "obs-wake",
+		notify:       make(chan struct{}, 1),
+		workerNotify: make(chan struct{}, 1),
+		observerWake: make(chan struct{}, 1),
+	}
+	// Critical fact (credential) and human hint both wake observer immediately without blocking.
+	tk.NotifyFact("credential", 1, 10, "found admin token", []int64{7})
+	select {
+	case <-tk.observerWake:
+	default:
+		t.Fatal("expected critical NotifyFact(credential) to wake observer immediately")
+	}
+
+	tk.NotifyHint([]string{"focus on /admin"})
+	select {
+	case <-tk.observerWake:
+	default:
+		t.Fatal("expected NotifyHint to wake observer immediately")
+	}
+
+	// Burst notifications must coalesce cleanly into the 1-slot buffer without blocking.
+	for i := 0; i < 10; i++ {
+		tk.NotifyDone(int64(i+1), "done")
+	}
+	select {
+	case <-tk.observerWake:
+	default:
+		t.Fatal("expected NotifyDone to wake observer immediately")
+	}
+}

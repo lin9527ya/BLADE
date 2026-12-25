@@ -105,6 +105,7 @@ type Task struct {
 	Guard                   *guard.Guard           `json:"-"`
 	notify                  chan struct{}
 	workerNotify            chan struct{}
+	observerWake            chan struct{}
 	lifecycleMu             sync.RWMutex
 	llmMu                   sync.RWMutex
 
@@ -2295,7 +2296,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		MobileDeviceID:          pt.MobileDeviceID,
 		MobileProxyMode:         pt.MobileProxyMode,
 		FirstRunAt:              unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
-		Store: store, Guard: guard.NewWithInterceptor(ic, pt.ID), notify: make(chan struct{}, 1), workerNotify: make(chan struct{}, 1),
+		Store: store, Guard: guard.NewWithInterceptor(ic, pt.ID), notify: make(chan struct{}, 1), workerNotify: make(chan struct{}, 1), observerWake: make(chan struct{}, 1),
 	}
 	if store != nil && t.Guard != nil {
 		t.Guard.SetReviewLedgerProvider(func(_ int64, _ string, _ json.RawMessage) *intercept.ReviewLedger {
@@ -3521,6 +3522,19 @@ func (t *Task) NotifyWorkers() {
 	}
 }
 
+// NotifyObserver wakes the deterministic observer loop immediately so same-asset
+// breakthroughs (credentials, footholds, hints) and stagnation checks react in
+// milliseconds instead of waiting for the fallback polling tick.
+func (t *Task) NotifyObserver() {
+	if t == nil || t.observerWake == nil {
+		return
+	}
+	select {
+	case t.observerWake <- struct{}{}:
+	default:
+	}
+}
+
 // StopTimers resets trigger coalescing batch counters on task stop/completion.
 func (t *Task) StopTimers() {
 	if t == nil {
@@ -3774,6 +3788,7 @@ func (t *Task) HasUrgentTrigger() bool {
 // the next round. Mid-priority completion events use leading-edge + 5s coalescing.
 func (t *Task) NotifyDone(intentID int64, state string) {
 	t.markDriftDirty()
+	t.NotifyObserver()
 	if intentID <= 0 {
 		t.Notify()
 		return
@@ -3939,6 +3954,7 @@ func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, a
 		Kind: kind, IntentID: intentID, FactID: factID, Summary: summary, AssetIDs: append([]int64(nil), assetIDs...),
 	}
 	if isCriticalTriggerKind(kind) {
+		t.NotifyObserver()
 		t.notifyImmediateTrigger(ev)
 		return
 	}
@@ -4126,6 +4142,7 @@ func (t *Task) NotifyHint(texts []string) {
 	if len(texts) == 0 {
 		return
 	}
+	t.NotifyObserver()
 	t.notifyImmediateTrigger(agent.TriggerEvent{Kind: "hint", Hints: texts})
 }
 
