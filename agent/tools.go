@@ -4000,7 +4000,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		assetIDs := pidList(a.AssetIDs)
+		assetIDs := t.resolveInheritedAssetIDs(pidList(a.AssetIDs), intentID)
 		// 重复登记检查：同任务、同 vulnclass、资产有交集、摘要高度相似 → 拒收并指回
 		// 已有条目。重复 finding 会让报告里同一条漏洞出现两次、findings_total 虚高，
 		// planner 误判目标达成。确实不同请把差异写进 summary。
@@ -4943,7 +4943,8 @@ func (t *ToolSet) recordLoot(kind string, base lootBase, extra map[string]any) (
 	if kind == db.KindFootprint {
 		rel = db.RelLeaves
 	}
-	id, woken, err := t.ts.AddLinkedNodeWake(kind, payload, 8, state, t.worker, pidList(base.AssetIDs), intent, rel)
+	anchors := t.resolveInheritedAssetIDs(pidList(base.AssetIDs), intent)
+	id, woken, err := t.ts.AddLinkedNodeWake(kind, payload, 8, state, t.worker, anchors, intent, rel)
 	if err != nil {
 		return 0, err
 	}
@@ -4951,6 +4952,26 @@ func (t *ToolSet) recordLoot(kind string, base lootBase, extra map[string]any) (
 		t.notifyWake(woken, id)
 	}
 	return id, nil
+}
+
+// resolveInheritedAssetIDs fills empty asset_ids by inheriting the parent
+// intent's anchored assets, or falling back to the single service asset in
+// the current task scope when unambiguous (never guesses across multiple assets).
+func (t *ToolSet) resolveInheritedAssetIDs(assetIDs []int64, intentID int64) []int64 {
+	if len(assetIDs) > 0 || t == nil {
+		return assetIDs
+	}
+	if intentID > 0 && t.ts != nil {
+		if anchors, err := t.ts.NodeAnchors(intentID); err == nil && len(anchors) > 0 {
+			return anchors
+		}
+	}
+	if t.as != nil && t.taskID > 0 {
+		if assets, err := t.as.ListInScope(t.taskID, "service", 2, 0); err == nil && len(assets) == 1 && assets[0] != nil && assets[0].ID > 0 {
+			return []int64{assets[0].ID}
+		}
+	}
+	return assetIDs
 }
 
 // resolveFindingRace is the finding analogue of resolveRace: a confirmed

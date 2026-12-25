@@ -214,3 +214,68 @@ func TestPlaybookFeedbackAndStatus(t *testing.T) {
 		t.Fatalf("列表/状态过滤不对：%v total=%d %+v", err, total, list)
 	}
 }
+
+// TestUpsertPlaybookDedupSameSourceNodeAndSimilarSlug：同任务同指纹下，同一源节点或
+// 高度相似的 technique_key slug 必须合并更新原卡，而不同漏洞类仍独立建卡。
+func TestUpsertPlaybookDedupSameSourceNodeAndSimilarSlug(t *testing.T) {
+	_, as, _ := playbookFixture(t)
+	fp := PlaybookFingerprint{Technologies: []string{"flask", "werkzeug"}, FaviconMMH3: "-909", ServiceName: "http", Port: 18888}
+
+	// 1. 首次写入（source_node_id=1576）
+	first, inserted, err := as.UpsertPlaybook(Playbook{
+		Fingerprint:  fp,
+		TechniqueKey: "flask-session-cookie-forgery-uid-enum",
+		Title:        "test-playbook-Flask session 伪造 #1",
+		Steps:        "step 1",
+		Confidence:   ConfidenceHigh,
+		SourceTaskID: "99914",
+		SourceNodeID: 1576,
+	})
+	if err != nil || !inserted {
+		t.Fatalf("first upsert failed: err=%v inserted=%v", err, inserted)
+	}
+
+	// 2. 相同 source_node_id=1576 但模型起了不同 slug -> 必须合并更新原卡
+	sameNode, inserted, err := as.UpsertPlaybook(Playbook{
+		Fingerprint:  fp,
+		TechniqueKey: "flask-secret-key-forge-session-uid-impersonation",
+		Title:        "test-playbook-Flask session 伪造 #2",
+		Steps:        "step 2",
+		Confidence:   ConfidenceHigh,
+		SourceTaskID: "99914",
+		SourceNodeID: 1576,
+	})
+	if err != nil || inserted || sameNode.ID != first.ID || sameNode.Revision != 2 {
+		t.Fatalf("same source_node_id should update existing card #%d, got id=%d rev=%d inserted=%v err=%v",
+			first.ID, sameNode.ID, sameNode.Revision, inserted, err)
+	}
+
+	// 3. 不同 source_node_id=1554 但同任务同指纹且 slug 高重合（Jaccard >= 0.5）-> 必须合并更新原卡
+	simSlug, inserted, err := as.UpsertPlaybook(Playbook{
+		Fingerprint:  fp,
+		TechniqueKey: "flask-session-cookie-forgery-secret-key",
+		Title:        "test-playbook-Flask session 伪造 #3",
+		Steps:        "step 3",
+		Confidence:   ConfidenceHigh,
+		SourceTaskID: "99914",
+		SourceNodeID: 1554,
+	})
+	if err != nil || inserted || simSlug.ID != first.ID || simSlug.Revision != 3 {
+		t.Fatalf("similar slug in same task should update existing card #%d, got id=%d rev=%d inserted=%v err=%v",
+			first.ID, simSlug.ID, simSlug.Revision, inserted, err)
+	}
+
+	// 4. 同任务同指纹但完全不同漏洞类（SSTI）-> 必须独立建新卡
+	distinct, inserted, err := as.UpsertPlaybook(Playbook{
+		Fingerprint:  fp,
+		TechniqueKey: "flask-jinja-bio-ssti-card-rce",
+		Title:        "test-playbook-Flask SSTI RCE",
+		Steps:        "step ssti",
+		Confidence:   ConfidenceHigh,
+		SourceTaskID: "99914",
+		SourceNodeID: 1533,
+	})
+	if err != nil || !inserted || distinct.ID == first.ID {
+		t.Fatalf("distinct vulnerability class must create a new card, got id=%d inserted=%v err=%v", distinct.ID, inserted, err)
+	}
+}

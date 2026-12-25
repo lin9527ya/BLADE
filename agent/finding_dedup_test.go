@@ -40,3 +40,48 @@ func TestReportFindingRejectsDuplicate(t *testing.T) {
 		t.Fatalf("重复登记应被拒并指向合并工具：%s", out)
 	}
 }
+
+func TestReportFindingInheritsIntentAssetIDsWhenOmitted(t *testing.T) {
+	tools, st, _ := newToolWorker(t)
+	d := testDB(t)
+	defer d.Close()
+	aid, err := d.Assets().UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "https://inherit-asset.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, aid) })
+
+	anchoredIntent, err := st.AddIntentGraph(map[string]any{
+		"summary":   "anchored intent for finding inheritance",
+		"asset_ids": []int64{aid},
+	}, 7, []int64{aid}, "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetNodeState(anchoredIntent, "running"); err != nil {
+		t.Fatal(err)
+	}
+	tools.SetOwnerNode(anchoredIntent)
+
+	// Omit asset_ids in report_finding -> must inherit [aid] from anchoredIntent.
+	body := fmt.Sprintf(`{"vulnclass":"idor","severity":"medium","summary":"未传 asset_ids 应继承意图锚点资产","confidence":"high","evidence":"GET /api/messages/1 -> 200","intent_id":%d}`, anchoredIntent)
+	out := callTool(t, tools.WorkerTools(), "report_finding", body)
+	if !strings.Contains(out, "finding recorded") {
+		t.Fatalf("expected finding recorded, got: %s", out)
+	}
+	findings, err := st.ActiveFindingsByClass("idor", 10)
+	if err != nil || len(findings) == 0 {
+		t.Fatalf("expected active idor finding, got %+v err=%v", findings, err)
+	}
+	found := false
+	for _, f := range findings {
+		for _, id := range f.AssetIDs {
+			if id == aid {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected finding to inherit asset_id=%d from intent #%d, got findings=%+v", aid, anchoredIntent, findings)
+	}
+}

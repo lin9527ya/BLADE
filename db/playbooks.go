@@ -328,6 +328,96 @@ func scanPlaybook(sc interface{ Scan(...any) error }) (*Playbook, error) {
 	return &p, nil
 }
 
+// playbookSlugTokens splits a normalized technique_key into meaningful lowercase tokens.
+func playbookSlugTokens(slug string) map[string]struct{} {
+	norm := NormalizeTechniqueKey(slug)
+	if norm == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(norm, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.'
+	})
+	out := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		if len(part) >= 2 {
+			out[part] = struct{}{}
+		}
+	}
+	return out
+}
+
+// playbookSlugSimilarity computes Jaccard token overlap between two technique_key slugs.
+// Requires at least 2 shared meaningful tokens so generic single-word overlaps (e.g. "flask")
+// never falsely collide distinct vulnerability classes.
+func playbookSlugSimilarity(a, b string) float64 {
+	ta := playbookSlugTokens(a)
+	tb := playbookSlugTokens(b)
+	if len(ta) == 0 || len(tb) == 0 {
+		return 0
+	}
+	inter := 0
+	for k := range ta {
+		if _, ok := tb[k]; ok {
+			inter++
+		}
+	}
+	if inter < 2 {
+		return 0
+	}
+	union := len(ta) + len(tb) - inter
+	if union <= 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
+}
+
+// resolveDuplicateTaskPlaybookKeyTx checks whether the same task already distilled
+// an active playbook card for the same fingerprint & source node (or a near-identical
+// technique_key slug for the same card_kind). Returning the existing technique_key
+// routes the upsert into an in-place revision bump instead of creating duplicate cards.
+func resolveDuplicateTaskPlaybookKeyTx(tx *sql.Tx, fpKey, sourceTask string, sourceNodeID int64, cardKind, tech string) (string, error) {
+	if tx == nil || fpKey == "" || sourceTask == "" {
+		return "", nil
+	}
+	rows, err := tx.Query(`SELECT technique_key, COALESCE(card_kind,'exploit'), source_node_id
+FROM attack_playbooks
+WHERE fingerprint_key=$1 AND source_task_id=$2 AND status='active'
+ORDER BY id ASC`, fpKey, sourceTask)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	var bestSlug string
+	bestSim := 0.0
+	for rows.Next() {
+		var existingTech, existingKind string
+		var existingNodeID int64
+		if err := rows.Scan(&existingTech, &existingKind, &existingNodeID); err != nil {
+			return "", err
+		}
+		existingKind = NormalizePlaybookCardKind(existingKind)
+		if existingTech == tech {
+			return tech, nil
+		}
+		// Rule A: exact same source node & card_kind -> always update the existing card.
+		if sourceNodeID > 0 && existingNodeID == sourceNodeID && existingKind == cardKind {
+			return existingTech, nil
+		}
+		// Rule B: same task + same fingerprint + same card_kind + high slug overlap (>= 0.5).
+		if existingKind == cardKind {
+			if sim := playbookSlugSimilarity(tech, existingTech); sim >= 0.5 && sim > bestSim {
+				bestSim = sim
+				bestSlug = existingTech
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return bestSlug, nil
+}
+
 // UpsertPlaybook 写入一张卡片：按 (fingerprint_key, technique_key) 去重。
 // 命中时更新内容并 revision+1，**保留** uses/successes/failures（统计不能因更新丢失）。
 // 返回 inserted=true 表示新建。
@@ -370,6 +460,19 @@ func (s *AssetStore) UpsertPlaybookWithTerms(p Playbook, terms []string) (*Playb
 		return nil, false, err
 	}
 	defer tx.Rollback()
+	// 同任务同指纹并发沉淀先串行化并查重，防止同一源节点或同主题因模型起了略微
+	// 不同的 technique_key slug 在 1 秒内建出多张重复卡片。
+	sourceTask := strings.TrimSpace(p.SourceTaskID)
+	if sourceTask != "" {
+		if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "pb-src:"+key+"|"+sourceTask); err != nil {
+			return nil, false, err
+		}
+		if canonical, cerr := resolveDuplicateTaskPlaybookKeyTx(tx, key, sourceTask, p.SourceNodeID, cardKind, tech); cerr != nil {
+			return nil, false, cerr
+		} else if canonical != "" {
+			tech = canonical
+		}
+	}
 	// 同一 (指纹, 手法) 的并发写入必须串行：否则两个新插入会有一个走
 	// ON CONFLICT 更新，却来不及在更新前冻结旧版本。
 	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, key+"|"+tech); err != nil {

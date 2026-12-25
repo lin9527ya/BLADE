@@ -93,3 +93,52 @@ func TestObserveEgressRotatesOnWAF(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 }
+
+// 回环目标（127.0.0.1 / localhost / ::1）不可达与外网 Clash 节点无关，不得触发无意义切节点。
+func TestObserveEgressSkipsLoopbackUnreachable(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "127.0.0.1:18888", "localhost", "localhost:8080", "[::1]:8888", "::1"} {
+		if !isLoopbackEgressHost(host) {
+			t.Fatalf("expected %q to be detected as loopback host", host)
+		}
+	}
+	for _, host := range []string{"example.com", "203.0.113.9:443", "10.0.0.1", ""} {
+		if isLoopbackEgressHost(host) {
+			t.Fatalf("expected %q NOT to be detected as loopback host", host)
+		}
+	}
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+	if err := m.pg.SetSetting("clash_api_url", "http://127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pg.SetSetting("clash_auto_rotate", "true"); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("egress loopback", "x", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	defer m.pg.DeleteTask(tid)
+	e := NewEngine(m)
+	rotated := make(chan string, 4)
+	e.rotateEgressHook = func(_ context.Context, reason string) (ClashRotation, error) {
+		rotated <- reason
+		return ClashRotation{Group: "G", From: "A", To: "B", EgressIP: "203.0.113.9"}, nil
+	}
+
+	loopDead := db.Activity{Kind: "tool_result",
+		Detail: "HTTP/1.1 502 Bad Gateway when requesting http://127.0.0.1:18888/preview-url"}
+	e.observeEgress(task, loopDead)
+	e.observeEgress(task, loopDead)
+	e.observeEgress(task, loopDead)
+	select {
+	case reason := <-rotated:
+		t.Fatalf("loopback unreachable must NOT trigger Clash rotation, got reason=%q", reason)
+	case <-time.After(250 * time.Millisecond):
+	}
+}

@@ -847,6 +847,10 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	pg := s.m.pg
 	maxTurns := s.agentMaxTurns(c.AgentKey)
+	if maxTurns == 0 && c.AgentKey == "reporter" {
+		// Prevent unbounded reporter Bash/trace crawling when no explicit DB max_turns is configured.
+		maxTurns = defaultReporterMaxTurns
+	}
 	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
 	webSearch := false
 	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {

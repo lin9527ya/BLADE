@@ -45,4 +45,12 @@ func TestUntrustedToolOutputSkipList(t *testing.T) {
 	if res.Content[0].Text != `{"id":12}` {
 		t.Fatalf("skip tool result changed: %q", res.Content[0].Text)
 	}
+
+	// Platform-owned list_task_scope note mentions add_task_scope and must not self-trigger injection fence.
+	scopeTool := readTool("list_task_scope", "test", obj(map[string]any{}), func(context.Context, json.RawMessage) (actool.Result, error) {
+		return actool.Text(`{"note":"planner 再用 add_task_scope 扩面"}`), nil
+	})
+	if wrapUntrustedOutput(scopeTool) != scopeTool {
+		t.Fatal("list_task_scope should be in untrustedOutputSkip")
+	}
 }

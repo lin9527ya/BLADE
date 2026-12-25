@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -157,6 +159,38 @@ func detectEgressFailure(text string) (host string, sig egressSignal, ok bool) {
 // 两类证据都会触发换出口：强 WAF 指纹（挑战页 + 403/429），以及连接层的持续
 // 不可达（超时/DNS/代理网关错误）。后者是用户的实际场景：出口 IP 被目标侧防火墙
 // 静默丢弃时，代理端口本身健康、既有的代理池健康检查永远不会切换。
+// isLoopbackEgressHost reports whether host (optionally with :port) resolves to
+// a loopback literal (localhost / *.localhost / 127.0.0.0/8 / ::1).
+// Used strictly to suppress meaningless external Clash node rotations; it NEVER
+// opens or authorizes direct loopback connections.
+func isLoopbackEgressHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "" {
+		return false
+	}
+	if bare, _, err := net.SplitHostPort(h); err == nil {
+		h = bare
+	}
+	h = strings.Trim(h, "[]")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.IsLoopback()
+	}
+	return false
+}
+
+func textMentionsLoopbackWithoutExternalHost(text string) bool {
+	if len(text) == 0 {
+		return false
+	}
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "127.0.0.1") ||
+		strings.Contains(lower, "localhost") ||
+		strings.Contains(lower, "[::1]")
+}
+
 func (e *Engine) observeEgress(t *Task, r db.Activity) {
 	if e == nil || t == nil || e.m == nil || r.Kind != "tool_result" {
 		return
@@ -168,6 +202,10 @@ func (e *Engine) observeEgress(t *Task, r db.Activity) {
 	host, sig, hit := detectEgressFailure(text)
 	if !hit {
 		return // 便宜的特征判断先行；只有像 WAF/不可达才去读设置
+	}
+	if sig == egressSignalUnreachable && (isLoopbackEgressHost(host) || (host == "" && textMentionsLoopbackWithoutExternalHost(text))) {
+		// 回环目标不可达与外网 Clash 节点无关：跳过切节点（绝不放行直连，保持反制隔离边界）。
+		return
 	}
 	if !e.m.ClashAutoRotateEnabled() {
 		return

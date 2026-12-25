@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lin9527ya/Norma/llm"
@@ -112,6 +113,7 @@ type taskLLMStreamHooks struct {
 	current         func() (taskLLMSelection, error)
 	exhaust         func(taskLLMSelection, error) (db.TaskLLMTransition, error)
 	transition      func(taskLLMSelection, db.TaskLLMTransition, error)
+	authAlert       func(taskLLMSelection, int64, string, error)
 	health          *llmpool.Registry
 	chainCandidates func(taskLLMSelection) ([]taskChainCandidate, error)
 }
@@ -364,6 +366,9 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 		},
 		transition: func(selection taskLLMSelection, transition db.TaskLLMTransition, cause error) {
 			r.s.emitTaskLLMTransition(selection.task, transition, cause)
+		},
+		authAlert: func(selection taskLLMSelection, profileID int64, model string, cause error) {
+			r.s.emitTaskLLMAuthAlert(selection.task, profileID, model, cause)
 		},
 		health: r.s.healthRegistry(),
 		chainCandidates: func(selection taskLLMSelection) ([]taskChainCandidate, error) {
@@ -693,7 +698,7 @@ func isHardTaskError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isQuotaExhaustedError(err) {
+	if isQuotaExhaustedError(err) || isPermanentAuthTaskError(err) {
 		return true
 	}
 	s := strings.ToLower(err.Error())
@@ -703,6 +708,64 @@ func isHardTaskError(err error) bool {
 		}
 	}
 	return false
+}
+
+// isPermanentAuthTaskError detects non-transient authentication/permission
+// failures (expired/revoked API key or ended subscription) that will keep
+// failing until the operator updates the profile or switches the task chain.
+func isPermanentAuthTaskError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "status 401") || strings.Contains(s, "api_key_expired") ||
+		strings.Contains(s, "authentication_error") || strings.Contains(s, "invalid_api_key") {
+		return true
+	}
+	if strings.Contains(s, "status 403") && (strings.Contains(s, "permission_error") ||
+		strings.Contains(s, "subscription") || strings.Contains(s, "revoked") ||
+		strings.Contains(s, "account")) {
+		return true
+	}
+	return false
+}
+
+var taskLLMAuthAlertDedup struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+const taskLLMAuthAlertCooldown = 10 * time.Minute
+
+func (s *Server) emitTaskLLMAuthAlert(t *Task, profileID int64, model string, cause error) {
+	if s == nil || s.engine == nil || t == nil || cause == nil {
+		return
+	}
+	key := fmt.Sprintf("%s:%d", t.ID, profileID)
+	now := time.Now()
+	taskLLMAuthAlertDedup.mu.Lock()
+	if taskLLMAuthAlertDedup.last == nil {
+		taskLLMAuthAlertDedup.last = map[string]time.Time{}
+	}
+	if prev, ok := taskLLMAuthAlertDedup.last[key]; ok && now.Sub(prev) < taskLLMAuthAlertCooldown {
+		taskLLMAuthAlertDedup.mu.Unlock()
+		return
+	}
+	taskLLMAuthAlertDedup.last[key] = now
+	taskLLMAuthAlertDedup.mu.Unlock()
+
+	label := fmt.Sprintf("#%d", profileID)
+	if model != "" {
+		label = fmt.Sprintf("#%d（%s）", profileID, model)
+	}
+	s.engine.emitActivity(t, db.Activity{
+		Worker:  "system",
+		Kind:    "system",
+		IsError: true,
+		Summary: fmt.Sprintf("任务绑定 LLM 配置 %s 认证/权限失效，且链内无其他可用配置", label),
+		Detail: fmt.Sprintf("原因：%s\n\n请前往「系统设置 → 模型配置」更新该配置 API Key，或为任务 #%s 切换其他健康模型配置。",
+			trimTaskErr(cause), t.ID),
+	})
 }
 
 func isCrossFormatTaskCompatError(err error) bool {
@@ -737,6 +800,8 @@ func completeExplicitChain(ctx context.Context, taskID string, req llm.Completio
 	tried := map[int64]bool{}
 	minWindow := 0
 	var lastErr error
+	var lastProfileID int64
+	var lastModel string
 	for {
 		cands, err := hooks.chainCandidates(selection)
 		if err != nil {
@@ -791,6 +856,8 @@ func completeExplicitChain(ctx context.Context, taskID string, req llm.Completio
 			}
 			tried[cand.profileID] = true
 			lastErr = callErr
+			lastProfileID = cand.profileID
+			lastModel = cand.cfg.Model
 			candSel := taskLLMSelection{task: selection.task, profileID: cand.profileID, revision: selection.revision, provider: cand.provider, retry: cand.cfg.Retry}
 			if isQuotaExhaustedError(callErr) {
 				if hooks.health != nil {
@@ -831,12 +898,20 @@ func completeExplicitChain(ctx context.Context, taskID string, req llm.Completio
 			if hooks.health != nil {
 				hooks.health.Trip(cand.profileID, trimTaskErr(callErr), isHardTaskError(callErr))
 			}
-			log.Printf("[task-llm] task %s 显式链成员 #%d(%s) 故障，单次调用顺延下一健康配置（不改游标）: %v",
-				taskID, cand.profileID, cand.cfg.Model, callErr)
+			if i+1 < len(ordered) {
+				log.Printf("[task-llm] task %s 显式链成员 #%d(%s) 故障，单次调用顺延下一健康配置（不改游标）: %v",
+					taskID, cand.profileID, cand.cfg.Model, callErr)
+			} else {
+				log.Printf("[task-llm] task %s 显式链成员 #%d(%s) 故障，链内无更多候选配置: %v",
+					taskID, cand.profileID, cand.cfg.Model, callErr)
+			}
 		}
 		if !progressed {
 			if lastErr == nil {
 				lastErr = llmpool.ErrExhausted
+			}
+			if hooks.authAlert != nil && isPermanentAuthTaskError(lastErr) {
+				hooks.authAlert(selection, lastProfileID, lastModel, lastErr)
 			}
 			return llm.Message{}, "", llm.Usage{}, lastErr
 		}
@@ -847,6 +922,8 @@ func streamExplicitChain(ctx context.Context, taskID string, req llm.CompletionR
 	tried := map[int64]bool{}
 	minWindow := 0
 	var lastErr error
+	var lastProfileID int64
+	var lastModel string
 	for {
 		cands, err := hooks.chainCandidates(selection)
 		if err != nil {
@@ -974,6 +1051,8 @@ func streamExplicitChain(ctx context.Context, taskID string, req llm.CompletionR
 			}
 			tried[cand.profileID] = true
 			lastErr = streamErr
+			lastProfileID = cand.profileID
+			lastModel = cand.cfg.Model
 			if isQuotaExhaustedError(streamErr) {
 				if hooks.health != nil {
 					hooks.health.Trip(cand.profileID, trimTaskErr(streamErr), true)
@@ -1021,12 +1100,20 @@ func streamExplicitChain(ctx context.Context, taskID string, req llm.CompletionR
 			if hooks.health != nil {
 				hooks.health.Trip(cand.profileID, trimTaskErr(streamErr), isHardTaskError(streamErr))
 			}
-			log.Printf("[task-llm] task %s 显式链成员 #%d(%s) 故障，单次调用顺延下一健康配置（不改游标）: %v",
-				taskID, cand.profileID, cand.cfg.Model, streamErr)
+			if i+1 < len(ordered) {
+				log.Printf("[task-llm] task %s 显式链成员 #%d(%s) 故障，单次调用顺延下一健康配置（不改游标）: %v",
+					taskID, cand.profileID, cand.cfg.Model, streamErr)
+			} else {
+				log.Printf("[task-llm] task %s 显式链成员 #%d(%s) 故障，链内无更多候选配置: %v",
+					taskID, cand.profileID, cand.cfg.Model, streamErr)
+			}
 		}
 		if !progressed {
 			if lastErr == nil {
 				lastErr = llmpool.ErrExhausted
+			}
+			if hooks.authAlert != nil && isPermanentAuthTaskError(lastErr) {
+				hooks.authAlert(selection, lastProfileID, lastModel, lastErr)
 			}
 			yield(llm.StreamEvent{}, lastErr)
 			return

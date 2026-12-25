@@ -755,3 +755,39 @@ func TestTaskLLMRuntimeCompactionWindowUsesActiveProfile(t *testing.T) {
 		t.Fatalf("CompactionWindow() with active 800K + ready 200K fallback = %d, want 800000", got)
 	}
 }
+
+func TestPermanentAuthTaskErrorAndExplicitChainAuthAlert(t *testing.T) {
+	if !isPermanentAuthTaskError(errors.New(`anthropic: status 401: {"error":{"code":"api_key_expired"}}`)) {
+		t.Fatal("expected 401 api_key_expired to be classified as permanent auth error")
+	}
+	if !isPermanentAuthTaskError(errors.New(`anthropic: status 403: {"error":{"type":"permission_error","message":"subscription has ended"}}`)) {
+		t.Fatal("expected 403 subscription ended to be classified as permanent auth error")
+	}
+	if isPermanentAuthTaskError(errors.New("anthropic: status 429: rate_limit_error")) {
+		t.Fatal("429 rate limit must NOT be classified as permanent auth error")
+	}
+
+	expiredErr := errors.New(`anthropic: status 401: {"type":"error","error":{"type":"authentication_error","code":"api_key_expired"}}`)
+	var alertedProfile int64
+	var alertedModel string
+	hooks := taskLLMStreamHooks{
+		chainCandidates: func(taskLLMSelection) ([]taskChainCandidate, error) {
+			return []taskChainCandidate{{
+				profileID: 2,
+				provider:  &scriptedLLMProvider{err: expiredErr},
+				cfg:       agent.Config{Model: "deepseek-v4.1-flash"},
+			}}, nil
+		},
+		authAlert: func(_ taskLLMSelection, pid int64, model string, cause error) {
+			alertedProfile = pid
+			alertedModel = model
+		},
+	}
+	_, _, _, err := completeExplicitChain(context.Background(), "14", llm.CompletionRequest{}, taskLLMSelection{profileID: 2}, hooks)
+	if !errors.Is(err, expiredErr) {
+		t.Fatalf("expected expiredErr, got %v", err)
+	}
+	if alertedProfile != 2 || alertedModel != "deepseek-v4.1-flash" {
+		t.Fatalf("expected authAlert for profile #2 (deepseek-v4.1-flash), got pid=%d model=%q", alertedProfile, alertedModel)
+	}
+}

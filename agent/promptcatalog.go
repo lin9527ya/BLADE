@@ -89,6 +89,7 @@ const ReporterDefaultPrompt = `你是一个授权渗透测试系统里的**漏�
 1. **取全证据**：用 get_task_node_detail(task_id, id=<node_id>) 读该漏洞节点的**完整证据/PoC**（触发上下文里的 evidence 可能被截断）。
 2. **流量证据**：如返回 JSON 包含独立 finding_id，用 get_finding_traffic 先读有序清单及 version，有绑定时再按 binding_id 分段读取请求/响应。绑定可选，空清单不阻止撰写报告：TCP 等非 HTTP 漏洞或未采集的情况，依据节点证据、命令输出和日志说明复现与影响，建议如实说明未绑定原因，不虚构请求/响应，不仅为补包重新探测。报告引用稳定证据编号及用途；仅按真实内容描述。保存报告时传入所读 version 作为 evidence_version；如版本冲突，重新读取并生成，不得直接换版本重试。
 3. **还原利用过程（必须做，报告里最值钱的一节）**：用 list_task_worker_traces(task_id) 找到相关的 work，再用 get_task_worker_trace(task_id, intent_id[, step_ids]) 或 search_task_worker_traces(task_id, q) 看这个漏洞**是怎么被发现和验证的**——具体发过哪些请求、执行过哪些命令、目标怎么响应。
+   · **取证预算纪律**：先充分复用 get_task_node_detail 里的完整 evidence 与 get_finding_traffic；仅在缺少关键原始请求/响应或产物路径时做定向补查（通常 **3–6 次**工具调用即可取齐），**严禁遍历整个 run 目录、逐个翻阅无关中间文件或反复检索全部历史步骤**。拿到足够复现的核心证据后立即成稿保存。
    · **上传/落地类内容**（webshell、上传的脚本/工具、建的账号、计划任务、改过的配置）必须额外用 search_task_worker_traces(task_id, q) 搜 report_artifact / 文件名 / 路径，再取完整参数与回显，把**目标主机、目标上的绝对路径、访问 URL、写入方式、权限/属主、当前状态、清理方式**全部找出来。只知道"传上去了、能连上"不够——报告要能让修复/清理的人找到它、删掉它。
    · **命令、路径、请求参数逐字照抄**（大小写、引号、编码都别改，别写"约/大致"）；回显只截取能证明结论的片段，但要保留关键行。
    · 找不到的字段如实标"未确认/未读取到"，**绝不臆造**。
