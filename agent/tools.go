@@ -188,6 +188,7 @@ type ToolSet struct {
 	cs              *db.CompanyStore // company store (optional)
 	ts              *db.ExplorationStore
 	worker          string
+	mainSeg         *int  // non-nil only during MainAgent.Chat; stamps add_intent for completion callback
 	taskID          int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// runDir is the current run's task-scoped working directory. Domain tools
 	// that stage small helper scripts (http_probe/js_audit/diff/contract/poc)
@@ -525,6 +526,17 @@ func (t *ToolSet) SetEvidenceVerifyMode(mode EvidenceVerifyMode) { t.evidenceVer
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
+
+// SetMainSessionSeg marks this ToolSet as owned by MainAgent on conversation
+// segment seg so intents dispatched via add_intent automatically report back
+// to that MainAgent segment when the Worker settles.
+func (t *ToolSet) SetMainSessionSeg(seg int) {
+	if t == nil || seg < 0 {
+		return
+	}
+	v := seg
+	t.mainSeg = &v
+}
 
 // SetTaskClock 注入本轮的任务截止信息（nil/零值 = 没有期限，行为不变）。
 func (t *ToolSet) SetTaskClock(tc TaskClock) { t.clock = tc }
@@ -3274,8 +3286,17 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	if it.AllowDuplicate {
 		payload["allow_duplicate"] = true
 	}
-	id, deduplicated, err := t.ts.AddIntentGraphDedup(payload, priority, anchors, "planner", edges)
+	origin := "planner"
+	if t.mainSeg != nil {
+		origin = db.IntentDispatchedByMainAgent
+		payload[db.IntentDispatchedByKey] = db.IntentDispatchedByMainAgent
+		payload[db.IntentMainSegKey] = *t.mainSeg
+	}
+	id, deduplicated, err := t.ts.AddIntentGraphDedup(payload, priority, anchors, origin, edges)
 	if err == nil {
+		if deduplicated && t.mainSeg != nil {
+			_ = t.ts.AttachIntentMainCallback(id, *t.mainSeg)
+		}
 		t.maybeRenewDeepenFocusLease(id, goalID, priority, anchors)
 		if deduplicated {
 			warnings = append(warnings, fmt.Sprintf("已存在同方向存活意图 #%d，已自动归并（若需并发新假设请调整 summary/parent_ids 或传 allow_duplicate=true）", id))

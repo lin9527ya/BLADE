@@ -1425,6 +1425,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
 	main.SetHumanSteerDrain(s.popMainSteer)
 	main.SetNotifyUserAsset(t.NotifyUserAsset)
+	main.SetNotifyWorkers(t.NotifyWorkers)
 	main.SetResetPlannerContext(func(ctx context.Context, clearTodos bool, reason string) (agent.PlannerContextResetResult, error) {
 		if t == nil {
 			return agent.PlannerContextResetResult{}, fmt.Errorf("当前任务不可用")

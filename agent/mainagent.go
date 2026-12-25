@@ -40,6 +40,7 @@ type MainAgent struct {
 	steerWork           func(intentID int64, msg string) error                                                       // engine callback: steer a running work (nil = off)
 	resetPlannerContext func(ctx context.Context, clearTodos bool, reason string) (PlannerContextResetResult, error) // engine callback: reset planner context (nil = off)
 	notifyUserAsset     func(string)                                                                                 // host callback: wake planner after scope expansion
+	notifyWorkers       func()                                                                                       // host callback: wake worker dispatcher immediately after add_intent
 	rotateEgress        func(reason string) (string, error)                                                          // host callback: switch Clash egress node
 	egressNodes         EgressNodesFunc
 	selectEgressNode    SelectEgressNodeFunc
@@ -175,6 +176,12 @@ func (m *MainAgent) SetNotifyUserAsset(fn func(string)) {
 	m.notifyUserAsset = fn
 }
 
+// SetNotifyWorkers wires the host callback that wakes the worker dispatcher
+// immediately after the main agent dispatches an intent via add_intent.
+func (m *MainAgent) SetNotifyWorkers(fn func()) {
+	m.notifyWorkers = fn
+}
+
 // SetRotateEgressHandler wires the Clash egress rotation callback.
 func (m *MainAgent) SetRotateEgressHandler(fn func(reason string) (string, error)) {
 	m.rotateEgress = fn
@@ -221,7 +228,11 @@ func (m *MainAgent) hasHumanSteerHook() bool {
 }
 
 func formatMainAgentHumanSteer(msg string) string {
-	return "【操作者实时对话提示】" + strings.TrimSpace(msg) +
+	trimmed := strings.TrimSpace(msg)
+	if strings.HasPrefix(trimmed, "【Worker 探索结果自动回传】") {
+		return trimmed
+	}
+	return "【操作者实时对话提示】" + trimmed +
 		"\n（这是操作者在主 Agent 对话框刚发送的实时指令/提问；当前计划调用的工具尚未执行，请立即结合该提示调整方向与工具操舵，并直接回应操作者。）"
 }
 
@@ -245,6 +256,13 @@ const mainAgentDefaultTmpl = `你是一个授权渗透测试系统的"主 agent"
 
 不要编造发现；只根据工具返回的真实数据回答。`
 
+const mainAgentCallbackBlock = `
+
+【Worker 探索结果自动回传（代码持有）】
+- 当你收到【Worker 探索结果自动回传】消息时，说明你此前通过 add_intent 派发的 Worker 已经完成探索并结算，消息中附带了意图终态、产出节点摘要与 Worker 最终回复摘录。
+- 请结合回传内容直接向操作者清晰汇报结果、关键发现与下一步建议；若需要查看完整命令输出或节点细节，可主动调用 get_worker_output(intent_id) 或 node_detail(id)。
+- 除非操作者在对话中明确要求多步连续自动跟进，否则不要在自动回传轮里无休止循环再派发新意图。`
+
 // mainAgentSystemParts splits the main-agent prompt into the cross-task static
 // body (before DynamicBoundary) and the per-task Goal + workDir tail (after
 // DynamicBoundary) so tasks share the cached static system prefix.
@@ -258,19 +276,19 @@ func mainAgentSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPar
 	}
 	if !usesDynamicVar {
 		body := renderSystem("mainagent", staticTmpl, MainVars{DataDir: dataDir, Now: nowStr()})
-		staticPart = body + cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + authorizedTestingBlock
+		staticPart = body + cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
 		dynamicPart = "当前任务目标：" + strings.TrimSpace(goal) + artifactSpec(workDir)
 		return staticPart, dynamicPart
 	}
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	staticPart = cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + authorizedTestingBlock
+	staticPart = cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
 	dynamicPart = body + artifactSpec(workDir)
 	return staticPart, dynamicPart
 }
 
 func mainAgentSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + artifactSpec(workDir) + cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + authorizedTestingBlock
+	return body + artifactSpec(workDir) + cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if
@@ -288,8 +306,10 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		tsx.SetAssetStore(as, as.Companies())
 	}
 	tsx.SetTaskID(taskID)
+	tsx.SetMainSessionSeg(mainSeg)
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
 	tsx.SetNotify(notify)                           // 通用唤醒（无专用回调的写操作走它，debounced）
+	tsx.SetNotifyWorkers(m.notifyWorkers)           // add_intent 落库后立即唤醒 worker 调度
 	tsx.SetResumeTask(resume)                       // set_goals 新增目标 → 把已完成/暂停的任务拉回 running
 	tsx.SetNotifyGoal(notifyGoal)                   // set_goals 新增目标 → 给 planner 记一条「人新增了目标：…」触发
 	tsx.SetNotifyHint(notifyHint)                   // add_hint 新增提示 → 给 planner 记一条「人新增了 N 条战略提示：…」触发

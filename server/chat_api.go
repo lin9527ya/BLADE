@@ -100,6 +100,7 @@ func (s *Server) deleteMainSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.chatRuns.deletingSeg[key] = true
+	s.clearSegMainCallbacksLocked(key)
 	var activeCancel context.CancelCauseFunc
 	var activeDone chan struct{}
 	if s.chatRuns.busy[t.ID] && s.chatRuns.meta[t.ID].seg == seq {
@@ -203,6 +204,15 @@ func (s *Server) ensureChatMapsLocked() {
 	if s.chatRuns.steer == nil {
 		s.chatRuns.steer = map[string][]string{}
 	}
+	if s.chatRuns.callbackPending == nil {
+		s.chatRuns.callbackPending = map[mainSegKey][]mainCallbackEvent{}
+	}
+	if s.chatRuns.callbackTimers == nil {
+		s.chatRuns.callbackTimers = map[mainSegKey]*time.Timer{}
+	}
+	if s.chatRuns.autoRelayDepth == nil {
+		s.chatRuns.autoRelayDepth = map[mainSegKey]int{}
+	}
 }
 
 func (s *Server) clearTaskChatLocked(taskID string) {
@@ -234,7 +244,11 @@ func (s *Server) popMainSteer(taskID int64) (string, bool) {
 }
 
 func formatQueuedMainSteerContinuation(msgs []string) string {
-	return "【操作者实时对话提示】" + strings.TrimSpace(strings.Join(msgs, "\n")) +
+	joined := strings.TrimSpace(strings.Join(msgs, "\n"))
+	if strings.HasPrefix(joined, "【Worker 探索结果自动回传】") {
+		return joined
+	}
+	return "【操作者实时对话提示】" + joined +
 		"\n（这是操作者在主 Agent 对话框刚发送的实时指令/提问，紧随上一轮结束前到达；请立即结合该提示继续响应操作者。）"
 }
 
@@ -248,8 +262,12 @@ func (s *Server) claimLeftoverMainSteerOrFinish(taskID string, ctx context.Conte
 		}
 	}
 	s.clearTaskChatLocked(taskID)
+	drainSeg, hasPending := s.nextPendingMainCallbackSegLocked(taskID)
 	s.chatRuns.mu.Unlock()
 	cancel(agent.AbortChatTurnFinished)
+	if hasPending && !abort && !s.engine.IsDeleting(taskID) {
+		s.triggerImmediateMainCallbackFlush(taskID, drainSeg)
+	}
 	return nil, true
 }
 
@@ -345,6 +363,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.chatRuns.steer[t.ID] = append(s.chatRuns.steer[t.ID], composedMsg)
+		s.chatRuns.autoRelayDepth[mainSegKey{taskID: t.ID, seg: curMeta.seg}] = 0
 		qLen := len(s.chatRuns.steer[t.ID])
 		steerSeg := curMeta.seg
 		s.chatRuns.mu.Unlock()
@@ -368,6 +387,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.chatRuns.cancel[t.ID] = cancel
 	s.chatRuns.done[t.ID] = make(chan struct{})
 	s.chatRuns.meta[t.ID] = chatRunMeta{seg: mainSeg, steerable: false}
+	s.chatRuns.autoRelayDepth[mainSegKey{taskID: t.ID, seg: mainSeg}] = 0
 	s.chatRuns.mu.Unlock()
 
 	if mainSeg > 0 {
@@ -422,39 +442,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		// steps + final answer stream back live via SSE (worker="mainagent"), so the
 		// handler returns immediately and the browser never needs to hold the request.
 		goSafe("server/task-chat", nil, func() {
-			completed := false
-			defer func() {
-				if !completed {
-					s.finishTaskChat(t.ID, cancel)
-				}
-			}()
-			// emit every step (thinking/tool_use/tool_result/text/result) so the main
-			// agent session shows its work live, like worker/planner. The final answer
-			// is the captured "result" step — no separate reply emit (would duplicate).
-			emit := func(rec db.Activity) {
-				rec.MainSeg = segPtr
-				s.engine.emitActivity(t, rec)
-			}
-			maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
-			resume := func() { s.reviveTask(t) } // set_goals 新增目标 → 把任务拉回 running
-			curMsg := composedMsg
-			for {
-				s.engine.BeginLLMCall(t.ID)
-				_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, curMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
-				s.engine.EndLLMCall(t.ID)
-				stoppedByUser := err != nil && errors.Is(context.Cause(ctx), agent.AbortChatStoppedByUser)
-				if stoppedByUser {
-					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: "（本轮对话已停止，可继续发送下一条指令）", MainSeg: segPtr})
-				} else if err != nil && ctx.Err() == nil {
-					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "（主 Agent 出错：" + err.Error() + "）", MainSeg: segPtr})
-				}
-				leftover, finished := s.claimLeftoverMainSteerOrFinish(t.ID, ctx, cancel, err != nil)
-				if finished {
-					completed = true
-					return
-				}
-				curMsg = formatQueuedMainSteerContinuation(leftover)
-			}
+			s.runMainAgentTurnLoop(ctx, cancel, t, ma, mainSeg, composedMsg)
 		})
 		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm", "running": true, "seg": mainSeg})
 		return
@@ -463,6 +451,40 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: reply, MainSeg: segPtr})
 	s.finishTaskChat(t.ID, cancel)
 	writeJSON(w, 200, map[string]any{"reply": reply, "mode": "rule", "seg": mainSeg})
+}
+
+func (s *Server) runMainAgentTurnLoop(ctx context.Context, cancel context.CancelCauseFunc, t *Task, ma *agent.MainAgent, mainSeg int, initialMsg string) {
+	completed := false
+	defer func() {
+		if !completed {
+			s.finishTaskChat(t.ID, cancel)
+		}
+	}()
+	segPtr := &mainSeg
+	emit := func(rec db.Activity) {
+		rec.MainSeg = segPtr
+		s.engine.emitActivity(t, rec)
+	}
+	maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	resume := func() { s.reviveTask(t) }
+	curMsg := initialMsg
+	for {
+		s.engine.BeginLLMCall(t.ID)
+		_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, curMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
+		s.engine.EndLLMCall(t.ID)
+		stoppedByUser := err != nil && errors.Is(context.Cause(ctx), agent.AbortChatStoppedByUser)
+		if stoppedByUser {
+			s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: "（本轮对话已停止，可继续发送下一条指令）", MainSeg: segPtr})
+		} else if err != nil && ctx.Err() == nil {
+			s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "（主 Agent 出错：" + err.Error() + "）", MainSeg: segPtr})
+		}
+		leftover, finished := s.claimLeftoverMainSteerOrFinish(t.ID, ctx, cancel, err != nil)
+		if finished {
+			completed = true
+			return
+		}
+		curMsg = formatQueuedMainSteerContinuation(leftover)
+	}
 }
 
 func (s *Server) cancelTaskChat(taskID string, cause error) bool {
@@ -480,7 +502,11 @@ func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	cancel(agent.AbortChatTurnFinished)
 	s.chatRuns.mu.Lock()
 	s.clearTaskChatLocked(taskID)
+	drainSeg, hasPending := s.nextPendingMainCallbackSegLocked(taskID)
 	s.chatRuns.mu.Unlock()
+	if hasPending && !s.engine.IsDeleting(taskID) {
+		s.triggerImmediateMainCallbackFlush(taskID, drainSeg)
+	}
 }
 
 // taskChatStatus reports the authoritative state of the task's main-agent turn.

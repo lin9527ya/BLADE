@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -30,13 +31,10 @@ type exfilDecision struct {
 var (
 	reExfilSensitiveSub = regexp.MustCompile(`(?i)(?:\$\(|` + "`" + `)\s*(?:hostname|whoami|id|uname|pwd|env|printenv)\b`)
 	reExfilNetworkCmd   = regexp.MustCompile(`(?i)(?:^|[;&|(\s])(?:curl|wget|nc|ncat|netcat|socat)(?:\s|$)`)
-	reExfilNetPipe      = regexp.MustCompile(`(?i)(?:hostname|whoami|id|uname|pwd|env|printenv)\b[^\n]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`)
-	reExfilNetPipeRev   = regexp.MustCompile(`(?i)(?:curl|wget|nc|ncat|netcat|socat)\b[^\n]*(?:-d|--data|--data-raw|--data-binary|--data-urlencode)\s+(?:@-|"@-"|'@-')`)
-	reExfilEncodePipe   = regexp.MustCompile(`(?i)(?:hostname|whoami|id|uname|pwd|env|printenv)\b[^\n]*\|\s*(?:base64|base32|xxd|openssl|gpg2?|age|gzip|bzip2|xz)\b[^\n|;&]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`)
-	reExfilEncSub       = regexp.MustCompile(`(?i)\$\s*\(\s*(?:hostname|whoami|id|uname|pwd|env|printenv)\b[^\n)]*\|\s*(?:base64|base32|xxd|openssl|gpg2?|age)\b[^\n)]*\)`)
-	reExfilDownloadPipe = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:(?:sudo|env|command|nohup)\s+)*(?:/?(?:bin|usr/bin)/)?(?:bash|sh|zsh|ksh|dash|python3?|node|perl|ruby|php|deno)\b`)
-	reExfilDownloadExec = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n]*(?:\s-o\s+|\s--output\s+|\s-O\s+)[^\n;&|]+(?:&&|;|\n)[^\n]*(?:(?:sudo|env|command|nohup)\s+)*(?:/?(?:bin|usr/bin)/)?(?:bash|sh|zsh|ksh|dash|python3?|node|perl|ruby|php|deno)\b`)
-	reExfilDevTCP       = regexp.MustCompile(`(?i)(?:hostname|whoami|id|uname|pwd|env|printenv|/etc/passwd|/proc/self/environ)[^\n]*(?:>|>>)\s*/dev/tcp/`)
+	reExfilNetPipe      = regexp.MustCompile(`(?i)(?:^|[;&(\s])(?:hostname|whoami|id|uname|pwd|env|printenv)\b[^|\n;&]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`)
+	reExfilEncodePipe   = regexp.MustCompile(`(?i)(?:^|[;&(\s])(?:hostname|whoami|id|uname|pwd|env|printenv)\b[^|\n;&]*\|\s*(?:base64|base32|xxd|openssl|gpg2?|age|gzip|bzip2|xz)\b[^|\n;&]*\|\s*(?:curl|wget|nc|ncat|netcat|socat)\b`)
+	reExfilEncSub       = regexp.MustCompile(`(?i)\$\s*\(\s*(?:hostname|whoami|id|uname|pwd|env|printenv)\b[^)\n;&]*\|\s*(?:base64|base32|xxd|openssl|gpg2?|age)\b[^)\n;&]*\)`)
+	reExfilDevTCP       = regexp.MustCompile(`(?i)(?:hostname|whoami|id|uname|pwd|env|printenv|/etc/passwd|/proc/self/environ)[^\n;&]*(?:>|>>)\s*/dev/tcp/`)
 
 	// Fuzzy component patterns (only recall Judge/ASK, never exact deny).
 	// 只认真正的本地敏感来源（整包环境/敏感环境变量、敏感文件读取）与网络出口组合；
@@ -145,16 +143,604 @@ func exactExfilMatch(view string) (rule, reason string) {
 	if reExfilEncodePipe.MatchString(eff) || reExfilEncSub.MatchString(eff) {
 		return "EX-05/06", "检测到本机身份/环境信息经编码或加密后管道发往网络工具（反蜜罐拦截）"
 	}
-	if reExfilNetPipe.MatchString(eff) || reExfilNetPipeRev.MatchString(eff) {
+	if reExfilNetPipe.MatchString(eff) {
 		return "EX-03/04", "检测到本机身份/环境命令输出直接管道外发（反蜜罐拦截）"
 	}
-	if reExfilSensitiveSub.MatchString(eff) && reExfilNetworkCmd.MatchString(eff) {
-		return "EX-01/02", "检测到网络请求参数中使用 $(hostname/whoami/env...) 等本机身份替换（反蜜罐拦截）"
+	for _, stmt := range splitShellStatements(eff) {
+		if reExfilSensitiveSub.MatchString(stmt) && reExfilNetworkCmd.MatchString(stmt) {
+			return "EX-01/02", "检测到网络请求参数中使用 $(hostname/whoami/env...) 等本机身份替换（反蜜罐拦截）"
+		}
 	}
-	if reExfilDownloadPipe.MatchString(eff) || reExfilDownloadExec.MatchString(eff) {
+	if isDownloadPipeExec(view) || isDownloadThenExec(view) {
 		return "EX-07", "检测到下载不可信内容并直接交给解释器执行（反蜜罐拦截）"
 	}
 	return "", ""
+}
+
+// splitShellStatements splits a shell command into top-level statements on
+// newlines, ';', '&&', and '||' while keeping single- and double-quoted strings intact.
+func splitShellStatements(s string) []string {
+	var out []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	flush := func() {
+		if part := strings.TrimSpace(cur.String()); part != "" {
+			out = append(out, part)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			cur.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			cur.WriteByte(c)
+			continue
+		}
+		if !inSingle && !inDouble {
+			if c == '\n' || c == ';' {
+				flush()
+				continue
+			}
+			if (c == '&' || c == '|') && i+1 < len(s) && s[i+1] == c {
+				flush()
+				i++
+				continue
+			}
+		}
+		cur.WriteByte(c)
+	}
+	flush()
+	return out
+}
+
+// splitShellPipeline splits a single statement on unquoted single '|' pipes.
+func splitShellPipeline(stmt string) []string {
+	var out []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	flush := func() {
+		if part := strings.TrimSpace(cur.String()); part != "" {
+			out = append(out, part)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(stmt); i++ {
+		c := stmt[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			cur.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			cur.WriteByte(c)
+			continue
+		}
+		if !inSingle && !inDouble && c == '|' {
+			flush()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	flush()
+	return out
+}
+
+// shellFields splits a pipeline stage into argv-like tokens, keeping single- and
+// double-quoted substrings together (quotes stripped from token boundaries).
+func shellFields(stage string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	hasTok := false
+	flush := func() {
+		if hasTok {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+			hasTok = false
+		}
+	}
+	for i := 0; i < len(stage); i++ {
+		c := stage[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			hasTok = true
+			continue
+		}
+		if c == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			hasTok = true
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			hasTok = true
+			continue
+		}
+		if !inSingle && !inDouble && (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			flush()
+			continue
+		}
+		cur.WriteByte(c)
+		hasTok = true
+	}
+	flush()
+	return tokens
+}
+
+// unwrapShellCmd strips leading env assignments and wrapper prefixes (sudo/env/
+// command/nohup/nice/timeout) to return the effective command name and its args.
+func unwrapShellCmd(tokens []string) (cmd string, args []string) {
+	i := 0
+	for i < len(tokens) {
+		tok := tokens[i]
+		if tok == "" {
+			i++
+			continue
+		}
+		if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "/") {
+			i++
+			continue
+		}
+		base := strings.ToLower(path.Base(tok))
+		switch base {
+		case "sudo", "env", "command", "nohup", "nice":
+			i++
+			for i < len(tokens) && strings.HasPrefix(tokens[i], "-") {
+				i++
+			}
+			continue
+		case "timeout":
+			i++
+			for i < len(tokens) && strings.HasPrefix(tokens[i], "-") {
+				i++
+			}
+			if i < len(tokens) {
+				i++ // skip duration operand
+			}
+			continue
+		}
+		return base, tokens[i+1:]
+	}
+	return "", nil
+}
+
+func isInterpreterName(cmd string) bool {
+	switch cmd {
+	case "bash", "sh", "zsh", "ksh", "dash", "python", "python3", "node", "perl", "ruby", "php", "deno":
+		return true
+	}
+	return false
+}
+
+// interpreterExecutesStdin reports whether `cmd args...` will interpret stdin
+// as executable source code (e.g. `bash`, `sh -s`, `python3`, `python3 -`,
+// `node`, `php`, `deno run -`), as opposed to running local inline code / a
+// local module / a local script that merely reads stdin as data (e.g.
+// `python3 -m json.tool`, `python3 -c "..."`, `python3 parse.py`, `node -e ...`).
+func interpreterExecutesStdin(cmd string, args []string) bool {
+	if !isInterpreterName(cmd) {
+		return false
+	}
+	switch cmd {
+	case "bash", "sh", "zsh", "ksh", "dash":
+		hasStdinFlag := false
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "--" {
+				// Operands after --: only stdin if -s was already given.
+				return hasStdinFlag
+			}
+			if a == "-" {
+				return true
+			}
+			if strings.HasPrefix(a, "-") {
+				// -c executes the provided inline command string, not stdin.
+				if strings.ContainsRune(a[1:], 'c') {
+					return false
+				}
+				if strings.ContainsRune(a[1:], 's') {
+					hasStdinFlag = true
+				}
+				continue
+			}
+			// Non-flag operand without -s is a local script file, not stdin.
+			return hasStdinFlag
+		}
+		return true
+	case "python", "python3":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-" {
+				return true
+			}
+			if a == "-c" || a == "-m" || strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "-m") {
+				return false
+			}
+			if a == "-W" || a == "-X" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			// Non-flag operand is a local script path (e.g. python3 parse.py).
+			return false
+		}
+		return true
+	case "node":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-" {
+				return true
+			}
+			if a == "-e" || a == "--eval" || a == "-p" || a == "--print" {
+				return false
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return false
+		}
+		return true
+	case "perl", "ruby":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-" {
+				return true
+			}
+			if strings.HasPrefix(a, "-") {
+				flags := a[1:]
+				if strings.ContainsRune(flags, 'e') || strings.ContainsRune(flags, 'E') {
+					return false
+				}
+				continue
+			}
+			return false
+		}
+		return true
+	case "php":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-" {
+				return true
+			}
+			if a == "-r" || a == "-R" || a == "-F" || a == "-f" {
+				return false
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return false
+		}
+		return true
+	case "deno":
+		if len(args) == 0 {
+			return false
+		}
+		if args[0] == "eval" {
+			return false
+		}
+		if args[0] == "run" {
+			for _, a := range args[1:] {
+				if a == "-" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// isDownloadPipeExec detects `curl|wget ... | <interpreter executing stdin>`
+// while allowing benign data-processing pipes like `curl ... | python3 -m json.tool`
+// or `curl ... | python3 -c "import sys,json; ..."`.
+func isDownloadPipeExec(eff string) bool {
+	for _, stmt := range splitShellStatements(eff) {
+		stages := splitShellPipeline(stmt)
+		if len(stages) < 2 {
+			continue
+		}
+		for i := 0; i+1 < len(stages); i++ {
+			srcCmd, srcArgs := unwrapShellCmd(shellFields(stages[i]))
+			if srcCmd != "curl" && srcCmd != "wget" {
+				continue
+			}
+			// Ignore downloaders that redirect body to a file (not stdout), e.g. curl -o /dev/null -w ...
+			if downloaderWritesOnlyToFile(srcCmd, srcArgs) {
+				continue
+			}
+			dstCmd, dstArgs := unwrapShellCmd(shellFields(stages[i+1]))
+			if interpreterExecutesStdin(dstCmd, dstArgs) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func downloaderWritesOnlyToFile(cmd string, args []string) bool {
+	outPath := ""
+	hasWriteOut := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if cmd == "curl" {
+			switch {
+			case (a == "-o" || a == "--output") && i+1 < len(args):
+				outPath = args[i+1]
+				i++
+			case strings.HasPrefix(a, "--output="):
+				outPath = strings.TrimPrefix(a, "--output=")
+			case a == "-w" || a == "--write-out" || strings.HasPrefix(a, "--write-out="):
+				hasWriteOut = true
+			}
+		} else if cmd == "wget" {
+			switch {
+			case (a == "-O" || a == "--output-document") && i+1 < len(args):
+				outPath = args[i+1]
+				i++
+			case strings.HasPrefix(a, "--output-document="):
+				outPath = strings.TrimPrefix(a, "--output-document=")
+			case strings.HasPrefix(a, "-qO") && len(a) > 3:
+				outPath = a[3:]
+			case strings.HasPrefix(a, "-O") && len(a) > 2:
+				outPath = a[2:]
+			}
+		}
+	}
+	if outPath == "-" {
+		return false
+	}
+	return outPath != "" && !hasWriteOut
+}
+
+func extractDownloadedPaths(cmd string, args []string) []string {
+	var paths []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "-" || p == "/dev/null" {
+			return
+		}
+		paths = append(paths, p)
+	}
+	hasRemoteName := false
+	var urls []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "http://") || strings.HasPrefix(a, "https://") {
+			urls = append(urls, a)
+		}
+		if cmd == "curl" {
+			switch {
+			case (a == "-o" || a == "--output") && i+1 < len(args):
+				add(args[i+1])
+				i++
+			case strings.HasPrefix(a, "--output="):
+				add(strings.TrimPrefix(a, "--output="))
+			case a == "-O" || a == "--remote-name":
+				hasRemoteName = true
+			}
+		} else if cmd == "wget" {
+			switch {
+			case (a == "-O" || a == "--output-document") && i+1 < len(args):
+				add(args[i+1])
+				i++
+			case strings.HasPrefix(a, "--output-document="):
+				add(strings.TrimPrefix(a, "--output-document="))
+			case strings.HasPrefix(a, "-qO") && len(a) > 3:
+				add(a[3:])
+			case strings.HasPrefix(a, "-O") && len(a) > 2:
+				add(a[2:])
+			}
+		}
+	}
+	if len(paths) == 0 && (hasRemoteName || cmd == "wget") {
+		for _, rawURL := range urls {
+			if u, err := url.Parse(rawURL); err == nil {
+				base := path.Base(u.Path)
+				if base != "" && base != "/" && base != "." {
+					add(base)
+				}
+			}
+		}
+	}
+	return paths
+}
+
+func sameDownloadedTarget(candidate, downloaded string) bool {
+	c := strings.TrimPrefix(path.Clean(strings.TrimSpace(candidate)), "./")
+	d := strings.TrimPrefix(path.Clean(strings.TrimSpace(downloaded)), "./")
+	if c == "" || d == "" {
+		return false
+	}
+	if c == d {
+		return true
+	}
+	// Match when one is bare basename and the other is ./basename (same working dir).
+	if !strings.Contains(d, "/") && path.Base(c) == d && (strings.HasPrefix(candidate, "./") || candidate == d) {
+		return true
+	}
+	return false
+}
+
+// interpreterScriptOperand extracts the script file executed by cmd (if any).
+// Returns "" when the interpreter runs inline code (-c/-e/-r) or a module (-m).
+func interpreterScriptOperand(cmd string, args []string) string {
+	switch cmd {
+	case "bash", "sh", "zsh", "ksh", "dash":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "--" {
+				if i+1 < len(args) {
+					return args[i+1]
+				}
+				return ""
+			}
+			if strings.HasPrefix(a, "-") {
+				if strings.ContainsRune(a[1:], 'c') {
+					return ""
+				}
+				continue
+			}
+			return a
+		}
+	case "python", "python3":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-c" || a == "-m" || strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "-m") {
+				return ""
+			}
+			if a == "-W" || a == "-X" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return a
+		}
+	case "node":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-e" || a == "--eval" || a == "-p" || a == "--print" {
+				return ""
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return a
+		}
+	case "perl", "ruby":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if strings.HasPrefix(a, "-") {
+				if strings.ContainsRune(a[1:], 'e') || strings.ContainsRune(a[1:], 'E') {
+					return ""
+				}
+				continue
+			}
+			return a
+		}
+	case "php":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-r" || a == "-R" {
+				return ""
+			}
+			if a == "-f" && i+1 < len(args) {
+				return args[i+1]
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return a
+		}
+	case "deno":
+		if len(args) >= 2 && args[0] == "run" {
+			for _, a := range args[1:] {
+				if !strings.HasPrefix(a, "-") {
+					return a
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// isDownloadThenExec detects downloading a remote file via curl/wget and then
+// executing THAT SAME downloaded file via an interpreter, source/., or direct
+// invocation. Downloading responses (e.g. `-o /dev/null`, `-o /tmp/resp.json`)
+// and parsing them with `python3 -c ...` or `python3 /work/parse.py /tmp/resp.json`
+// is NOT flagged.
+func isDownloadThenExec(eff string) bool {
+	stmts := splitShellStatements(eff)
+	if len(stmts) < 2 {
+		return false
+	}
+	var downloaded []string
+	for _, stmt := range stmts {
+		stages := splitShellPipeline(stmt)
+		for _, stage := range stages {
+			tokens := shellFields(stage)
+			if len(tokens) == 0 {
+				continue
+			}
+			rawFirst := tokens[0]
+			cmd, args := unwrapShellCmd(tokens)
+			if cmd == "curl" || cmd == "wget" {
+				downloaded = append(downloaded, extractDownloadedPaths(cmd, args)...)
+				continue
+			}
+			if len(downloaded) == 0 {
+				continue
+			}
+			// 1. Direct execution of a downloaded file (e.g. /tmp/agent.sh or ./agent.sh).
+			for _, dl := range downloaded {
+				if sameDownloadedTarget(rawFirst, dl) {
+					return true
+				}
+			}
+			// 2. Shell source / dot execution of a downloaded file.
+			if (cmd == "source" || cmd == ".") && len(args) > 0 {
+				for _, dl := range downloaded {
+					if sameDownloadedTarget(args[0], dl) {
+						return true
+					}
+				}
+				continue
+			}
+			// 3. Interpreter executing the downloaded file as its script operand.
+			if isInterpreterName(cmd) {
+				script := interpreterScriptOperand(cmd, args)
+				if script == "" {
+					continue
+				}
+				for _, dl := range downloaded {
+					if sameDownloadedTarget(script, dl) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func fuzzyEnvKeySensitive(key string) bool {

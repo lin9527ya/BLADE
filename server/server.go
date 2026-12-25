@@ -174,6 +174,14 @@ type chatState struct {
 	meta map[string]chatRunMeta
 	// steer 按 taskID 缓存主 Agent 本轮运行中等待注入的操作者实时指令（FIFO）。
 	steer map[string][]string
+	// Worker 结算自动回传主 Agent 状态（受 mu 保护）：
+	// callbackPending 缓存防抖合批中或忙时挂起的已完成意图；callbackTimers 持有 1.5s 防抖定时器；
+	// autoRelayDepth 记录无人介入下的连续自动接力轮数（上限默认 3，用户发新消息即清零）。
+	callbackPending   map[mainSegKey][]mainCallbackEvent
+	callbackTimers    map[mainSegKey]*time.Timer
+	autoRelayDepth    map[mainSegKey]int
+	callbackDebounce  time.Duration
+	maxAutoRelayDepth int
 }
 
 // agentState 是显式任务链使用的任务级 agent 组合。
@@ -314,6 +322,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// （context.WithoutCancel），不在这里等就会在任务拆掉之后继续写探索图。
 	s.engine.onStop = func(taskID string) {
 		s.cancelEgressResume(taskID)
+		s.clearTaskMainCallbacks(taskID)
 		// The task may already be gone from Manager (DeleteTask forgets it
 		// before calling StopTask). The agent bundle is still owned until the
 		// delete handler removes it, so close that instead of looking up Task.
@@ -322,6 +331,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.onTaskSettled = func(taskID string) {
 		s.closeHotSessionFor(taskID)
 	}
+	s.engine.SetOnMainIntentSettled(s.onMainIntentSettled)
 	s.engine.SetObserverProjector(s.runFastModelProjector)
 	s.engine.SetBudgetPauseHandler(func(t *Task) error {
 		_, err := s.applyTaskControlWithCause(t, "pause", agent.AbortBudgetExhausted)

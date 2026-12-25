@@ -166,11 +166,12 @@ type Engine struct {
 
 	// onStop 是 StopTask 在拆掉任务运行时之后调用的钩子（Server 用它等任务名下的
 	// 后台压缩收尾）。Engine 本身看不到 Planner，钩子把依赖方向留在 Server 侧。
-	onStop            func(taskID string)
-	onTaskSettled     func(taskID string)
-	observerProjector func(ctx context.Context, t *Task, intentID int64, pairs []db.ToolPair)
-	ksOnce            sync.Once
-	ksRunner          *KnowledgeSourceRunner
+	onStop              func(taskID string)
+	onTaskSettled       func(taskID string)
+	onMainIntentSettled func(t *Task, intentID int64, mainSeg int, state string)
+	observerProjector   func(ctx context.Context, t *Task, intentID int64, pairs []db.ToolPair)
+	ksOnce              sync.Once
+	ksRunner            *KnowledgeSourceRunner
 
 	// baseMu 保护 baseCtx：任务没有运行时条目时的兜底 ctx（见 runtimeCtx）。
 	baseMu  sync.RWMutex
@@ -2365,6 +2366,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		log.Printf("[worker %s] task %s 意图 #%d 被终止(stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		t.NotifyDone(intent.ID, "stopped")
+		e.notifyMainIntentSettled(t, intent, "stopped")
 		return true
 	}
 	if err != nil {
@@ -2417,7 +2419,41 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID, state) // results changed the graph -> wake the planner with the real terminal state
+	e.notifyMainIntentSettled(t, intent, state)
 	return true
+}
+
+// SetOnMainIntentSettled registers the server callback fired asynchronously
+// whenever a MainAgent-dispatched intent reaches a terminal state.
+func (e *Engine) SetOnMainIntentSettled(fn func(t *Task, intentID int64, mainSeg int, state string)) {
+	if e == nil {
+		return
+	}
+	e.onMainIntentSettled = fn
+}
+
+func (e *Engine) notifyMainIntentSettled(t *Task, intent *db.Node, state string) {
+	if e == nil || t == nil || intent == nil || e.onMainIntentSettled == nil {
+		return
+	}
+	if e.IsDeleting(t.ID) {
+		return
+	}
+	node := intent
+	if t.Store != nil {
+		if latest, err := t.Store.GetNode(intent.ID); err == nil && latest != nil {
+			node = latest
+		}
+	}
+	seg, ok := db.IntentMainCallbackSeg(node)
+	if !ok {
+		return
+	}
+	cb := e.onMainIntentSettled
+	intentID := intent.ID
+	goSafe("engine/main-callback", nil, func() {
+		cb(t, intentID, seg, state)
+	})
 }
 
 // settleIntentState 决定一条意图本次 run 结束后落哪个终态。抽成纯函数是因为三条规则
