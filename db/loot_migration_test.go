@@ -90,7 +90,7 @@ WHERE kind='intent' AND state NOT IN ('open','running','paused','done','negative
 WHERE conrelid='exploration_nodes'::regclass AND conname='ck_node_kind'`).Scan(&def); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(def, "foothold") || !strings.Contains(def, "credential") || !strings.Contains(def, "detection") {
+	if !strings.Contains(def, "foothold") || !strings.Contains(def, "credential") || !strings.Contains(def, "detection") || !strings.Contains(def, "hypothesis") {
 		t.Fatalf("老库的 ck_node_kind 没被重建：%s", def)
 	}
 	var edgeDef string

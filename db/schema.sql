@@ -277,7 +277,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     completed_at   TIMESTAMPTZ,
     heartbeat_at     TIMESTAMPTZ,
     lease_expires_at TIMESTAMPTZ,
-    CONSTRAINT ck_node_kind CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest','foothold','credential','detection','artifact','footprint','ad_object','cloud_object')),
+    CONSTRAINT ck_node_kind CHECK (kind IN ('begin','goal','intent','fact','hypothesis','finding','hint','digest','foothold','credential','detection','artifact','footprint','ad_object','cloud_object')),
     CONSTRAINT ck_node_state CHECK (
         (kind='begin'   AND state IN ('open')) OR
         (kind='intent'  AND state IN ('open','running','paused','waiting','done','negative','out-of-scope','blocked','exhausted','stopped','no_output','deleted','race_lost')) OR
@@ -337,11 +337,12 @@ BEGIN
                OR pg_get_constraintdef(oid) NOT LIKE '%ad_object%'
                OR pg_get_constraintdef(oid) NOT LIKE '%artifact%'
                OR pg_get_constraintdef(oid) NOT LIKE '%footprint%'
-               OR pg_get_constraintdef(oid) NOT LIKE '%cloud_object%')
+               OR pg_get_constraintdef(oid) NOT LIKE '%cloud_object%'
+               OR pg_get_constraintdef(oid) NOT LIKE '%hypothesis%')
     ) THEN
         ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_kind;
         ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_kind
-            CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest','foothold','credential','detection','artifact','footprint','ad_object','cloud_object'));
+            CHECK (kind IN ('begin','goal','intent','fact','hypothesis','finding','hint','digest','foothold','credential','detection','artifact','footprint','ad_object','cloud_object'));
     END IF;
 END $$;
 -- ck_node_state: recreate when it lacks the 'paused' (older), 'superseded' (digest rev),

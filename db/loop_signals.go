@@ -197,7 +197,7 @@ FROM exploration_nodes n
 WHERE n.exploration_id=$1 AND n.id > $2
   AND (
     (n.kind IN ('credential','foothold') AND n.state='active')
-    OR (n.kind='hint' AND n.state='active')
+    OR (n.kind='hint' AND n.state='active' AND COALESCE(NULLIF(n.payload->>'source',''), 'human')='human')
   )
 ORDER BY n.id ASC LIMIT $3`, s.expID, afterNodeID, limit)
 	if err != nil {
