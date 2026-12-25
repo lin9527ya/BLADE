@@ -843,7 +843,7 @@ func renderWorkerScopedContext(view *db.WorkerScopedView) string {
 		}
 	}
 	if len(view.AreaDeadEnds) > 0 {
-		b.WriteString("\n\n【同资产/同路线已证实死胡同（全历史，避免重复踩坑）】")
+		b.WriteString("\n\n【同资产/同路线已证实死胡同（全历史，仅作避坑参考；前置条件变化、拿到新身份或换新思路可重开）】")
 		for _, d := range view.AreaDeadEnds {
 			line := fmt.Sprintf("\n- #%d [%s] %s", d.ID, d.Kind, clipLine(SanitizeUntrusted(d.Summary), 160))
 			var meta []string
@@ -853,8 +853,14 @@ func renderWorkerScopedContext(view *db.WorkerScopedView) string {
 			if d.IdentityScope != "" {
 				meta = append(meta, "identity="+clipLine(SanitizeUntrusted(d.IdentityScope), 40))
 			}
+			if d.Preconditions != "" {
+				meta = append(meta, "生效前提="+clipLine(SanitizeUntrusted(d.Preconditions), 100))
+			}
 			if d.Limitations != "" {
 				meta = append(meta, "控制点/限制="+clipLine(SanitizeUntrusted(d.Limitations), 120))
+			}
+			if d.ReopenIf != "" {
+				meta = append(meta, "可重开条件="+clipLine(SanitizeUntrusted(d.ReopenIf), 100))
 			}
 			if len(meta) > 0 {
 				line += " (" + strings.Join(meta, "; ") + ")"

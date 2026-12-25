@@ -33,6 +33,11 @@ func (s *Server) seedPlaybookValidationsForTask(t *Task) int {
 	if created > 0 {
 		log.Printf("[playbook] task %s 按已确认指纹自动创建 %d 条命中打法验证意图", t.ID, created)
 	}
+	// 0-Token deterministic CVE index pointer source (bounded, cooldown-gated,
+	// never creates intents or consumes Planner/Worker slots).
+	if s.engine != nil && s.ctx != nil && s.ctx.Err() == nil {
+		s.engine.runKnowledgeSources(s.ctx, t, KSEventAssetsChanged)
+	}
 	return created
 }
 

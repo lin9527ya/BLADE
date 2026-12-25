@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/lin9527ya/Norma/llm"
+	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
 )
 
 var (
 	observerSteerStagnationTotal   atomic.Int64
 	observerSteerBreakthroughTotal atomic.Int64
+	observerDeadEndsTotal          atomic.Int64
 	tmsCascadeSteersTotal          atomic.Int64
 )
 
@@ -27,11 +29,22 @@ const (
 )
 
 type observerIntentState struct {
-	steerCount int
-	lastSteer  time.Time
-	lastMaxCmd int
-	lastMaxOut int
-	lastYields int
+	steerCount      int
+	lastSteer       time.Time
+	lastMaxCmd      int
+	lastMaxOut      int
+	lastDistinctCmd int
+	lastDistinctOut int
+	lastYields      int
+	deadEndWritten  bool
+	initialized     bool
+}
+
+func (e *Engine) stagnationAutoConcludeEnabled() bool {
+	if e == nil || e.m == nil || e.m.pg == nil {
+		return false
+	}
+	return e.m.pg.GetBool(settingStagnationAutoConclude, false)
 }
 
 type observerTaskState struct {
@@ -188,9 +201,17 @@ func (e *Engine) runObserverTick(ctx context.Context, t *Task, st *observerTaskS
 			}
 		}
 	}
+
+	// Pass 4: 0-Token structural traffic cross-identity pointer source
+	// (strictly passive, zero regex, 30s cooldown, never creates intents or steers workers).
+	e.runKnowledgeSources(ctx, t, KSEventTrafficWindow)
 }
 
 func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerTaskState) {
+	// Hard exemption #1: never flag an intent that owns a live background scan/execution.
+	if active, aerr := t.Store.IntentHasActiveExecution(intentID); aerr == nil && active {
+		return
+	}
 	sig, err := t.Store.IntentLoopSignals(intentID)
 	if err != nil {
 		return
@@ -201,16 +222,26 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 	}
 	entry := st.intents[intentID]
 	if entry == nil {
-		entry = &observerIntentState{lastYields: yields}
+		entry = &observerIntentState{
+			lastYields:      yields,
+			lastDistinctCmd: sig.DistinctCommands,
+			lastDistinctOut: sig.DistinctOutputs,
+			initialized:     true,
+		}
 		st.intents[intentID] = entry
 	}
-	// Genuine progress (new fact/finding/loot) clears any stagnation counter so
-	// deep, productive exploration is never interrupted.
-	if yields > entry.lastYields {
+	// Hard exemption #2: genuine progress (new fact/finding/loot, new distinct
+	// output hash, or new distinct command) clears any stagnation counter so deep,
+	// iterative exploration is never interrupted.
+	if yields > entry.lastYields ||
+		(entry.initialized && (sig.DistinctOutputs > entry.lastDistinctOut || sig.DistinctCommands > entry.lastDistinctCmd)) {
 		entry.steerCount = 0
+		entry.deadEndWritten = false
 		entry.lastYields = yields
 		entry.lastMaxCmd = sig.MaxSameCommand
 		entry.lastMaxOut = sig.MaxSameOutput
+		entry.lastDistinctCmd = sig.DistinctCommands
+		entry.lastDistinctOut = sig.DistinctOutputs
 		return
 	}
 	isLooping := sig.MaxSameCommand >= 4 || sig.MaxSameOutput >= 3
@@ -235,8 +266,84 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 		entry.lastSteer = time.Now()
 		entry.lastMaxCmd = sig.MaxSameCommand
 		entry.lastMaxOut = sig.MaxSameOutput
+		entry.lastDistinctCmd = sig.DistinctCommands
+		entry.lastDistinctOut = sig.DistinctOutputs
 		log.Printf("[observer] task %s intent #%d: auto-steered stagnation (count=%d, max_cmd=%d, max_out=%d)",
 			t.ID, intentID, entry.steerCount, sig.MaxSameCommand, sig.MaxSameOutput)
+	}
+	// Objective zero-progress threshold (Blackboard 2.0 P0.3):
+	// After >=2 prior steers with sustained identical command/output and zero new
+	// artifacts/yields (and no live background execution), record an explicit
+	// precondition-scoped Dead-End fact and an advisory Planner fork hint.
+	// By default (stagnation_auto_conclude=false), the worker is NOT killed.
+	if entry.steerCount >= 3 && (sig.MaxSameCommand >= 5 || sig.MaxSameOutput >= 4) && !entry.deadEndWritten {
+		entry.deadEndWritten = true
+		e.recordStagnationDeadEnd(t, intentID, sig)
+	}
+}
+
+func (e *Engine) recordStagnationDeadEnd(t *Task, intentID int64, sig db.IntentLoopSignals) {
+	if e == nil || t == nil || t.Store == nil || intentID <= 0 {
+		return
+	}
+	var intentSummary, route string
+	var assetIDs []int64
+	if node, err := t.Store.GetNode(intentID); err == nil && node != nil {
+		var p map[string]any
+		if json.Unmarshal(node.Payload, &p) == nil {
+			intentSummary, _ = p["summary"].(string)
+			route, _ = p["route"].(string)
+			if route == "" {
+				if c, ok := p["contract"].(map[string]any); ok {
+					route, _ = c["route"].(string)
+				}
+			}
+		}
+	}
+	if anchors, err := t.Store.NodeAnchors(intentID); err == nil {
+		assetIDs = anchors
+	}
+	label := strings.TrimSpace(intentSummary)
+	if label == "" {
+		label = fmt.Sprintf("意图 #%d", intentID)
+	}
+	precond := fmt.Sprintf("意图 #%d 当前已尝试路径/参数与身份上下文（max_same_command=%d, max_same_output=%d）",
+		intentID, sig.MaxSameCommand, sig.MaxSameOutput)
+	if route != "" {
+		precond = fmt.Sprintf("route=%s; %s", route, precond)
+	}
+	const reopenIf = "获得新身份凭据、新绕过头/参数、前置条件变化或切换全新攻击手法时可重新探索"
+	summary := fmt.Sprintf("客观停滞记录：%s 在现有条件下连续重复无新产出（仅作避坑参考，条件变化可重开）", preview(label, 140))
+
+	_, _ = t.Store.AddFactGraph(map[string]any{
+		"summary":       summary,
+		"fact_type":     "dead_end",
+		"polarity":      "negative",
+		"confidence":    db.ConfidenceObserved,
+		"evidence":      precond,
+		"preconditions": precond,
+		"reopen_if":     reopenIf,
+		"origin":        "observer",
+	}, "observer", assetIDs, intentID, nil)
+	observerDeadEndsTotal.Add(1)
+
+	hintText := fmt.Sprintf("【停滞分叉建议（仅供参考）】意图 #%d（%s）经多次纠偏仍连续产生重复命令/输出且无新进展，已记录带生效前提的 Dead-End。由你自主决定是否开辟其他独立方向或等待其收尾，不强制派单。",
+		intentID, preview(label, 120))
+	_, _, _ = e.EmitSystemHint(t, db.SystemHintSpec{
+		Source:          db.HintSourceStagnation,
+		Text:            hintText,
+		Priority:        7,
+		DedupKey:        fmt.Sprintf("stagnation:intent:%d", intentID),
+		TTL:             30 * time.Minute,
+		AssetIDs:        assetIDs,
+		TargetIntentIDs: []int64{intentID},
+	}, false)
+
+	if e.stagnationAutoConcludeEnabled() {
+		log.Printf("[observer] task %s intent #%d: stagnation_auto_conclude enabled, cancelling stalled worker", t.ID, intentID)
+		e.cancelWork(intentID, agent.Causef("stagnation_auto_conclude",
+			"意图连续重复输出且无新进展，已按设置自动止损",
+			"intent #%d (max_same_command=%d, max_same_output=%d)", intentID, sig.MaxSameCommand, sig.MaxSameOutput))
 	}
 }
 

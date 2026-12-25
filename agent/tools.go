@@ -2749,6 +2749,9 @@ type intentItem struct {
 	// negative or dismissed fact; ordinary exploration may not build on a
 	// conclusion the graph already closed.
 	Verification bool `json:"verification,omitempty"`
+	// AllowDuplicate explicitly opts out of host-computed live intent dedup when
+	// the planner intentionally wants parallel runs on the same direction.
+	AllowDuplicate bool `json:"allow_duplicate,omitempty"`
 }
 
 // intentContract 把「一句话方向」补成可去重、可验收的声明。所有字段都是软契约：
@@ -3268,12 +3271,18 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				claimable, softCap))
 		}
 	}
-	id, err := t.ts.AddIntentGraph(payload, priority, anchors, "planner", edges)
+	if it.AllowDuplicate {
+		payload["allow_duplicate"] = true
+	}
+	id, deduplicated, err := t.ts.AddIntentGraphDedup(payload, priority, anchors, "planner", edges)
 	if err == nil {
 		t.maybeRenewDeepenFocusLease(id, goalID, priority, anchors)
+		if deduplicated {
+			warnings = append(warnings, fmt.Sprintf("已存在同方向存活意图 #%d，已自动归并（若需并发新假设请调整 summary/parent_ids 或传 allow_duplicate=true）", id))
+		}
 	}
-	counted := err == nil
-	countedExplore := err == nil && reason == "exploration"
+	counted := err == nil && !deduplicated
+	countedExplore := err == nil && !deduplicated && reason == "exploration"
 	return id, warnings, counted, countedExplore, routeKey, err
 }
 
@@ -3355,6 +3364,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"priority":             intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),
 		"requires":             map[string]any{"type": "array", "description": "可选：本方向执行前必须已具备的前提（HoloCell 休眠）。列出的 fact/capability/credential 全部满足前，意图以 waiting 落库、不占槽位、不进 frontier；新事实/战果满足后系统自动唤醒并转回待领。元素：{type: fact|capability|credential, node_id 或 key, polarity?, max_age_seconds?, verification?, target?}。用于：需要先拿到某条凭据/某台机器会话才能继续的方向。", "items": map[string]any{"type": "object"}},
 		"race_group":           str("可选：赛马组名（^[a-zA-Z0-9._-]{1,64}$）。同一障碍的多条互斥假设共用一组：并行执行，首个产出 observed+positive 事实或 confirmed 中/高危 finding 的意图获胜，其余活态成员被取消为 race_lost（已有产出保留）。只把\"先验者胜出后其余确实没有继续价值\"的假设编成一组；不同 URL 的同类测试不要硬编成一组。"),
+		"allow_duplicate":      boolp("可选：true 时显式跳过宿主存活意图写前去重，允许对同方向强制并发派发新假设（默认 false；同接口不同手法/summary 天然不去重）。"),
 	})
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向：summary 一句话写清要在哪个入口做什么、验证什么。优先把一轮筛出的多个方向放进 intents 数组一次提交；返回 ids 与 intents 等长同序，失败项 id=0 并带 errors。若开放目标本身要求生成方案/报告，填其 goal_id 正常推进；若目标为漏洞/拿权/覆盖等技术目的，严禁以 exploration 派发汇总/校对报告类元文书任务。规划者的轻量观察用 observation 交接（worker 会看到「待验证，不是证据」），不要写成事实。重试/复核已有方向时，summary 必须写清这次变化（身份/入口/手法/版本/新证据）并填 hypothesis/stop_condition；只换措辞不算新方向。不要给 Worker 设置固定轮次/时长预算：本工具无此参数，Worker 按完成/停止条件自然收尾；若操作约束要求 Worker 自然完成，也不要在 summary/stop_condition/success_criteria 等文本字段里自设固定请求次数/尝试次数/轮次/时长上限（如“≤12 次 live”），只写结果型完成/停止条件，限速/并发/出口等安全边界可保留。",
 		schema,

@@ -41,6 +41,9 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
     hostileAutoFreeze,
     savingHostileAutoFreeze,
     toggleHostileAutoFreeze,
+    stagnationAutoConclude,
+    savingStagnationAutoConclude,
+    toggleStagnationAutoConclude,
     boundedView,
     setBoundedView,
     savingBoundedView,
@@ -224,6 +227,14 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
           checked={hostileAutoFreeze}
           disabled={!loaded || savingHostileAutoFreeze}
           onChange={toggleHostileAutoFreeze}
+        />
+        <SwitchRow
+          id="stagnation-auto-conclude"
+          label="客观停滞自动止损释放槽位"
+          hint="默认关闭：当某意图在多次纠偏后仍连续零新增节点/零新输出且无在跑长任务时，仅写入带生效前提的 Dead-End 避坑记录并提醒 Planner 分叉，不打断 Worker；开启后将由宿主自动止损释放并发槽位。"
+          checked={stagnationAutoConclude}
+          disabled={!loaded || savingStagnationAutoConclude}
+          onChange={toggleStagnationAutoConclude}
         />
       </SubBlock>
 

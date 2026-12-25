@@ -169,6 +169,8 @@ type Engine struct {
 	onStop            func(taskID string)
 	onTaskSettled     func(taskID string)
 	observerProjector func(ctx context.Context, t *Task, intentID int64, pairs []db.ToolPair)
+	ksOnce            sync.Once
+	ksRunner          *KnowledgeSourceRunner
 
 	// baseMu 保护 baseCtx：任务没有运行时条目时的兜底 ctx（见 runtimeCtx）。
 	baseMu  sync.RWMutex

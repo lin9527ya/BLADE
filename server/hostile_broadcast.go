@@ -160,6 +160,13 @@ func (e *Engine) HandleHostileEvent(t *Task, ev guard.HostileEvent) {
 			"tool":           ev.Tool,
 			"target":         ev.Target,
 		}, 9, "confirmed", "observer", nil)
+		_, _, _ = t.Store.AddSystemHint(db.SystemHintSpec{
+			Source:   db.HintSourceHostile,
+			Text:     summary + "（请避免继续解析该目标来源的可执行/配置文件，优先隔离或人工复核）",
+			Priority: 10,
+			DedupKey: "hostile:" + ev.Kind + ":" + targetLabel,
+			TTL:      60 * time.Minute,
+		})
 		_, _ = t.Store.AppendActivity(db.Activity{
 			Worker:  "observer",
 			Kind:    "hostile_alert",

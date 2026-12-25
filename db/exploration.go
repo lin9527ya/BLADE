@@ -440,22 +440,8 @@ func (s *ExplorationStore) AddIntentGraph(payload map[string]any, priority int, 
 	}
 	ensureIntentGoalDisposition(payload, origin)
 
-	spawnsSources := map[int64]bool{}
-	for _, e := range edges {
-		if e.Rel != RelSpawns || e.To != 0 {
-			continue
-		}
-		if e.From <= 0 {
-			return 0, fmt.Errorf("spawns 边缺少目标源: %+v", e)
-		}
-		spawnsSources[e.From] = true
-	}
-	if goalID > 0 {
-		if len(spawnsSources) > 0 && (len(spawnsSources) != 1 || !spawnsSources[goalID]) {
-			return 0, fmt.Errorf("spawns 边必须与 payload goal_id=%d 一致", goalID)
-		}
-	} else if len(spawnsSources) > 0 {
-		return 0, fmt.Errorf("spawns 边必须同时提供 payload goal_id")
+	if err := validateIntentSpawnsEdges(goalID, edges); err != nil {
+		return 0, err
 	}
 
 	raw, err := marshalNodePayload(KindIntent, payload)
@@ -467,6 +453,17 @@ func (s *ExplorationStore) AddIntentGraph(payload map[string]any, priority int, 
 		return 0, err
 	}
 	defer tx.Rollback()
+	id, err := s.insertIntentGraphTx(tx, payload, string(raw), priority, goalID, anchors, origin, edges)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (s *ExplorationStore) insertIntentGraphTx(tx *sql.Tx, payload map[string]any, raw string, priority int, goalID int64, anchors []int64, origin string, edges []IntentEdge) (int64, error) {
 	var id int64
 	// 初始状态由权威谓词在 SQL 里判定：requires 全部满足=open，否则=waiting。
 	// 与 AddIntent 的无 goal 分支共用同一 predicate，避免两处口径漂移。
@@ -480,7 +477,7 @@ SELECT $1,'intent',
        $4
 FROM (SELECT blackboard_intent_ready($2::jsonb,$1) AS ready) r
 RETURNING id`,
-		s.expID, string(raw), priority, origin).Scan(&id); err != nil {
+		s.expID, raw, priority, origin).Scan(&id); err != nil {
 		return 0, err
 	}
 	for _, a := range anchors {
@@ -516,9 +513,6 @@ VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHIN
 	if err := s.linkIntentLeadsTx(tx, id, optionalLeadIDs(payload)); err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
 	return id, nil
 }
 
@@ -551,6 +545,53 @@ func (s *ExplorationStore) Anchor(nodeID, assetID int64) error {
 	}
 	_, err := s.db.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, assetID)
 	return err
+}
+
+// NodeAnchors returns the sorted asset IDs anchored to nodeID.
+func (s *ExplorationStore) NodeAnchors(nodeID int64) ([]int64, error) {
+	if s == nil || s.db == nil || nodeID <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT asset_id FROM exploration_anchors WHERE node_id=$1 ORDER BY asset_id`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// HasFactWithPayloadKey reports whether this exploration already contains a fact
+// whose payload[key] equals value (used for idempotent 0-Token knowledge sources).
+func (s *ExplorationStore) HasFactWithPayloadKey(key, value string) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
+		return false, nil
+	}
+	var exists bool
+	err := s.db.QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind='fact' AND payload->>$2 = $3
+)`, s.expID, key, value).Scan(&exists)
+	return exists, err
+}
+
+// CountFactsByOrigin returns how many fact nodes in this exploration were
+// written by the given origin (used to enforce per-task knowledge source caps).
+func (s *ExplorationStore) CountFactsByOrigin(origin string) (int, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(origin) == "" {
+		return 0, nil
+	}
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='fact' AND origin=$2`, s.expID, origin).Scan(&n)
+	return n, err
 }
 
 // Link adds a typed exploration edge (idempotent).

@@ -559,3 +559,13 @@ ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS triad_status TEXT NOT NULL 
 -- can be traced cleanly back to the invalidated finding/node version.
 ALTER TABLE attack_playbooks ADD COLUMN IF NOT EXISTS source_evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE company_knowledge ADD COLUMN IF NOT EXISTS source_evidence_version BIGINT NOT NULL DEFAULT 0;
+
+-- Partial index for host-computed live intent deduplication (Blackboard 2.0 P0.1).
+CREATE INDEX IF NOT EXISTS idx_exploration_nodes_intent_dedup
+  ON exploration_nodes(exploration_id, (payload->>'dedup_key'))
+  WHERE kind='intent' AND state IN ('open','running','waiting') AND payload ? 'dedup_key';
+
+-- Partial index for unified system hints deduplication (Blackboard 2.0 P0.2).
+CREATE INDEX IF NOT EXISTS idx_exploration_nodes_hint_dedup
+  ON exploration_nodes(exploration_id, (payload->>'dedup_key'))
+  WHERE kind='hint' AND state='active' AND payload ? 'dedup_key';

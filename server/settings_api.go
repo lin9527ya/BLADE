@@ -221,6 +221,8 @@ func (s *Server) settingsPayload() map[string]any {
 		}(),
 		// 敌对目标/反制陷阱自动冻结（默认 false：仅实时广播兄弟 Worker 与落黑板；开启后自动暂停任务）。
 		"hostile_target_auto_freeze": s.m.pg.GetBool(settingHostileTargetAutoFreeze, false),
+		// 客观停滞自动止损（默认 false：仅写带前提的 Dead-End 与分叉建议，不强杀 Worker；开启后在多次纠偏零进展且无在跑长任务时自动止损）。
+		"stagnation_auto_conclude": s.m.pg.GetBool(settingStagnationAutoConclude, false),
 		// 新 high/critical finding 后提示 planner 评估下一跳（非强制意图）。
 		"attack_chain_continuation": s.m.pg.GetBool(settingAttackChainContinuation, true),
 		// 对已确认但无详细报告的 finding 触发 reporter 补写（默认关）。
@@ -547,6 +549,7 @@ type settingsRequest struct {
 	ObserverProjectorLLM     *bool   `json:"observer_projector_llm_enabled"`
 	RetestTriadGateMode      *string `json:"retest_triad_gate_mode"`
 	HostileTargetAutoFreeze  *bool   `json:"hostile_target_auto_freeze"`
+	StagnationAutoConclude   *bool   `json:"stagnation_auto_conclude"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -967,6 +970,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.HostileTargetAutoFreeze != nil {
 		pending[settingHostileTargetAutoFreeze] = strconv.FormatBool(*req.HostileTargetAutoFreeze)
+	}
+	if req.StagnationAutoConclude != nil {
+		pending[settingStagnationAutoConclude] = strconv.FormatBool(*req.StagnationAutoConclude)
 	}
 	if req.AttackChainContinuation != nil {
 		pending[settingAttackChainContinuation] = strconv.FormatBool(*req.AttackChainContinuation)

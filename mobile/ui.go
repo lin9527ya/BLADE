@@ -126,11 +126,6 @@ func (m *Manager) UIDump(ctx context.Context, serial string) (*UIDumpResult, err
 	}, nil
 }
 
-func parseForegroundPkg(raw string) string {
-	pkg, _ := parseForegroundComponent(raw)
-	return pkg
-}
-
 func parseForegroundComponent(raw string) (string, string) {
 	for _, field := range strings.Fields(raw) {
 		if strings.Contains(field, "/") && !strings.HasPrefix(field, "/") {

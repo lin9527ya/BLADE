@@ -26,6 +26,8 @@ type AreaDeadEnd struct {
 	Kind          string `json:"kind"`
 	Summary       string `json:"summary"`
 	Limitations   string `json:"limitations,omitempty"`
+	Preconditions string `json:"preconditions,omitempty"`
+	ReopenIf      string `json:"reopen_if,omitempty"`
 	Endpoint      string `json:"endpoint,omitempty"`
 	IdentityScope string `json:"identity_scope,omitempty"`
 	ObservedAt    string `json:"observed_at,omitempty"`
@@ -139,7 +141,7 @@ LIMIT 10`, s.expID, intentID)
 FROM exploration_nodes n
 WHERE n.exploration_id=$1
   AND (
-    (n.kind='fact' AND n.state='confirmed' AND COALESCE(n.payload->>'polarity','')='negative'
+    (n.kind='fact' AND n.state='confirmed' AND (COALESCE(n.payload->>'polarity','')='negative' OR COALESCE(n.payload->>'fact_type','')='dead_end')
       AND NOT EXISTS (
         SELECT 1 FROM exploration_edges sup
         WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id
@@ -158,7 +160,7 @@ WHERE n.exploration_id=$1
         AND lower(COALESCE(NULLIF(src.payload->>'route',''), NULLIF(src.payload->'contract'->>'route',''), '')) = $3
     ))
   )
-ORDER BY n.id DESC
+ORDER BY (COALESCE(n.payload->>'fact_type','')='dead_end') DESC, n.id DESC
 LIMIT 8`, s.expID, assetIDs, cleanRoute)
 		if err != nil {
 			return nil, err
@@ -174,6 +176,8 @@ LIMIT 8`, s.expID, assetIDs, cleanRoute)
 				Summary         string            `json:"summary"`
 				Limitations     string            `json:"limitations"`
 				Counterevidence string            `json:"counterevidence"`
+				Preconditions   string            `json:"preconditions"`
+				ReopenIf        string            `json:"reopen_if"`
 				EvidenceMeta    *EvidenceMetadata `json:"evidence_meta"`
 			}
 			if json.Unmarshal(raw, &p) == nil {
@@ -182,6 +186,8 @@ LIMIT 8`, s.expID, assetIDs, cleanRoute)
 				if d.Limitations == "" {
 					d.Limitations = strings.TrimSpace(p.Counterevidence)
 				}
+				d.Preconditions = strings.TrimSpace(p.Preconditions)
+				d.ReopenIf = strings.TrimSpace(p.ReopenIf)
 				if p.EvidenceMeta != nil {
 					d.Endpoint = strings.TrimSpace(p.EvidenceMeta.Endpoint)
 					d.IdentityScope = strings.TrimSpace(p.EvidenceMeta.IdentityScope)

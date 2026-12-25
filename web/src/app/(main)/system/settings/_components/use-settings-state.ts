@@ -158,6 +158,13 @@ export function useSettingsState(initialSection?: SectionId) {
     false,
   );
   const [savingHostileAutoFreeze, setSavingHostileAutoFreeze] = React.useState(false);
+  const [stagnationAutoConclude, setStagnationAutoConclude] = useSettingsField(
+    drafts,
+    "stagnationAutoConclude",
+    ["stagnation_auto_conclude"],
+    false,
+  );
+  const [savingStagnationAutoConclude, setSavingStagnationAutoConclude] = React.useState(false);
   const [oastEnabled, setOastEnabled] = useSettingsField(drafts, "oastEnabled", ["oast_enabled"], false);
   const [oastTokenSet, setOastTokenSet] = React.useState(false);
   const [oastTokenInput, setOastTokenInput] = useSettingsField(drafts, "oastTokenInput", ["oast_token"], "", true);
@@ -455,6 +462,7 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("observerProjectorLLM", !!s.observer_projector_llm_enabled, ticket);
       drafts.applyField("retestTriadGateMode", s.retest_triad_gate_mode === "block" ? "block" : "warn", ticket);
       drafts.applyField("hostileAutoFreeze", !!s.hostile_target_auto_freeze, ticket);
+      drafts.applyField("stagnationAutoConclude", !!s.stagnation_auto_conclude, ticket);
       drafts.applyField("oastEnabled", !!s.oast_enabled, ticket);
       if (applyReadonly) setOastTokenSet(!!s.oast_token_set);
       drafts.applyField("oastDomain", s.oast_domain || "requestrepo.com", ticket);
@@ -1189,6 +1197,24 @@ export function useSettingsState(initialSection?: SectionId) {
       .finally(() => setSavingHostileAutoFreeze(false));
   };
 
+  const toggleStagnationAutoConclude = (v: boolean) => {
+    setStagnationAutoConclude(v);
+    setSavingStagnationAutoConclude(true);
+    saveSettings({ stagnation_auto_conclude: v })
+      .then(() => {
+        toast.success(
+          v
+            ? "已开启客观停滞自动止损（多次纠偏零进展且无在跑长任务时自动收尾释放槽位）"
+            : "已关闭自动止损（仅写带前提的 Dead-End 与分叉建议，不强杀 Worker）",
+        );
+      })
+      .catch((e) => {
+        setStagnationAutoConclude(!v);
+        toast.error(`保存失败：${(e as Error).message}`);
+      })
+      .finally(() => setSavingStagnationAutoConclude(false));
+  };
+
   const saveRetestTriadGateMode = (v: "warn" | "block") => {
     const prev = retestTriadGateMode;
     setRetestTriadGateMode(v);
@@ -1746,6 +1772,9 @@ export function useSettingsState(initialSection?: SectionId) {
     hostileAutoFreeze,
     savingHostileAutoFreeze,
     toggleHostileAutoFreeze,
+    stagnationAutoConclude,
+    savingStagnationAutoConclude,
+    toggleStagnationAutoConclude,
     oastEnabled,
     oastTokenSet,
     noiseLevel,

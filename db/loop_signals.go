@@ -102,10 +102,12 @@ LIMIT $3`, s.expID, minCount, limit)
 }
 
 type IntentLoopSignals struct {
-	Executions     int `json:"executions"`
-	Failed         int `json:"failed"`
-	MaxSameCommand int `json:"max_same_command"`
-	MaxSameOutput  int `json:"max_same_output"`
+	Executions       int `json:"executions"`
+	Failed           int `json:"failed"`
+	MaxSameCommand   int `json:"max_same_command"`
+	MaxSameOutput    int `json:"max_same_output"`
+	DistinctCommands int `json:"distinct_commands"`
+	DistinctOutputs  int `json:"distinct_outputs"`
 }
 
 // IntentLoopSignals summarizes one intent's execution history for the worker's
@@ -115,9 +117,13 @@ func (s *ExplorationStore) IntentLoopSignals(intentID int64) (IntentLoopSignals,
 	if intentID <= 0 {
 		return sig, nil
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE e.status='failed')
+	if err := s.db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE e.status='failed'),
+  COUNT(DISTINCT md5(btrim(e.command))),
+  COUNT(DISTINCT NULLIF(e.output_sha256, ''))
 FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
-WHERE t.exploration_id=$1 AND e.intent_id=$2`, s.expID, intentID).Scan(&sig.Executions, &sig.Failed); err != nil {
+WHERE t.exploration_id=$1 AND e.intent_id=$2`, s.expID, intentID).Scan(
+		&sig.Executions, &sig.Failed, &sig.DistinctCommands, &sig.DistinctOutputs,
+	); err != nil {
 		return sig, err
 	}
 	_ = s.db.QueryRow(`SELECT COALESCE(MAX(c),0) FROM (
@@ -129,6 +135,22 @@ WHERE t.exploration_id=$1 AND e.intent_id=$2`, s.expID, intentID).Scan(&sig.Exec
   WHERE t.exploration_id=$1 AND e.intent_id=$2 AND e.output_sha256<>'' GROUP BY e.output_sha256
 ) x`, s.expID, intentID).Scan(&sig.MaxSameOutput)
 	return sig, nil
+}
+
+// IntentHasActiveExecution reports whether the intent currently owns any queued
+// or running managed long execution. Stagnation detection MUST exempt intents
+// with live background scans so long-running work is never falsely flagged.
+func (s *ExplorationStore) IntentHasActiveExecution(intentID int64) (bool, error) {
+	if s == nil || s.db == nil || intentID <= 0 {
+		return false, nil
+	}
+	var exists bool
+	err := s.db.QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM tool_executions e
+  JOIN tasks t ON e.task_id=t.id::text
+  WHERE t.exploration_id=$1 AND e.intent_id=$2 AND e.status IN ('queued','running')
+)`, s.expID, intentID).Scan(&exists)
+	return exists, err
 }
 
 // IntentYieldCount returns how many knowledge nodes (facts, findings, footholds,
