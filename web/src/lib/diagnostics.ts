@@ -94,10 +94,120 @@ export type UsageDiagnostic = {
   latency_ms: number;
   first_call: boolean;
 };
+export type CacheEconomicsProfile = {
+  profile_name: string;
+  model: string;
+  calls: number;
+  sessions: number;
+  avg_turns_per_session: number;
+  input_tokens: number;
+  cache_hit_tokens: number;
+  cache_miss_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  cache_hit_rate: number;
+  output_token_ratio: number;
+};
+
+export type CacheEconomicsSummary = {
+  window_hours: number;
+  calls: number;
+  sessions: number;
+  avg_turns_per_session: number;
+  input_tokens: number;
+  cache_hit_tokens: number;
+  cache_miss_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  cache_hit_rate: number;
+  output_token_ratio: number;
+  by_profile: CacheEconomicsProfile[];
+};
+
+export type PrefixGuardAnomaly = {
+  at: string;
+  kind: "local_cache_break" | "upstream_replica_drift" | string;
+  cause: string;
+  session: string;
+  role?: string;
+  model: string;
+  bucket_key?: string;
+  shared_messages?: number;
+  prev_messages?: number;
+  cur_messages?: number;
+  prev_prompt_tokens?: number;
+  prev_hit_tokens?: number;
+  prompt_tokens?: number;
+  hit_tokens?: number;
+  hit_rate?: number;
+};
+
+export type PrefixGuardSnapshot = {
+  tracked_sessions: number;
+  inspected_total: number;
+  local_breaks_total: number;
+  breaks_by_cause: Record<string, number>;
+  replica_drifts_total: number;
+  healthy_hits_total: number;
+  compactions_total: number;
+  recent_anomalies: PrefixGuardAnomaly[];
+};
+
+export type PrefixPacerBucketSnapshot = {
+  bucket_key: string;
+  warmed: boolean;
+  warming: boolean;
+  in_flight: number;
+  max_in_flight: number;
+  base_max_in_flight: number;
+  stagger_ms: number;
+  base_stagger_ms: number;
+  throttled: boolean;
+  drift_count: number;
+  last_drift_at?: string;
+  last_active_at: string;
+};
+
+export type PrefixPacerSnapshot = {
+  enabled: boolean;
+  default_max_in_flight: number;
+  default_stagger_ms: number;
+  warm_flush_delay_ms: number;
+  active_buckets: number;
+  throttled_buckets: number;
+  waits_total: number;
+  drift_throttles_total: number;
+  buckets: PrefixPacerBucketSnapshot[];
+};
+
+export type CacheProbeRound = {
+  round: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  hit_rate: number;
+  latency_ms: number;
+  error?: string;
+};
+
+export type CacheStickinessProbeResult = {
+  profile_id?: string;
+  profile_name?: string;
+  model: string;
+  verdict: "sticky_ok" | "no_cache_support" | "upstream_random_lb" | "probe_error" | string;
+  summary: string;
+  rounds: CacheProbeRound[];
+  probed_at: string;
+};
+
 export type CacheDiagnostics = {
   state: CacheTraceState;
   calls: UsageDiagnostic[];
   requests: CacheStructure[];
+  economics?: CacheEconomicsSummary;
+  prefix_guard?: PrefixGuardSnapshot;
+  prefix_pacer?: PrefixPacerSnapshot;
   next_before: number;
   window_hours: number;
 };

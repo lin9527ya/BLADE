@@ -390,6 +390,7 @@ POST /api/deliverables/aggregate	server.(*Server).aggregateDeliverable-fm
 POST /api/deliverables/{id}/accept	server.(*Server).acceptDeliverable-fm
 POST /api/deliverables/{id}/versions	server.(*Server).addDeliverableVersion-fm
 POST /api/diagnostics/cache	server.(*Server).setCacheDiagnostics-fm
+POST /api/diagnostics/cache/probe	server.(*Server).probeCacheStickiness-fm
 POST /api/executions/{eid}/cancel	server.(*Server).cancelExecution-fm
 POST /api/exploration/finding-case-blocks	server.(*Server).blockFindingCasePair-fm
 POST /api/exploration/finding-case-suggestions	server.(*Server).generateFindingCaseSuggestions-fm

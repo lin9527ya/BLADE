@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -275,6 +276,122 @@ type UsageSnapshot struct {
 	ByProfile []ProfileUsage    `json:"by_profile"`
 	Daily     []ProfileDayUsage `json:"daily"`
 	Summary   UsageSummary      `json:"summary"`
+}
+
+// CacheEconomicsProfile breaks down 3-way token economics (hit / miss / output)
+// and session turn depth for one LLM profile + model combination.
+type CacheEconomicsProfile struct {
+	ProfileName        string  `json:"profile_name"`
+	Model              string  `json:"model"`
+	Calls              int64   `json:"calls"`
+	Sessions           int64   `json:"sessions"`
+	AvgTurnsPerSession float64 `json:"avg_turns_per_session"`
+	InputTokens        int64   `json:"input_tokens"`
+	CacheHitTokens     int64   `json:"cache_hit_tokens"`
+	CacheMissTokens    int64   `json:"cache_miss_tokens"`
+	CacheWriteTokens   int64   `json:"cache_write_tokens"`
+	OutputTokens       int64   `json:"output_tokens"`
+	CacheHitRate       float64 `json:"cache_hit_rate"`
+	OutputTokenRatio   float64 `json:"output_token_ratio"`
+}
+
+// CacheEconomicsSummary aggregates 3-way cache/output economics and session
+// turns-per-session over the requested window (default 24h) and optional task.
+type CacheEconomicsSummary struct {
+	WindowHours        int                     `json:"window_hours"`
+	Calls              int64                   `json:"calls"`
+	Sessions           int64                   `json:"sessions"`
+	AvgTurnsPerSession float64                 `json:"avg_turns_per_session"`
+	InputTokens        int64                   `json:"input_tokens"`
+	CacheHitTokens     int64                   `json:"cache_hit_tokens"`
+	CacheMissTokens    int64                   `json:"cache_miss_tokens"`
+	CacheWriteTokens   int64                   `json:"cache_write_tokens"`
+	OutputTokens       int64                   `json:"output_tokens"`
+	CacheHitRate       float64                 `json:"cache_hit_rate"`
+	OutputTokenRatio   float64                 `json:"output_token_ratio"`
+	ByProfile          []CacheEconomicsProfile `json:"by_profile"`
+}
+
+// CacheEconomics aggregates hit / miss / output tokens, cache hit rate, output
+// share, and average turns per session from llm_usage.
+func (d *DB) CacheEconomics(ctx context.Context, taskID string, windowHours int) (CacheEconomicsSummary, error) {
+	if windowHours <= 0 {
+		windowHours = 24
+	}
+	if windowHours > 24*30 {
+		windowHours = 24 * 30
+	}
+	taskID = strings.TrimSpace(taskID)
+	out := CacheEconomicsSummary{
+		WindowHours: windowHours,
+		ByProfile:   []CacheEconomicsProfile{},
+	}
+	rows, err := d.QueryContext(ctx, `
+SELECT COALESCE(NULLIF(profile_name,''),'(default)') AS profile_name,
+       COALESCE(NULLIF(model,''),'(unknown)') AS model,
+       COUNT(*)::bigint AS calls,
+       COUNT(DISTINCT NULLIF(session_id,''))::bigint AS sessions,
+       COALESCE(SUM(input_tokens),0)::bigint AS input_tokens,
+       COALESCE(SUM(cache_read),0)::bigint AS cache_hit_tokens,
+       COALESCE(SUM(GREATEST(0, input_tokens - cache_read)),0)::bigint AS cache_miss_tokens,
+       COALESCE(SUM(cache_write),0)::bigint AS cache_write_tokens,
+       COALESCE(SUM(output_tokens),0)::bigint AS output_tokens
+FROM llm_usage
+WHERE ts >= now() - make_interval(hours => $2)
+  AND ($1 = '' OR task_id = $1)
+GROUP BY 1, 2
+ORDER BY (COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0)) DESC, 1, 2`, taskID, windowHours)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p CacheEconomicsProfile
+		if err := rows.Scan(
+			&p.ProfileName, &p.Model, &p.Calls, &p.Sessions,
+			&p.InputTokens, &p.CacheHitTokens, &p.CacheMissTokens,
+			&p.CacheWriteTokens, &p.OutputTokens,
+		); err != nil {
+			return out, err
+		}
+		if p.Sessions > 0 {
+			p.AvgTurnsPerSession = float64(p.Calls) / float64(p.Sessions)
+		}
+		if denom := p.CacheHitTokens + p.CacheMissTokens; denom > 0 {
+			p.CacheHitRate = float64(p.CacheHitTokens) / float64(denom)
+		}
+		if total := p.CacheHitTokens + p.CacheMissTokens + p.OutputTokens; total > 0 {
+			p.OutputTokenRatio = float64(p.OutputTokens) / float64(total)
+		}
+		out.ByProfile = append(out.ByProfile, p)
+		out.Calls += p.Calls
+		out.InputTokens += p.InputTokens
+		out.CacheHitTokens += p.CacheHitTokens
+		out.CacheMissTokens += p.CacheMissTokens
+		out.CacheWriteTokens += p.CacheWriteTokens
+		out.OutputTokens += p.OutputTokens
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	// Exact distinct sessions across profiles (one session may fail over across profiles).
+	if err := d.QueryRowContext(ctx, `
+SELECT COUNT(DISTINCT NULLIF(session_id,''))::bigint
+FROM llm_usage
+WHERE ts >= now() - make_interval(hours => $2)
+  AND ($1 = '' OR task_id = $1)`, taskID, windowHours).Scan(&out.Sessions); err != nil {
+		return out, err
+	}
+	if out.Sessions > 0 {
+		out.AvgTurnsPerSession = float64(out.Calls) / float64(out.Sessions)
+	}
+	if denom := out.CacheHitTokens + out.CacheMissTokens; denom > 0 {
+		out.CacheHitRate = float64(out.CacheHitTokens) / float64(denom)
+	}
+	if total := out.CacheHitTokens + out.CacheMissTokens + out.OutputTokens; total > 0 {
+		out.OutputTokenRatio = float64(out.OutputTokens) / float64(total)
+	}
+	return out, nil
 }
 
 // UsageByProfile returns global token spend grouped by profile name, most-used

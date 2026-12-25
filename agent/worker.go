@@ -134,7 +134,7 @@ type Worker struct {
 	cacheOpts     cacheOptionResolvers
 }
 
-const workerOverviewTTL = 45 * time.Second
+const workerOverviewTTL = 60 * time.Second
 
 type workerOverviewEntry struct {
 	epoch    string
@@ -616,8 +616,15 @@ func workerSystem(proxyAddr, caCert, dataDir string) string {
 	// Per-intent content (intent payload/assets/runDir/start) deliberately lives
 	// outside this stable string so a reused slot can keep the same cached prefix.
 	return body + workerTrafficBlock(caCert != "") + workerExecSpec() + cveToolBlock + footprintWorkerBlock() + egressDisciplineBlock(true) +
-		writebackBaselineBlock + untrustedDataBlock() + historyEvidenceBlock + projectionBudgetBlock + workerNewToolsHint + techniqueCaptureBlock + authorizedTestingBlock
+		writebackBaselineBlock + untrustedDataBlock() + historyEvidenceBlock + projectionBudgetBlock + workerNewToolsHint + techniqueCaptureBlock + outputConcisenessBlock + authorizedTestingBlock
 }
+
+// outputConcisenessBlock enforces gentle output-token discipline on tool-calling
+// transition turns (DeepSeek 200x output pricing) without capping max_tokens or
+// constraining deep vulnerability analysis and final reports.
+const outputConcisenessBlock = "\n\n【输出精简纪律（不限制推理与报告深度）】\n" +
+	"- 调用工具前的过渡说明保持 1–2 句要点（交代目的与关键假设即可），勿逐字复述工具已返回的大段原始输出或日志。\n" +
+	"- 分析疑难漏洞、复杂利用链推理及撰写最终报告/结论时不受此限，保持完整深度与充分证据。"
 
 // renderWorkerIntentTurn is the per-run user message for the claimed intent. It is
 // deliberately NOT in the system prompt so a reused slot keeps the same cached
@@ -1361,24 +1368,25 @@ func (w *Worker) cachedWorkerOverview(ts *db.ExplorationStore, coverageEnabled b
 	return rendered
 }
 
-// workerOverviewEpoch hashes only slow-changing situational state (coverage flag,
-// goals, active hints, facts/findings/loot counts & latest ids) while ignoring
-// intent claim/running churn so concurrent workers in one wave share the same
-// frozen Turn-1 overview prefix.
+// workerOverviewEpoch hashes only milestone situational state (coverage flag,
+// goals, active hints, findings/footholds/credentials counts & tops) while
+// ignoring intent churn and routine fact writes so concurrent workers in one
+// wave share the exact same frozen Turn-1 overview prefix. Workers still see
+// fresh 2-hop facts via ScopedWorkerContext and the tail BuildContextIndex.
 func workerOverviewEpoch(ts *db.ExplorationStore, coverageEnabled bool) string {
 	var digest string
 	_ = ts.ReadSnapshot(context.Background(), func(_ *db.DB, s *db.ExplorationStore) error {
 		h := sha256.New()
 		fmt.Fprintf(h, "cov=%t;", coverageEnabled)
 		if stats, err := s.Stats(); err == nil {
-			for _, kind := range []string{db.KindGoal, db.KindHint, db.KindFact, db.KindFinding, db.KindFoothold, db.KindCredential} {
+			for _, kind := range []string{db.KindGoal, db.KindHint, db.KindFinding, db.KindFoothold, db.KindCredential} {
 				fmt.Fprintf(h, "%s=%d;", kind, stats[kind])
 			}
 		}
 		if af, err := s.CountActiveFindings(); err == nil {
 			fmt.Fprintf(h, "af=%d;", af)
 		}
-		for _, kind := range []string{db.KindFact, db.KindFinding, db.KindFoothold, db.KindCredential} {
+		for _, kind := range []string{db.KindFinding, db.KindFoothold, db.KindCredential} {
 			if latest, err := s.ListByKind(kind, 1); err == nil && len(latest) > 0 {
 				fmt.Fprintf(h, "top_%s=%d:%d:%s;", kind, latest[0].ID, latest[0].ContentVersion, latest[0].State)
 			}

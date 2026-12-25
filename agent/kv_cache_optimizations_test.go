@@ -347,11 +347,19 @@ func TestWorkerSharedCacheKeyAndFrozenOverviewSnapshot(t *testing.T) {
 	if snap1 != snap2 || calls.Load() != 1 {
 		t.Fatalf("expected concurrent wave to share frozen overview snapshot: snap1=%q snap2=%q calls=%d", snap1, snap2, calls.Load())
 	}
-	// Writing a concrete fact invalidates the epoch on the next worker wave.
-	_, _ = ts.AddFactGraph(map[string]any{"summary": "new observation"}, "worker#1", nil, i1, nil)
+	// Routine fact writes by a sibling worker must NOT bust the wave overview
+	// prefix (workers already receive fresh 2-hop facts via ScopedWorkerContext
+	// and the tail BuildContextIndex).
+	_, _ = ts.AddFactGraph(map[string]any{"summary": "routine observation"}, "worker#1", nil, i1, nil)
+	snapFact := w.cachedWorkerOverview(ts, true, build)
+	if snapFact != snap1 || calls.Load() != 1 {
+		t.Fatalf("expected routine fact not to bust frozen wave overview: snap1=%q snapFact=%q calls=%d", snap1, snapFact, calls.Load())
+	}
+	// Milestone writes (finding/foothold/credential/hint/goal) refresh the epoch immediately.
+	_, _ = ts.AddNode(db.KindFinding, map[string]any{"summary": "confirmed sqli", "vulnclass": "sqli", "severity": "high"}, 0, "confirmed", "worker#1", nil)
 	snap3 := w.cachedWorkerOverview(ts, true, build)
 	if snap3 == snap1 || calls.Load() != 2 {
-		t.Fatalf("expected new fact to refresh overview epoch: snap1=%q snap3=%q calls=%d", snap1, snap3, calls.Load())
+		t.Fatalf("expected milestone finding to refresh overview epoch: snap1=%q snap3=%q calls=%d", snap1, snap3, calls.Load())
 	}
 }
 

@@ -5,7 +5,7 @@ import { isChatImage, pendingImageFiles } from "./chat-images";
 // are passed through and formatted at the call site.
 
 import type { ChatMention } from "@/lib/chat-mentions";
-import type { CacheDiagnostics, CacheTraceState, RuntimeMetrics } from "@/lib/diagnostics";
+import type { CacheDiagnostics, CacheStickinessProbeResult, CacheTraceState, RuntimeMetrics } from "@/lib/diagnostics";
 import { LEAD_TRACE_PAGE_SIZE, type LeadTraceReport, type SchedulingReport } from "@/lib/exploration-tracking";
 import { MOCK } from "@/lib/mock/enabled";
 import { HttpError } from "@/lib/request-lifecycle";
@@ -500,6 +500,8 @@ export const api = {
     ),
   setCacheDiagnostics: (fields: { enabled?: boolean; seconds?: number; clear?: boolean }) =>
     post<CacheTraceState>("/diagnostics/cache", fields),
+  probeCacheStickiness: (profileId?: string) =>
+    post<CacheStickinessProbeResult>("/diagnostics/cache/probe", profileId ? { profile_id: profileId } : {}),
 
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   // health 只回 ok（P42 去指纹：免认证端点不自报家门）；版本走需登录的 /system/info。

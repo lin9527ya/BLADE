@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/lin9527ya/blade/agent"
 )
 
 // readyz is intentionally unauthenticated (like /api/health): load balancers and
@@ -104,6 +106,20 @@ func (s *Server) metricsPrometheus(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "blade_hostile_target_alerts_total{kind=\"trap\"} %d\n", hostileAlertTrapTotal.Load())
 	fmt.Fprintf(&b, "blade_hostile_target_alerts_total{kind=\"taint\"} %d\n", hostileAlertTaintTotal.Load())
 	fmt.Fprintf(&b, "blade_hostile_target_alerts_total{kind=\"other\"} %d\n", hostileAlertOtherTotal.Load())
+	pgSnap := agent.DefaultPrefixGuard().Snapshot()
+	fmt.Fprintf(&b, "# HELP blade_llm_cache_breaks_total Local prompt-prefix continuity breaks detected by PrefixGuard.\n# TYPE blade_llm_cache_breaks_total counter\n")
+	for _, cause := range []string{"tools_changed", "system_static_changed", "history_rewritten"} {
+		fmt.Fprintf(&b, "blade_llm_cache_breaks_total{cause=%q} %d\n", cause, pgSnap.BreaksByCause[cause])
+	}
+	fmt.Fprintf(&b, "# HELP blade_llm_cache_replica_drift_total Upstream KV cache replica drift events detected by PrefixGuard.\n# TYPE blade_llm_cache_replica_drift_total counter\n")
+	fmt.Fprintf(&b, "blade_llm_cache_replica_drift_total %d\n", pgSnap.ReplicaDriftsTotal)
+	ppSnap := agent.DefaultPrefixPacer().Snapshot()
+	fmt.Fprintf(&b, "# HELP blade_prefix_pacer_waits_total Requests paused by PrefixPacer for cold warming, concurrency bound, or stagger.\n# TYPE blade_prefix_pacer_waits_total counter\n")
+	fmt.Fprintf(&b, "blade_prefix_pacer_waits_total %d\n", ppSnap.WaitsTotal)
+	fmt.Fprintf(&b, "# HELP blade_prefix_pacer_drift_throttles_total AIMD backoff reductions triggered by replica drift.\n# TYPE blade_prefix_pacer_drift_throttles_total counter\n")
+	fmt.Fprintf(&b, "blade_prefix_pacer_drift_throttles_total %d\n", ppSnap.DriftThrottlesTotal)
+	fmt.Fprintf(&b, "# HELP blade_prefix_pacer_throttled_buckets Currently drift-throttled prefix buckets.\n# TYPE blade_prefix_pacer_throttled_buckets gauge\n")
+	fmt.Fprintf(&b, "blade_prefix_pacer_throttled_buckets %d\n", ppSnap.ThrottledBuckets)
 	fmt.Fprintf(&b, "# HELP blade_sse_subscribers Active SSE subscribers by stream.\n# TYPE blade_sse_subscribers gauge\n")
 	fmt.Fprintf(&b, "blade_sse_subscribers{stream=\"task\"} %d\n", s.taskLive.SubscriberCount())
 	fmt.Fprintf(&b, "blade_sse_subscribers{stream=\"approvals\"} %d\n", s.approvalLive.SubscriberCount())

@@ -1108,7 +1108,7 @@ func liveGoalAnchor(ts *db.ExplorationStore, fallback string) string {
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
 func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart string) {
 	codeStaticTail := plannerCoreContractBlock + coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
-		untrustedDataBlock() + blackboardViewBlock + projectionBudgetBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + projectionBudgetBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + outputConcisenessBlock + authorizedTestingBlock
 	fullVars := PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}
 
 	// ① 全局覆盖（agent_prompts 当前版本）。先剥离标准「任务目标：{{.Goal}}」使主干留在
@@ -1161,7 +1161,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	out := body + extraRendered + plannerCoreContractBlock +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
-		untrustedDataBlock() + blackboardViewBlock + projectionBudgetBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + authorizedTestingBlock
+		untrustedDataBlock() + blackboardViewBlock + projectionBudgetBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + outputConcisenessBlock + authorizedTestingBlock
 	return out
 }
 

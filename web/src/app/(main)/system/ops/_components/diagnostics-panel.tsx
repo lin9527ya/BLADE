@@ -28,12 +28,13 @@ import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
 import {
   type CacheDiagnostics,
+  type CacheStickinessProbeResult,
   cacheStructureExplanation,
   diagnosticHitRate,
   type RuntimeMetrics,
 } from "@/lib/diagnostics";
 import { createLatestRequest } from "@/lib/request-lifecycle";
-import type { HostToolStatus } from "@/lib/types";
+import type { HostToolStatus, LLMProfile } from "@/lib/types";
 
 const fmt = (v: number | undefined) => (v === undefined ? "—" : v.toLocaleString("zh-CN"));
 const fmtBytes = (n: number | undefined) => {
@@ -49,7 +50,22 @@ const fmtBytes = (n: number | undefined) => {
   return `${i === 0 || v >= 10 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 };
 const percentage = (v: number | undefined) => (v === undefined ? "—" : `${v.toFixed(1)}%`);
+const ratioPct = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? "—" : `${(v * 100).toFixed(1)}%`);
 const stamp = (v: string) => new Date(v).toLocaleString("zh-CN");
+const probeVerdictMeta = (
+  verdict: string,
+): { label: string; variant: "default" | "secondary" | "destructive" | "outline" } => {
+  switch (verdict) {
+    case "sticky_ok":
+      return { label: "粘性正常 (sticky_ok)", variant: "default" };
+    case "upstream_random_lb":
+      return { label: "上游随机漂移 (upstream_random_lb)", variant: "destructive" };
+    case "no_cache_support":
+      return { label: "未命中缓存 (no_cache_support)", variant: "secondary" };
+    default:
+      return { label: "探针异常", variant: "outline" };
+  }
+};
 function LogLink({ query = "", children = "查看日志" }: { query?: string; children?: React.ReactNode }) {
   return (
     <Link
@@ -77,6 +93,10 @@ export function DiagnosticsPanel() {
   const [confirmAction, setConfirmAction] = React.useState<"enable_capture" | "clear_samples" | null>(null);
   const [hostTools, setHostTools] = React.useState<HostToolStatus[]>([]);
   const [hostToolsNote, setHostToolsNote] = React.useState("");
+  const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
+  const [probeProfileId, setProbeProfileId] = React.useState("default");
+  const [probing, setProbing] = React.useState(false);
+  const [probeResult, setProbeResult] = React.useState<CacheStickinessProbeResult | null>(null);
   const owner = React.useRef(createLatestRequest());
   React.useEffect(() => {
     api
@@ -85,6 +105,10 @@ export function DiagnosticsPanel() {
         setHostTools(r.tools);
         setHostToolsNote(r.note ?? "");
       })
+      .catch(() => undefined);
+    api
+      .llmProfiles()
+      .then((list) => setProfiles(list))
       .catch(() => undefined);
   }, []);
   React.useEffect(() => {
@@ -153,6 +177,20 @@ export function DiagnosticsPanel() {
       toast.error((e as Error).message);
     } finally {
       setToggling(false);
+    }
+  }
+
+  async function runStickinessProbe() {
+    if (probing) return;
+    setProbing(true);
+    try {
+      const res = await api.probeCacheStickiness(probeProfileId === "default" ? undefined : probeProfileId);
+      setProbeResult(res);
+      toast.success(`通道粘性检测完成：${probeVerdictMeta(res.verdict).label}`);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setProbing(false);
     }
   }
 
@@ -351,6 +389,191 @@ export function DiagnosticsPanel() {
               : "—"}
             。零缓存调用还包括会话中途零命中的情况，两者不能混同。
           </p>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">KV 缓存成本归因、副本漂移与粘性探针</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <div className="rounded border p-3">
+              <p className="text-muted-foreground text-xs">缓存命中率（近 24h）</p>
+              <p className="mt-1 font-semibold text-xl tabular-nums">{ratioPct(cache?.economics?.cache_hit_rate)}</p>
+              <p className="text-muted-foreground text-xs">命中 {fmt(cache?.economics?.cache_hit_tokens)}</p>
+            </div>
+            <div className="rounded border p-3">
+              <p className="text-muted-foreground text-xs">缓存未命中 Token</p>
+              <p className="mt-1 font-semibold text-xl tabular-nums">{fmt(cache?.economics?.cache_miss_tokens)}</p>
+              <p className="text-muted-foreground text-xs">写入 {fmt(cache?.economics?.cache_write_tokens)}</p>
+            </div>
+            <div className="rounded border p-3">
+              <p className="text-muted-foreground text-xs">输出 Token 占比</p>
+              <p className="mt-1 font-semibold text-xl tabular-nums">
+                {ratioPct(cache?.economics?.output_token_ratio)}
+              </p>
+              <p className="text-muted-foreground text-xs">输出 {fmt(cache?.economics?.output_tokens)}</p>
+            </div>
+            <div className="rounded border p-3">
+              <p className="text-muted-foreground text-xs">平均会话轮次（Turns/Session）</p>
+              <p className="mt-1 font-semibold text-xl tabular-nums">
+                {cache?.economics ? cache.economics.avg_turns_per_session.toFixed(1) : "—"}
+              </p>
+              <p className="text-muted-foreground text-xs">
+                {fmt(cache?.economics?.calls)} 次 / {fmt(cache?.economics?.sessions)} 会话
+              </p>
+            </div>
+            <div className="rounded border p-3">
+              <p className="text-muted-foreground text-xs">副本漂移 / 本地断链</p>
+              <p className="mt-1 font-semibold text-xl tabular-nums">
+                {fmt(cache?.prefix_guard?.replica_drifts_total)} / {fmt(cache?.prefix_guard?.local_breaks_total)}
+              </p>
+              <p className="text-muted-foreground text-xs">常驻检查 {fmt(cache?.prefix_guard?.inspected_total)} 次</p>
+            </div>
+            <div className="rounded border p-3">
+              <p className="text-muted-foreground text-xs">PrefixPacer 等待 / 降档</p>
+              <p className="mt-1 font-semibold text-xl tabular-nums">
+                {fmt(cache?.prefix_pacer?.waits_total)} / {fmt(cache?.prefix_pacer?.drift_throttles_total)}
+              </p>
+              <p className="text-muted-foreground text-xs">
+                并发上限 {cache?.prefix_pacer?.default_max_in_flight ?? "—"} · 错峰{" "}
+                {cache?.prefix_pacer?.default_stagger_ms ?? "—"}ms · 降档桶{" "}
+                {fmt(cache?.prefix_pacer?.throttled_buckets)}
+              </p>
+            </div>
+          </div>
+
+          {cache?.economics && cache.economics.by_profile.length > 0 && (
+            <div className="overflow-x-auto">
+              <Table className="min-w-[48rem]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>配置 / 模型</TableHead>
+                    <TableHead>调用 / 会话</TableHead>
+                    <TableHead>轮次/会话</TableHead>
+                    <TableHead>命中 / 未命中 / 输出</TableHead>
+                    <TableHead>缓存命中率</TableHead>
+                    <TableHead>输出占比</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {cache.economics.by_profile.map((row) => (
+                    <TableRow key={`${row.profile_name}|${row.model}`}>
+                      <TableCell>
+                        <p>{row.profile_name}</p>
+                        <p className="text-muted-foreground text-xs">{row.model}</p>
+                      </TableCell>
+                      <TableCell>
+                        {fmt(row.calls)} / {fmt(row.sessions)}
+                      </TableCell>
+                      <TableCell className="tabular-nums">{row.avg_turns_per_session.toFixed(1)}</TableCell>
+                      <TableCell className="tabular-nums">
+                        {fmt(row.cache_hit_tokens)} / {fmt(row.cache_miss_tokens)} / {fmt(row.output_tokens)}
+                      </TableCell>
+                      <TableCell className="tabular-nums">{ratioPct(row.cache_hit_rate)}</TableCell>
+                      <TableCell className="tabular-nums">{ratioPct(row.output_token_ratio)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+
+          {cache?.prefix_guard && cache.prefix_guard.recent_anomalies.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="font-medium text-xs">最近 PrefixGuard 异常事件（最多保留 20 条，零原文）</p>
+              <div className="space-y-1">
+                {cache.prefix_guard.recent_anomalies.slice(0, 6).map((ev, idx) => (
+                  <div
+                    key={`${ev.at}-${ev.session}-${idx}`}
+                    className="flex flex-wrap items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
+                  >
+                    <Badge variant={ev.kind === "upstream_replica_drift" ? "destructive" : "secondary"}>
+                      {ev.kind === "upstream_replica_drift" ? "副本漂移" : `本地断链 · ${ev.cause}`}
+                    </Badge>
+                    <span className="text-muted-foreground">{stamp(ev.at)}</span>
+                    <span className="font-mono">{ev.model}</span>
+                    <span className="max-w-48 truncate font-mono text-muted-foreground" title={ev.session}>
+                      {ev.session}
+                    </span>
+                    {ev.kind === "upstream_replica_drift" ? (
+                      <span>
+                        命中 {fmt(ev.prev_hit_tokens)} → {fmt(ev.hit_tokens)}（{ratioPct(ev.hit_rate)}）
+                      </span>
+                    ) : (
+                      <span>
+                        共享前缀 {ev.shared_messages ?? 0}/{ev.prev_messages ?? 0}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3 rounded border p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-sm">通道缓存粘性探针</span>
+              <Select value={probeProfileId} onValueChange={setProbeProfileId}>
+                <SelectTrigger className="w-56">
+                  <SelectValue placeholder="选择 LLM 配置" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">当前默认配置</SelectItem>
+                  {profiles.map((p) => (
+                    <SelectItem key={p.id} value={String(p.id)}>
+                      {p.name} ({p.model})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button size="sm" variant="outline" disabled={probing} onClick={() => void runStickinessProbe()}>
+                {probing ? "串行探测中（3 轮）…" : "测试通道缓存粘性"}
+              </Button>
+            </div>
+            <p className="text-muted-foreground text-xs">
+              手动点击才会发起 3
+              次串行极短同前缀请求（max_tokens=16，关闭思考），用于秒级区分「并发副本漂移」还是「中转网关本身无缓存/跨节点随机轮询」。
+            </p>
+            {probeResult && (
+              <div className="space-y-2 rounded bg-muted/40 p-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={probeVerdictMeta(probeResult.verdict).variant}>
+                    {probeVerdictMeta(probeResult.verdict).label}
+                  </Badge>
+                  <span className="font-medium">
+                    {probeResult.profile_name || "默认配置"} · {probeResult.model}
+                  </span>
+                  <span className="text-muted-foreground">{stamp(probeResult.probed_at)}</span>
+                </div>
+                <p>{probeResult.summary}</p>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>轮次</TableHead>
+                      <TableHead>输入 Token</TableHead>
+                      <TableHead>缓存命中</TableHead>
+                      <TableHead>命中率</TableHead>
+                      <TableHead>延迟</TableHead>
+                      <TableHead>备注</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {probeResult.rounds.map((r) => (
+                      <TableRow key={r.round}>
+                        <TableCell>第 {r.round} 轮</TableCell>
+                        <TableCell className="tabular-nums">{fmt(r.input_tokens)}</TableCell>
+                        <TableCell className="tabular-nums">{fmt(r.cache_read_tokens)}</TableCell>
+                        <TableCell className="tabular-nums">{ratioPct(r.hit_rate)}</TableCell>
+                        <TableCell className="tabular-nums">{r.latency_ms} ms</TableCell>
+                        <TableCell className="text-destructive">{r.error || "OK"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
         </CardContent>
       </Card>
       <Card>

@@ -279,6 +279,7 @@ func (s *Server) registerMetricsRoutes(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/diagnostics/bundle", s.diagnosticsBundle)
 	mux.HandleFunc("GET /api/diagnostics/cache", s.getCacheDiagnostics)
 	mux.HandleFunc("POST /api/diagnostics/cache", s.setCacheDiagnostics)
+	mux.HandleFunc("POST /api/diagnostics/cache/probe", s.probeCacheStickiness)
 	mux.HandleFunc("GET /api/debug/pprof/cmdline", pprof.Cmdline)
 	mux.HandleFunc("GET /api/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("GET /api/debug/pprof/symbol", pprof.Symbol)

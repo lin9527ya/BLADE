@@ -599,15 +599,17 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// 只为写进一个 nil Capture 而整份读一遍是纯浪费。capt 为 nil 即未录制。
 	capt := llmrec.CaptureFrom(req.Context())
 	surface := llmrec.SurfaceFrom(req.Context())
+	reqBody := requestBodySnapshot(req)
 	if capt != nil || surface != nil {
-		body := requestBodySnapshot(req)
-		capt.SetRequest(body)
+		capt.SetRequest(reqBody)
 		if surface != nil {
-			surface.Set(observedRequestSurface(req, body))
+			surface.Set(observedRequestSurface(req, reqBody))
 		}
 	}
 
-	traceCache := traceModelRequest(req)
+	guard := DefaultPrefixGuard()
+	guardCall := guard.InspectRequest(req, reqBody)
+	traceCache := traceModelRequestWithBody(req, reqBody)
 	hint := RetryHintFrom(req.Context())
 	if images, ok := req.Context().Value(manualImagesKey{}).(manualImages); ok {
 		adapted, e := addManualImages(req, images)
@@ -616,20 +618,37 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 		req = adapted
 	}
+	var lease *PrefixLease
+	if guardCall != nil && !guardCall.SkipPacer {
+		var paceErr error
+		lease, paceErr = DefaultPrefixPacer().Acquire(req.Context(), guardCall.BucketKey)
+		if paceErr != nil {
+			updateCacheDiagnostic(traceCache, func(row *CacheDiagnostic) { row.Complete = true })
+			return nil, paceErr
+		}
+	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp == nil {
+		lease.Release()
 		hint.RecordTransportFailure()
 		updateCacheDiagnostic(traceCache, func(row *CacheDiagnostic) { row.Complete = true })
 		return resp, err
 	}
 	if resp.StatusCode == http.StatusOK {
+		// Prefill completed (headers received): arm the Leader-First flush window
+		// and release the prefill concurrency slot immediately so unclosed/slow
+		// streaming bodies can never leak or stall sibling prefill slots.
+		lease.MarkPrefillDone(true)
+		lease.Release()
 		hint.RecordTransportSuccess()
-	} else if resp.StatusCode >= http.StatusBadRequest {
-		hint.RecordTransportFailure()
+	} else {
+		lease.MarkPrefillDone(false)
+		lease.Release()
+		if resp.StatusCode >= http.StatusBadRequest {
+			hint.RecordTransportFailure()
+		}
 	}
-	if traceCache != 0 {
-		wrapCacheTraceResponse(req, resp, traceCache)
-	}
+	wrapObservedCacheResponse(req, resp, traceCache, guard, guardCall, nil)
 	// Tee rather than read: a 200 is an SSE stream that must keep streaming. The
 	// 429 branch below reads through this wrapper, so its body lands in the
 	// capture before being replaced.
@@ -687,6 +706,12 @@ func requestBodySnapshot(req *http.Request) string {
 
 func quotaAwareHTTPClient(proxy, sessionHeaderKey string, customHeaders map[string]string, limiter *RequestLimiter) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// 加固长连接池：std DefaultTransport 的 MaxIdleConnsPerHost 仅为 2，在多 Worker
+	// 并发访问同一 LLM 域名时会反复重建 TCP/TLS 连接并被上游 L4 LB 打散到不同 KV 副本。
+	transport.ForceAttemptHTTP2 = true
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 32
+	transport.IdleConnTimeout = 120 * time.Second
 	// Disable automatic gzip: an SSE response compressed here can be buffered by
 	// an intermediary (Clash and similar) and never flushed, leaving the client
 	// blocked inside flate. The SDK's default client does the same.

@@ -2059,12 +2059,9 @@ func (e *Engine) workerDispatcher(ctx context.Context, t *Task) {
 					e.decInflight(t.ID)
 					t.NotifyWorkers()
 				}()
-				warmLeader := t.acquirePrefixWarmSlot(loopCtx)
-				defer func() {
-					if warmLeader {
-						t.markPrefixWarmed()
-					}
-				}()
+				// Per-prefix Leader-First warming and steady-state concurrency
+				// pacing are handled at the HTTP transport layer by agent.PrefixPacer
+				// keyed on (host|model|prefixHash), avoiding coarse task-level waits.
 				e.runIntent(loopCtx, t, workerName, worker, intent, "", "")
 			})
 		}
@@ -2118,7 +2115,6 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	e.touch(t.ID)
 	slotNo := slotNumber(name)
 	emit := func(r db.Activity) {
-		t.markPrefixWarmed()
 		if r.SlotNo == nil && slotNo > 0 {
 			n := slotNo
 			r.SlotNo = &n

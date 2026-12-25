@@ -207,7 +207,14 @@ func traceModelRequest(req *http.Request) uint64 {
 	if !CacheTraceState().Enabled {
 		return 0
 	}
-	sig, err := requestCacheSignature(requestBodySnapshot(req))
+	return traceModelRequestWithBody(req, requestBodySnapshot(req))
+}
+
+func traceModelRequestWithBody(req *http.Request, body string) uint64 {
+	if !CacheTraceState().Enabled {
+		return 0
+	}
+	sig, err := requestCacheSignature(body)
 	if err != nil {
 		return 0
 	}
@@ -329,14 +336,45 @@ type cacheTraceBody struct {
 	io.ReadCloser
 	session      string
 	jsonResponse bool
+	guard        *PrefixGuard
+	guardCall    *PrefixGuardCall
+	lease        *PrefixLease
+	finalUsage   CacheUsageTokens
+	hasUsage     bool
 	buffer       []byte
 	skipping     bool
 	finished     bool
 }
 
+func (b *cacheTraceBody) mergeUsage(fields map[string]any) {
+	u, ok := ExtractCacheUsageTokens(fields)
+	if !ok {
+		return
+	}
+	b.hasUsage = true
+	if u.PromptTokens > b.finalUsage.PromptTokens {
+		b.finalUsage.PromptTokens = u.PromptTokens
+	}
+	if u.CacheReadTokens > b.finalUsage.CacheReadTokens {
+		b.finalUsage.CacheReadTokens = u.CacheReadTokens
+	}
+	if u.CacheWriteTokens > b.finalUsage.CacheWriteTokens {
+		b.finalUsage.CacheWriteTokens = u.CacheWriteTokens
+	}
+	if u.OutputTokens > b.finalUsage.OutputTokens {
+		b.finalUsage.OutputTokens = u.OutputTokens
+	}
+}
+
 func (b *cacheTraceBody) emit(raw []byte) {
 	fields := traceUsageFields(raw)
 	if len(fields) == 0 {
+		return
+	}
+	if b.guardCall != nil {
+		b.mergeUsage(fields)
+	}
+	if b.traceID == 0 {
 		return
 	}
 	encoded, _ := json.Marshal(fields)
@@ -421,6 +459,12 @@ func (b *cacheTraceBody) finish() {
 		}
 	}
 	b.buffer = nil
+	if b.guard != nil && b.guardCall != nil && b.hasUsage {
+		b.guard.RecordUsage(b.guardCall, b.finalUsage)
+	}
+	if b.lease != nil {
+		b.lease.Release()
+	}
 	updateCacheDiagnostic(b.traceID, func(row *CacheDiagnostic) { row.Complete = true; row.Truncated = row.Truncated || b.skipping })
 }
 func (b *cacheTraceBody) Read(p []byte) (int, error) {
@@ -434,14 +478,31 @@ func (b *cacheTraceBody) Read(p []byte) (int, error) {
 func (b *cacheTraceBody) Close() error { b.finish(); return b.ReadCloser.Close() }
 
 func wrapCacheTraceResponse(req *http.Request, resp *http.Response, traceID uint64) {
+	wrapObservedCacheResponse(req, resp, traceID, nil, nil, nil)
+}
+
+func wrapObservedCacheResponse(req *http.Request, resp *http.Response, traceID uint64, guard *PrefixGuard, guardCall *PrefixGuardCall, lease *PrefixLease) {
 	updateCacheDiagnostic(traceID, func(row *CacheDiagnostic) {
 		if resp != nil {
 			row.Status = resp.StatusCode
 		}
 	})
 	if resp == nil || resp.Body == nil {
+		if lease != nil {
+			lease.Release()
+		}
 		return
 	}
-	resp.Body = &cacheTraceBody{ReadCloser: resp.Body, traceID: traceID, session: transcript.SessionIDFrom(req.Context()),
-		jsonResponse: strings.Contains(resp.Header.Get("Content-Type"), "application/json")}
+	if traceID == 0 && guardCall == nil && lease == nil {
+		return
+	}
+	resp.Body = &cacheTraceBody{
+		ReadCloser:   resp.Body,
+		traceID:      traceID,
+		session:      transcript.SessionIDFrom(req.Context()),
+		jsonResponse: strings.Contains(resp.Header.Get("Content-Type"), "application/json"),
+		guard:        guard,
+		guardCall:    guardCall,
+		lease:        lease,
+	}
 }
