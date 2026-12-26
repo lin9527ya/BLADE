@@ -850,6 +850,106 @@ func (t *ToolSet) populatePassiveHoneypotSignals(out map[string]any) {
 	}
 }
 
+// buildSalientUnconsumedFacts queries the entire exploration graph via SQL so
+// high-value unconsumed facts (pinned, capability enables, open leads, observed
+// positive breakthroughs) never vanish behind a 120-row recency window.
+func (t *ToolSet) buildSalientUnconsumedFacts(tracking *db.LeadTraceReport, limit int) []map[string]any {
+	if t == nil || t.ts == nil {
+		return nil
+	}
+	salient, err := t.ts.ListSalientUnconsumedFacts(limit)
+	if err != nil || len(salient) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(salient))
+	for _, f := range salient {
+		item := map[string]any{
+			"id":         f.ID,
+			"summary":    f.Summary,
+			"polarity":   f.Polarity,
+			"confidence": f.Confidence,
+			"age_min":    ageMinutesStable(f.CreatedAt),
+		}
+		if len(f.Enables) > 0 {
+			item["enables"] = f.Enables
+		}
+		openLeads := f.LeadCount
+		if tracking != nil {
+			if n, ok := tracking.OpenByFact[f.ID]; ok {
+				openLeads = n
+			}
+		}
+		if openLeads > 0 {
+			item["open_leads"] = openLeads
+		}
+		if f.Pinned {
+			item["pinned"] = true
+		}
+		if strings.TrimSpace(f.Detail) != "" {
+			item["detail_excerpt"] = FenceUntrusted("事实详情", clipLine(f.Detail, 200))
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// populateStrategicFrontier attaches two compact 0-Token strategic summaries to
+// Planner projections (both Full and Delta; unchanged sections are pruned by
+// diffFullReconcileView):
+//   - unadvanced_chains: active footholds/credentials from ChainLedger that have
+//     not yet advanced into downstream findings/loot (unused/open/attempted).
+//   - asset_frontier: top-15 per-asset capability & unconsumed-lead matrix so
+//     Planner can spot under-worked high-signal assets across thousands of facts.
+func (t *ToolSet) populateStrategicFrontier(out map[string]any, tracking *db.LeadTraceReport) {
+	if t == nil || t.ts == nil || out == nil {
+		return
+	}
+	if ledger, err := t.ts.ChainLedger(); err == nil && ledger != nil && len(ledger.Rows) > 0 {
+		unadvanced := make([]map[string]any, 0, 10)
+		for _, row := range ledger.Rows {
+			if row.Status == db.ChainStatusAdvanced {
+				continue
+			}
+			item := map[string]any{
+				"loot_id": row.LootID,
+				"kind":    row.Kind,
+				"label":   clipLine(row.Label, 120),
+				"stage":   row.Stage,
+				"status":  row.Status,
+				"uses":    row.Uses,
+			}
+			if row.LastOutcome != "" {
+				item["last_outcome"] = row.LastOutcome
+			}
+			unadvanced = append(unadvanced, item)
+			if len(unadvanced) >= 10 {
+				break
+			}
+		}
+		if len(unadvanced) > 0 {
+			out["unadvanced_chains"] = unadvanced
+		}
+	}
+	if matrix, err := t.ts.AssetFrontierMatrix(15); err == nil && len(matrix) > 0 {
+		if tracking != nil && len(tracking.PendingPreview) > 0 {
+			leadsByAsset := map[int64]int{}
+			for _, lead := range tracking.PendingPreview {
+				for _, aid := range lead.AssetIDs {
+					if aid > 0 {
+						leadsByAsset[aid]++
+					}
+				}
+			}
+			for i := range matrix {
+				if n := leadsByAsset[matrix[i].AssetID]; n > 0 {
+					matrix[i].OpenLeads = n
+				}
+			}
+		}
+		out["asset_frontier"] = matrix
+	}
+}
+
 func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) map[string]any {
 	out := map[string]any{}
 	// Delta rounds are 4 out of 5 wakes by default and deliberately stay small
@@ -1005,22 +1105,10 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	}
 
 	var branchReview []map[string]any
-	unconsumedHigh := make([]map[string]any, 0, 12)
-	unconsumedOther := make([]map[string]any, 0, 12)
-	capCounts := map[string]int{}
 	ruled := make([]map[string]any, 0, 8)
 	for _, n := range factNodes {
 		var fp map[string]any
 		_ = json.Unmarshal(n.Payload, &fp)
-		var factEnables []string
-		if en, ok := fp["enables"].([]any); ok {
-			for _, v := range en {
-				if sv, ok := v.(string); ok {
-					capCounts[sv]++
-					factEnables = append(factEnables, sv)
-				}
-			}
-		}
 		pol, _ := fp["polarity"].(string)
 		if pol == factPolarityNeg && len(ruled) < 6 {
 			ruled = append(ruled, map[string]any{"id": n.ID, "kind": "fact", "summary": clipLine(asText(fp["summary"]), 100)})
@@ -1042,29 +1130,6 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 				})
 			}
 		}
-		if pol != factPolarityNeg && len(childIntents[n.ID]) == 0 && !isCovered {
-			highValue := hasActionableEnable(factEnables) || factOpenLeads > 0 || strings.EqualFold(asText(fp["origin"]), "proposal")
-			if (highValue && len(unconsumedHigh) < 12) || (!highValue && len(unconsumedOther) < 12) {
-				item := map[string]any{
-					"id": n.ID, "summary": asText(fp["summary"]), "polarity": pol,
-					"confidence": asText(fp["confidence"]), "age_min": ageMinutesStable(n.CreatedAt),
-				}
-				if len(factEnables) > 0 {
-					item["enables"] = factEnables
-				}
-				if factOpenLeads > 0 {
-					item["open_leads"] = factOpenLeads
-				}
-				if d, ok := fp["detail"].(string); ok && strings.TrimSpace(d) != "" {
-					item["detail_excerpt"] = FenceUntrusted("事实详情", clipLine(d, 200))
-				}
-				if highValue {
-					unconsumedHigh = append(unconsumedHigh, item)
-				} else {
-					unconsumedOther = append(unconsumedOther, item)
-				}
-			}
-		}
 	}
 	if fs, err := t.ts.ListByKindState(db.KindFinding, "ruled_out", 4); err == nil {
 		for _, n := range fs {
@@ -1076,26 +1141,19 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 			ruled = append(ruled, map[string]any{"id": n.ID, "kind": "finding", "summary": clipLine(asText(fp["summary"]), 100)})
 		}
 	}
-	unconsumed := unconsumedHigh
-	if len(unconsumed) < 12 {
-		rem := 12 - len(unconsumed)
-		if rem > len(unconsumedOther) {
-			rem = len(unconsumedOther)
-		}
-		unconsumed = append(unconsumed, unconsumedOther[:rem]...)
-	}
 	if len(branchReview) > 0 {
 		out["branch_review_facts"] = branchReview
 	}
-	if len(unconsumed) > 0 {
+	if unconsumed := t.buildSalientUnconsumedFacts(tracking, 12); len(unconsumed) > 0 {
 		out["unconsumed_facts"] = unconsumed
 	}
 	// Attention recall is not a one-off full-view extra: delta rounds keep the
 	// oldest facts/leads/unresolved slots so old items cannot fall out of every
 	// newest-first window between full reconciles. Status/note stay full-only.
 	t.attentionWindowsCompact(out, tracking)
+	t.populateStrategicFrontier(out, tracking)
 	t.populateDeltaChangedEntities(out, changes)
-	if len(capCounts) > 0 {
+	if capCounts, err := t.ts.CapabilitiesTotals(); err == nil && len(capCounts) > 0 {
 		out["capabilities"] = capCounts
 	}
 	if len(ruled) > 0 {

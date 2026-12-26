@@ -118,7 +118,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 	if err != nil {
 		return
 	}
-	g, _, err := loadColdGraph(ts)
+	g, err := loadColdTopologyGraph(ts)
 	if err != nil {
 		return
 	}
@@ -158,7 +158,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 	if err != nil {
 		return
 	}
-	g, nodeByID, err := loadColdGraph(ts)
+	g, err := loadColdTopologyGraph(ts)
 	if err != nil {
 		return
 	}
@@ -186,6 +186,10 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 	if len(blocks) == 0 {
 		return // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
 	}
+	nodeByID, err := loadNodesForBlocks(ts, blocks)
+	if err != nil {
+		return
+	}
 	for _, b := range blocks {
 		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil))
 	}
@@ -205,7 +209,7 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 	if err != nil {
 		return
 	}
-	g, nodeByID, err := loadColdGraph(ts)
+	g, err := loadColdTopologyGraph(ts)
 	if err != nil {
 		return
 	}
@@ -252,6 +256,13 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 	if err := ts.SupersedeDigests(stale); err != nil {
 		log.Printf("[compaction] supersede exp=%d: %v", ts.ID(), err)
 	}
+	if len(toCreate) == 0 {
+		return
+	}
+	nodeByID, err := loadNodesForBlocks(ts, toCreate)
+	if err != nil {
+		return
+	}
 	for _, b := range toCreate {
 		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
 	}
@@ -267,8 +278,8 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 		log.Printf("[compaction] compress exp=%d block=%v: %v", ts.ID(), b.Members, err)
 		return
 	}
-	// Re-read fresh state and drop any member that revived while we compressed.
-	fresh, _, err := loadColdGraph(ts)
+	// Re-read fresh lightweight topology and drop any member that revived while we compressed.
+	fresh, err := loadColdTopologyGraph(ts)
 	if err != nil {
 		return
 	}
@@ -380,31 +391,57 @@ func (c *Compactor) finish(expID int64) {
 
 // --- helpers: db ↔ coldgraph ---
 
-// loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
-// view plus an id→node index (for summaries/payload during compression).
-func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
-	// Compaction must see the WHOLE graph, not the default row caps — pass a very
-	// high limit so the LIMIT clause is effectively unbounded for real task sizes.
-	const allRows = 1 << 30
-	nodes, err := ts.Nodes(allRows)
+// loadColdTopologyGraph loads only minimal node metadata + non-covers edges so
+// per-round hot/cold maintenance never scans megabytes of JSONB payloads.
+func loadColdTopologyGraph(ts *db.ExplorationStore) (*coldGraph, error) {
+	nodes, edges, err := ts.LoadColdTopology()
 	if err != nil {
-		return nil, nil, err
-	}
-	edges, err := ts.Edges(allRows)
-	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	cgNodes := make([]cgNode, 0, len(nodes))
-	byID := make(map[int64]*db.Node, len(nodes))
 	for _, n := range nodes {
-		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State, Pinned: nodePayloadPinned(n)})
-		byID[n.ID] = n
+		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State, Pinned: n.Pinned})
 	}
 	cgEdges := make([]cgEdge, 0, len(edges))
 	for _, e := range edges {
 		cgEdges = append(cgEdges, cgEdge{From: e.From, Rel: e.Rel, To: e.To})
 	}
-	return newColdGraph(cgNodes, cgEdges), byID, nil
+	return newColdGraph(cgNodes, cgEdges), nil
+}
+
+// loadNodesForBlocks fetches full payloads ONLY for the members and anchors of
+// blocks that actually need LLM compression.
+func loadNodesForBlocks(ts *db.ExplorationStore, blocks []block) (map[int64]*db.Node, error) {
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, b := range blocks {
+		for _, id := range b.Members {
+			if id > 0 && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		for _, id := range b.Anchors {
+			if id > 0 && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	byID := make(map[int64]*db.Node, len(ids))
+	if len(ids) == 0 {
+		return byID, nil
+	}
+	ns, err := ts.NodesByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range ns {
+		if n != nil {
+			byID[n.ID] = n
+		}
+	}
+	return byID, nil
 }
 
 func toDBStampOps(ops []stampOp) []db.StampOp {
@@ -432,23 +469,77 @@ func applyStampsInPlace(stamps map[int64]*int64, ops []stampOp) {
 
 // digestPayload builds the digest node payload (cold-digest §1): the body, the
 // member ids split by kind (restore cache; source of truth is the covers edges),
-// the anchor ids, the generation, and the change-detection signature.
+// the anchor ids, structured index metadata (asset_ids / enables / counts) so
+// Planner can scan relevance without expanding every digest, the generation,
+// and the change-detection signature.
 func digestPayload(body string, b block, nodeByID map[int64]*db.Node, generation int, signature string) map[string]any {
 	var facts, intents []int64
+	assetSet := map[int64]bool{}
+	enableSet := map[string]bool{}
+	deadEnds := 0
 	for _, m := range b.Members {
-		if n := nodeByID[m]; n != nil && n.Kind == db.KindIntent {
+		n := nodeByID[m]
+		if n != nil && n.Kind == db.KindIntent {
 			intents = append(intents, m)
 		} else {
 			facts = append(facts, m)
 		}
+		if n == nil || len(n.Payload) == 0 {
+			continue
+		}
+		var p map[string]any
+		if json.Unmarshal(n.Payload, &p) != nil {
+			continue
+		}
+		if pol, _ := p["polarity"].(string); pol == "negative" {
+			deadEnds++
+		} else if ft, _ := p["fact_type"].(string); ft == "dead_end" {
+			deadEnds++
+		}
+		if en, ok := p["enables"].([]any); ok {
+			for _, v := range en {
+				if sv, ok := v.(string); ok && strings.TrimSpace(sv) != "" {
+					enableSet[strings.TrimSpace(sv)] = true
+				}
+			}
+		}
+		if aids, ok := p["asset_ids"].([]any); ok {
+			for _, v := range aids {
+				if f, ok := v.(float64); ok && int64(f) > 0 {
+					assetSet[int64(f)] = true
+				}
+			}
+		}
 	}
-	return map[string]any{
-		"body":       body,
-		"member_ids": map[string]any{"facts": facts, "intents": intents},
-		"anchor_ids": b.Anchors,
-		"generation": generation,
-		"signature":  signature,
+	out := map[string]any{
+		"body":          body,
+		"member_ids":    map[string]any{"facts": facts, "intents": intents},
+		"anchor_ids":    b.Anchors,
+		"facts_count":   len(facts),
+		"intents_count": len(intents),
+		"generation":    generation,
+		"signature":     signature,
 	}
+	if deadEnds > 0 {
+		out["dead_end_count"] = deadEnds
+	}
+	if len(assetSet) > 0 {
+		aids := make([]int64, 0, len(assetSet))
+		for id := range assetSet {
+			aids = append(aids, id)
+		}
+		sort.Slice(aids, func(i, j int) bool { return aids[i] < aids[j] })
+		out["asset_ids"] = aids
+	}
+	if len(enableSet) > 0 {
+		ens := make([]string, 0, len(enableSet))
+		for k := range enableSet {
+			ens = append(ens, k)
+		}
+		sort.Strings(ens)
+		out["enables"] = ens
+	}
+	return out
 }
 
 func digestSigGen(n *db.Node) (string, int) {

@@ -151,35 +151,46 @@ func (t *ToolSet) assetDossier() actool.CoreTool {
 // facts about one asset, open hypotheses, or a keyword search.
 func (t *ToolSet) blackboardQuery() actool.CoreTool {
 	return t.readExpTool("blackboard_query",
-		"按过滤条件查询本任务黑板（只读）：kind/state/route/q/asset_id/limit/offset。\n"+
-			"route 匹配意图 contract.route 或 risk_area；q 搜索 summary/detail/hypothesis（summary 命中优先），支持 % 和 _ 字面量；asset_id 按锚点过滤。\n"+
-			"用于查看窗口外的历史、某条路线的全部意图/事实、某资产相关的结论，而不是翻流水账。",
+		"按过滤条件查询本任务黑板（只读）：kind/state/route/q/asset_id/polarity/confidence/enables/unconsumed_only/goal_id/limit/offset。\n"+
+			"route 匹配意图 contract.route 或 risk_area；q 搜索 summary/detail/hypothesis（summary 命中优先），支持 % 和 _ 字面量；asset_id 按锚点过滤；polarity/confidence/enables/unconsumed_only/goal_id 可在海量事实中一跳精准召回历史能力线索、死胡同或某目标分支下的事实，无需逐页翻流水账。",
 		obj(map[string]any{
-			"kind":     str("可选：intent/fact/finding/goal/...；留空=全部"),
-			"state":    str("可选：open/running/done/negative/confirmed/..."),
-			"route":    str("可选：contract.route 或 risk_area"),
-			"q":        str("可选：summary/detail/hypothesis 关键词"),
-			"asset_id": idp("可选：按资产锚点过滤"),
-			"limit":    intp("每页条数，默认 20，上限 200"),
-			"offset":   intp("偏移，默认 0"),
+			"kind":            str("可选：intent/fact/finding/goal/hypothesis/...；留空=全部"),
+			"state":           str("可选：open/running/done/negative/confirmed/..."),
+			"route":           str("可选：contract.route 或 risk_area"),
+			"q":               str("可选：summary/detail/hypothesis 关键词"),
+			"asset_id":        idp("可选：按资产锚点过滤"),
+			"polarity":        str("可选：按事实极性过滤（positive/negative/neutral/inconclusive）"),
+			"confidence":      str("可选：按置信度过滤（observed/inferred/high/medium/low）"),
+			"enables":         str("可选：按事实能力标签过滤（credential/foothold/access/surface/info）"),
+			"unconsumed_only": map[string]any{"type": "boolean", "description": "可选：true=仅返回全图尚未被下游意图 derived_from 接手的非否定事实"},
+			"goal_id":         idp("可选：按目标分支可达性过滤（仅返回从该 goal 派生的意图与产出事实）"),
+			"limit":           intp("每页条数，默认 20，上限 200"),
+			"offset":          intp("偏移，默认 0"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {
 				return actool.Errorf("blackboard_query 需要任务上下文（探索图）"), nil
 			}
 			var a struct {
-				Kind    string          `json:"kind"`
-				State   string          `json:"state"`
-				Route   string          `json:"route"`
-				Q       string          `json:"q"`
-				AssetID json.RawMessage `json:"asset_id"`
-				Limit   int             `json:"limit"`
-				Offset  int             `json:"offset"`
+				Kind           string          `json:"kind"`
+				State          string          `json:"state"`
+				Route          string          `json:"route"`
+				Q              string          `json:"q"`
+				AssetID        json.RawMessage `json:"asset_id"`
+				Polarity       string          `json:"polarity"`
+				Confidence     string          `json:"confidence"`
+				Enables        string          `json:"enables"`
+				UnconsumedOnly bool            `json:"unconsumed_only"`
+				GoalID         json.RawMessage `json:"goal_id"`
+				Limit          int             `json:"limit"`
+				Offset         int             `json:"offset"`
 			}
 			_ = json.Unmarshal(in, &a)
 			nodes, total, err := t.ts.QueryBlackboard(db.BlackboardQuery{
 				Kind: a.Kind, State: a.State, Route: a.Route, Q: a.Q,
-				AssetID: pid(a.AssetID), Limit: a.Limit, Offset: a.Offset,
+				AssetID: pid(a.AssetID), Polarity: a.Polarity, Confidence: a.Confidence,
+				Enables: a.Enables, UnconsumedOnly: a.UnconsumedOnly, GoalID: pid(a.GoalID),
+				Limit: a.Limit, Offset: a.Offset,
 			})
 			if err != nil {
 				return actool.Errorf("blackboard_query: " + err.Error()), nil

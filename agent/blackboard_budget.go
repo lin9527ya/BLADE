@@ -24,9 +24,15 @@ func ProjectionBudgetTrimsTotal() uint64 {
 // never trimmed.
 const defaultProjectionBudgetChars = 50000
 
+// Low-priority window sections are halved first when exceeding the global budget.
+// Strategic frontier sections (goals, focus, changes, unadvanced_chains,
+// asset_frontier) are intentionally excluded so they survive long-task pressure;
+// recent_done_intents trims before cold_digests so compressed long-term memory
+// is not the first victim.
 var projectionTrimOrder = []string{
-	"cold_digests", "recent_facts", "finding_list", "footholds", "credentials",
-	"recent_done_intents", "paused_intents", "waiting_intent_list", "open_intents", "running_intents",
+	"recent_done_intents", "recent_facts", "cold_digests", "finding_list",
+	"footholds", "credentials", "paused_intents", "waiting_intent_list",
+	"open_intents", "running_intents",
 }
 
 func projectionSectionBytes(out map[string]any) (int, map[string]int) {

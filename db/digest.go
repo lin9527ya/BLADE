@@ -28,6 +28,68 @@ func (s *ExplorationStore) RoundNo() (int64, error) {
 	return r, err
 }
 
+// ColdTopologyNode is the minimal node projection needed to compute hot/cold
+// reachability and compaction blocks without loading full JSONB payloads.
+type ColdTopologyNode struct {
+	ID     int64
+	Kind   string
+	State  string
+	Pinned bool
+}
+
+// ColdTopologyEdge is a real exploration causality edge (covers excluded).
+type ColdTopologyEdge struct {
+	From int64
+	Rel  string
+	To   int64
+}
+
+// LoadColdTopology loads only (id, kind, state, pinned) and non-covers edges
+// for this exploration. Unlike Nodes(1<<30), it avoids transferring megabytes
+// of fact detail/evidence JSONB on every planner wake-up.
+func (s *ExplorationStore) LoadColdTopology() ([]ColdTopologyNode, []ColdTopologyEdge, error) {
+	if s == nil || s.db == nil {
+		return nil, nil, nil
+	}
+	nRows, err := s.db.Query(`SELECT id, kind, state, COALESCE((payload->>'pinned')::boolean, false)
+FROM exploration_nodes
+WHERE exploration_id=$1`, s.expID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var nodes []ColdTopologyNode
+	for nRows.Next() {
+		var n ColdTopologyNode
+		if err := nRows.Scan(&n.ID, &n.Kind, &n.State, &n.Pinned); err != nil {
+			nRows.Close()
+			return nil, nil, err
+		}
+		nodes = append(nodes, n)
+	}
+	if err := nRows.Err(); err != nil {
+		nRows.Close()
+		return nil, nil, err
+	}
+	nRows.Close()
+
+	eRows, err := s.db.Query(`SELECT src_id, rel, dst_id
+FROM exploration_edges
+WHERE exploration_id=$1 AND rel <> $2`, s.expID, RelCovers)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer eRows.Close()
+	var edges []ColdTopologyEdge
+	for eRows.Next() {
+		var e ColdTopologyEdge
+		if err := eRows.Scan(&e.From, &e.Rel, &e.To); err != nil {
+			return nil, nil, err
+		}
+		edges = append(edges, e)
+	}
+	return nodes, edges, eRows.Err()
+}
+
 // ColdStamps returns cold_since_round for every foldable node (intent/fact):
 // id → *round (nil when the node is hot / unstamped). Used to compute the ≥R
 // debounce and to know which stamps to set/clear this round.

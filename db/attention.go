@@ -24,7 +24,9 @@ type AttentionUnresolved struct {
 
 // OldestUnconsumedFacts returns the oldest facts that no intent has derived from.
 // The normal overview windows are newest-first, so a fact that fell behind the
-// window can otherwise never be re-surfaced. Limit is clamped to a small number.
+// window can otherwise never be re-surfaced. High-signal facts (pinned, actionable
+// enables, or open leads) are prioritized ahead of plain info facts so 5 early
+// low-value observations cannot permanently block older breakthrough leads.
 func (s *ExplorationStore) OldestUnconsumedFacts(limit int) ([]AttentionFact, error) {
 	if limit <= 0 {
 		limit = 5
@@ -36,14 +38,21 @@ func (s *ExplorationStore) OldestUnconsumedFacts(limit int) ([]AttentionFact, er
        COALESCE(n.payload->>'summary',''), COALESCE(n.payload->>'polarity',''), COALESCE(n.payload->>'confidence',''),
        n.created_at
 FROM exploration_nodes n
-WHERE n.exploration_id=$1 AND n.kind='fact' AND n.state NOT IN ('origin','dismissed')
+WHERE n.exploration_id=$1 AND n.kind='fact' AND n.state NOT IN ('origin','dismissed','deleted')
   AND COALESCE(n.payload->>'polarity','') <> 'negative'
   AND NOT EXISTS (
     SELECT 1 FROM exploration_edges e
     JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
-    WHERE e.exploration_id=$1 AND e.src_id=n.id AND e.rel='derived_from' AND i.kind='intent'
+    WHERE e.exploration_id=$1 AND e.src_id=n.id AND e.rel='derived_from' AND i.kind='intent' AND i.state <> 'deleted'
   )
-ORDER BY n.id ASC LIMIT $2`, s.expID, limit)
+ORDER BY CASE WHEN
+  COALESCE((n.payload->>'pinned')::boolean, false)
+  OR (COALESCE(jsonb_typeof(n.payload->'leads'),'')='array' AND jsonb_array_length(n.payload->'leads') > 0)
+  OR (COALESCE(jsonb_typeof(n.payload->'enables'),'')='array' AND EXISTS (
+    SELECT 1 FROM jsonb_array_elements_text(n.payload->'enables') ev(v)
+    WHERE lower(ev.v) IN ('credential','foothold','access','privilege','rce','admin')
+  ))
+THEN 1 ELSE 0 END DESC, n.id ASC LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -414,6 +414,13 @@ CREATE INDEX IF NOT EXISTS idx_expnodes_waiting
 CREATE INDEX IF NOT EXISTS idx_expnodes_race_group
     ON exploration_nodes(exploration_id, (payload->>'race_group'))
     WHERE kind='intent' AND payload ? 'race_group';
+-- 长任务海量事实检索：按 enables 能力标签与 polarity/confidence 精准过滤。
+CREATE INDEX IF NOT EXISTS idx_expnodes_fact_enables
+    ON exploration_nodes USING GIN ((payload->'enables'))
+    WHERE kind='fact';
+CREATE INDEX IF NOT EXISTS idx_expnodes_fact_pol_conf
+    ON exploration_nodes(exploration_id, (payload->>'polarity'), (payload->>'confidence'), id DESC)
+    WHERE kind='fact';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

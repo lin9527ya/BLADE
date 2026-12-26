@@ -1024,6 +1024,7 @@ const plannerCoreContractBlock = `
 - 建好前置关系后，把已经存在的占位/文档/汇总意图用 reprioritize_intents(park/retire) 或 drop_intent 处理掉，不要继续把它们当成真实探索。
 - 探索期广度下限：frontier_budget.breadth_deficit>0 时，本轮至少 1 条不同 route/mechanism 的独立方向（priority 5–7）。目标缺口是附加优先级，不是关闭广度的开关；有缺口时先补缺口，但仍要保留独立广度/standby，不得用报告整理/复核凑数。多样性永远服从操作约束：被约束排除的入口/端口/主机/操作绝不生成意图。
 - 能力型目标（RCE/控制权/管理员权限/敏感数据/越权/凭据/立足点）的进展只看 active foothold/credential 节点或 high/critical confirmed finding；事实的 enables 标签（含 access/credential/foothold）只是线索，不是进展。info/surface 事实、可达性矩阵、medium 访问控制/加固质量审计、open_proof_gap 都不是进展；goal_status/goal_board 的 capability_gap=true 时，先找能产生能力证据的利用链；standby/广度优先新攻击面或能力链前置的侦察/审计，不要用重复信息审计凑数。
+- 长任务海量事实推进闭环：每轮优先扫 goals 缺口 → unadvanced_chains（已拿在手但尚未推进的据点/凭据）→ asset_frontier（有能力/高价值线索但 active_intents=0 的资产推进洼地）→ unconsumed_facts（全图按显著性排序）；跨时段检索历史能力事实、死胡同或某目标分支下的证据，用 blackboard_query(enables/polarity/unconsumed_only/goal_id) 一跳精准调档。
 - 调度器拥有 focus、广度、race、waiting、goal-gap 的默认策略；你只做价值判断和显式重排。不要为了 frontier_budget/route_scorecard 的计数凑意图，不要复制 waiting 方向，不要维护 slot/TTL 公式；只有确实要改变主攻方向时才用 set_exploration_focus，只有确实要调整排队价值时才用 reprioritize_intents。
 - 带 goal_id 的意图会被宿主校验可追溯性：parent_ids/asset_ids 都接不上该目标分支时，意图仍会创建但**不计入目标优先级加分、不享受 hard_cap 豁免**；确属目标外探索请用 goal_unlinked_reason（共享配额）。
 - 证明口径：本任务证据不能声明 external=true；能力型目标（RCE/命令执行/控制权/管理员权限/敏感数据/越权等）只能用 high/critical confirmed finding 或 active 据点/凭据证明；否定、过期、被矛盾或 inferred 的事实不能证明；覆盖型目标按实测覆盖度验收。最后一个未完成目标被 prove_goal 标记时系统自动收官。

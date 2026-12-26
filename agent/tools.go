@@ -1582,24 +1582,12 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 		out["leads_dismissed"] = tracking.Stats.Dismissed
 		out["lead_tracking_status"] = map[string]any{"state": "complete"}
 	}
-	unconsumedHigh := make([]map[string]any, 0, 12)
-	unconsumedOther := make([]map[string]any, 0, 12)
-	capCounts := map[string]int{}
 	for _, n := range factNodes {
 		if n.State == "origin" || n.State == "dismissed" {
 			continue
 		}
 		var fp map[string]any
 		_ = json.Unmarshal(n.Payload, &fp)
-		var factEnables []string
-		if en, ok := fp["enables"].([]any); ok {
-			for _, v := range en {
-				if sv, ok := v.(string); ok {
-					capCounts[sv]++
-					factEnables = append(factEnables, sv)
-				}
-			}
-		}
 		factOpenLeads := 0
 		if tracking != nil {
 			factOpenLeads = tracking.OpenByFact[n.ID]
@@ -1614,39 +1602,6 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 					"detail_excerpt": FenceUntrusted("已部分接手的事实", clipLine(detail, 240))})
 			}
 		}
-		// 未被接手、且不是否定收尾的事实：优先保留带高价值 enables/leads 的事实，避免被普通 info 事实挤出窗口。
-		pol, _ := fp["polarity"].(string)
-		if pol != factPolarityNeg && len(childIntents[n.ID]) == 0 && !hidden(n.ID) {
-			highValue := hasActionableEnable(factEnables) || factOpenLeads > 0 || strings.EqualFold(asText(fp["origin"]), "proposal")
-			if (highValue && len(unconsumedHigh) < 12) || (!highValue && len(unconsumedOther) < 12) {
-				item := map[string]any{
-					"id": n.ID, "summary": asText(fp["summary"]), "polarity": pol,
-					"confidence": asText(fp["confidence"]), "age_min": ageMinutesStable(n.CreatedAt),
-				}
-				if len(factEnables) > 0 {
-					item["enables"] = factEnables
-				}
-				if factOpenLeads > 0 {
-					item["open_leads"] = factOpenLeads
-				}
-				if d, ok := fp["detail"].(string); ok && strings.TrimSpace(d) != "" {
-					item["detail_excerpt"] = FenceUntrusted("事实详情", clipLine(d, 200))
-				}
-				if highValue {
-					unconsumedHigh = append(unconsumedHigh, item)
-				} else {
-					unconsumedOther = append(unconsumedOther, item)
-				}
-			}
-		}
-	}
-	unconsumed := unconsumedHigh
-	if len(unconsumed) < 12 {
-		rem := 12 - len(unconsumed)
-		if rem > len(unconsumedOther) {
-			rem = len(unconsumedOther)
-		}
-		unconsumed = append(unconsumed, unconsumedOther[:rem]...)
 	}
 	if len(branchReview) > 0 {
 		out["branch_review_facts"] = branchReview
@@ -1654,14 +1609,15 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	if len(recentLeads) > 0 {
 		out["recent_leads"] = recentLeads
 	}
-	if len(unconsumed) > 0 {
+	if unconsumed := t.buildSalientUnconsumedFacts(tracking, 12); len(unconsumed) > 0 {
 		out["unconsumed_facts"] = unconsumed
 	}
 	if attention {
 		t.attentionWindows(out, tracking)
 		t.populateDriftSignals(out)
 	}
-	if len(capCounts) > 0 {
+	t.populateStrategicFrontier(out, tracking)
+	if capCounts, err := t.ts.CapabilitiesTotals(); err == nil && len(capCounts) > 0 {
 		out["capabilities"] = capCounts
 	}
 	// ruled_out：已否定的方向（否定事实 + ruled_out 发现），一行式，供 planner 避免重派。

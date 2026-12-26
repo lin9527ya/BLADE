@@ -1857,16 +1857,22 @@ WHERE exploration_id=$1 AND kind=$2 ORDER BY id DESC LIMIT $3`, s.expID, kind, l
 }
 
 // BlackboardQuery is a read-side filter over exploration nodes. All fields are
+// BlackboardQuery selects a bounded slice of exploration nodes. Every field is
 // optional; empty/zero means no filter. Route matches contract.route or legacy
 // risk_area. AssetID filters through exploration_anchors.
 type BlackboardQuery struct {
-	Kind    string
-	State   string
-	Route   string
-	Q       string
-	AssetID int64
-	Limit   int
-	Offset  int
+	Kind           string
+	State          string
+	Route          string
+	Q              string
+	AssetID        int64
+	Polarity       string
+	Confidence     string
+	Enables        string
+	UnconsumedOnly bool
+	GoalID         int64
+	Limit          int
+	Offset         int
 }
 
 // QueryBlackboard returns one newest-first page plus the exact total. It is a
@@ -1902,6 +1908,33 @@ func (s *ExplorationStore) QueryBlackboard(q BlackboardQuery) ([]*Node, int, err
 	if route := strings.TrimSpace(q.Route); route != "" {
 		ph := add(route)
 		where = append(where, "(COALESCE(n.payload->'contract'->>'route','')="+ph+" OR COALESCE(n.payload->>'risk_area','')="+ph+")")
+	}
+	if pol := strings.ToLower(strings.TrimSpace(q.Polarity)); pol != "" {
+		where = append(where, "lower(COALESCE(n.payload->>'polarity',''))="+add(pol))
+	}
+	if conf := strings.ToLower(strings.TrimSpace(q.Confidence)); conf != "" {
+		where = append(where, "lower(COALESCE(n.payload->>'confidence',''))="+add(conf))
+	}
+	if en := strings.ToLower(strings.TrimSpace(q.Enables)); en != "" {
+		ph := add(en)
+		where = append(where, "jsonb_typeof(n.payload->'enables')='array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(n.payload->'enables') ev(v) WHERE lower(ev.v)="+ph+")")
+	}
+	if q.UnconsumedOnly {
+		where = append(where, "n.kind='fact' AND n.state NOT IN ('origin','dismissed','deleted') AND COALESCE(n.payload->>'polarity','') <> 'negative' AND NOT EXISTS (SELECT 1 FROM exploration_edges e JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id WHERE e.exploration_id=$1 AND e.src_id=n.id AND e.rel='derived_from' AND i.kind='intent' AND i.state <> 'deleted')")
+	}
+	if q.GoalID > 0 {
+		ph := add(q.GoalID)
+		where = append(where, `n.id IN (
+  WITH RECURSIVE branch(id, depth) AS (
+    SELECT e.dst_id, 1 FROM exploration_edges e
+    WHERE e.exploration_id=$1 AND e.src_id=`+ph+` AND e.rel='spawns'
+    UNION
+    SELECT e.dst_id, branch.depth + 1
+    FROM exploration_edges e JOIN branch ON branch.id = e.src_id
+    WHERE e.exploration_id=$1 AND e.rel IN ('yields','derived_from','spawns') AND branch.depth < 6
+  )
+  SELECT id FROM branch
+)`)
 	}
 	var queryPh string
 	if text := strings.TrimSpace(q.Q); text != "" {

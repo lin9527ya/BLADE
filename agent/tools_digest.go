@@ -55,7 +55,12 @@ func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]
 	items := make([]dg, 0, len(ads))
 	for _, d := range ads {
 		var p struct {
-			Body string `json:"body"`
+			Body         string   `json:"body"`
+			AssetIDs     []int64  `json:"asset_ids,omitempty"`
+			Enables      []string `json:"enables,omitempty"`
+			FactsCount   int      `json:"facts_count,omitempty"`
+			IntentsCount int      `json:"intents_count,omitempty"`
+			DeadEndCount int      `json:"dead_end_count,omitempty"`
 		}
 		_ = json.Unmarshal(d.Payload, &p)
 		ms, _ := store.DigestMembers(d.ID) // sorted asc → last = freshest
@@ -63,9 +68,25 @@ func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]
 		if len(ms) > 0 {
 			fresh = ms[len(ms)-1]
 		}
+		entry := map[string]any{"id": d.ID, "body": p.Body, "member_count": len(ms)}
+		if len(p.AssetIDs) > 0 {
+			entry["asset_ids"] = p.AssetIDs
+		}
+		if len(p.Enables) > 0 {
+			entry["enables"] = p.Enables
+		}
+		if p.FactsCount > 0 {
+			entry["facts_count"] = p.FactsCount
+		}
+		if p.IntentsCount > 0 {
+			entry["intents_count"] = p.IntentsCount
+		}
+		if p.DeadEndCount > 0 {
+			entry["dead_end_count"] = p.DeadEndCount
+		}
 		items = append(items, dg{
 			id:        d.ID,
-			entry:     map[string]any{"id": d.ID, "body": p.Body, "member_count": len(ms)},
+			entry:     entry,
 			freshness: fresh,
 		})
 	}
