@@ -882,7 +882,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := pg.EnsureLLMUsageTable(); err != nil {
 		log.Printf("[llmusage] create table: %v", err)
 	}
-	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), mobile: mobile.NewManager(""), tasks: map[string]*Task{}, interceptor: intercept.New(pg), closed: make(chan struct{})}
+	mobMgr := mobile.NewManager("")
+	mobMgr.SetFridaDir(filepath.Join(dir, "mobile", "frida"))
+	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), mobile: mobMgr, tasks: map[string]*Task{}, interceptor: intercept.New(pg), closed: make(chan struct{})}
 	// P13：执行服务在建 Manager 时就位（不启后台协程——巡检由 RestoreTaskRuntimes 拉起，
 	// 与"构造器不做后台工作"的既有纪律一致）。
 	m.execs = NewExecutionService(pg, dir)

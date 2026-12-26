@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -260,4 +261,120 @@ func parsePositiveInt64(s string) (int64, error) {
 		n = n*10 + int64(r-'0')
 	}
 	return n, nil
+}
+
+func TestMobileUSBDynamicCaptureFlow(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		if m == nil {
+			t.Skipf("PG unavailable (%v)", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	tr, err := traffic.Open(filepath.Join(m.dir, "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.traffic = tr
+	m.mu.Unlock()
+	if m.TrafficEnabled() {
+		t.Fatal("expected global traffic_capture to remain off by default")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := New(ctx, m, t.TempDir(), m.dir, m.dir)
+	t.Cleanup(func() {
+		cancel()
+		srv.archive.wg.Wait()
+		<-srv.side.done
+	})
+
+	// Create one mobile task (bound to a USB device) and one normal Web task.
+	mobTask, err := m.CreateTaskWithOptions("app://usb.demo", "USB dynamic test", db.TaskCreateOptions{AppMode: "mobile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(mobTask.ID, DeleteTaskOptions{}) })
+	webTask, err := m.CreateTaskWithOptions("https://web.demo", "Web test", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(webTask.ID, DeleteTaskOptions{}) })
+
+	mobTID, _ := parsePositiveInt64(mobTask.ID)
+	webTID, _ := parsePositiveInt64(webTask.ID)
+	if err := m.pg.BindTaskMobileDevice(mobTID, "usb-phone-1", "usb_reverse"); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.Mobile().BindTask(mobTID, "usb-phone-1")
+
+	// 1) P0-1: Mobile-bound task gets traffic_search/traffic_get/traffic_blob even when
+	// global traffic_capture=false, while normal Web task does NOT.
+	mobCtx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: mobTID})
+	mobAug, _, mobCleanup := agent.ToolAugment(mobCtx, "worker")
+	if mobCleanup != nil {
+		defer mobCleanup()
+	}
+	mobResolved := agent.ToolResolve(mobCtx, "worker", mobAug)
+	hasTrafficSearch := false
+	for _, tl := range mobResolved {
+		if tl.Name() == "traffic_search" {
+			hasTrafficSearch = true
+			break
+		}
+	}
+	if !hasTrafficSearch {
+		t.Fatal("expected mobile-bound task worker to receive traffic_search when -proxy is running and global capture is off")
+	}
+
+	webCtx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: webTID})
+	webAug, _, webCleanup := agent.ToolAugment(webCtx, "worker")
+	if webCleanup != nil {
+		defer webCleanup()
+	}
+	webResolved := agent.ToolResolve(webCtx, "worker", webAug)
+	for _, tl := range webResolved {
+		if tl.Name() == "traffic_search" {
+			t.Fatal("normal web task must NOT receive traffic_search when global capture is off")
+		}
+	}
+
+	// 2) P1-1: getTaskMobileState includes capture_stats, and verify-capture returns JSON report.
+	stReq := httptest.NewRequest(http.MethodGet, "/api/tasks/"+mobTask.ID+"/mobile/state?omit_report=1", nil)
+	stReq.SetPathValue("id", mobTask.ID)
+	stRR := httptest.NewRecorder()
+	srv.getTaskMobileState(stRR, stReq)
+	if stRR.Code != http.StatusOK {
+		t.Fatalf("getTaskMobileState failed: %d %s", stRR.Code, stRR.Body.String())
+	}
+	var stResp struct {
+		CaptureStats struct {
+			ProxyRunning        bool `json:"proxy_running"`
+			TrafficToolsEnabled bool `json:"traffic_tools_enabled"`
+		} `json:"capture_stats"`
+	}
+	if err := json.Unmarshal(stRR.Body.Bytes(), &stResp); err != nil {
+		t.Fatal(err)
+	}
+	if !stResp.CaptureStats.ProxyRunning || !stResp.CaptureStats.TrafficToolsEnabled {
+		t.Fatalf("unexpected capture_stats: %+v", stResp.CaptureStats)
+	}
+
+	vcReq := httptest.NewRequest(http.MethodPost, "/api/tasks/"+mobTask.ID+"/mobile/verify-capture", nil)
+	vcReq.SetPathValue("id", mobTask.ID)
+	vcRR := httptest.NewRecorder()
+	srv.verifyTaskMobileCapture(vcRR, vcReq)
+	if vcRR.Code != http.StatusOK || !strings.Contains(vcRR.Body.String(), `"diagnosis"`) {
+		t.Fatalf("verifyTaskMobileCapture failed: %d %s", vcRR.Code, vcRR.Body.String())
+	}
+
+	// 3) P0-1 nil-traffic guard: enable_usb MUST fail cleanly when -proxy is not running.
+	m.mu.Lock()
+	m.traffic = nil
+	m.mu.Unlock()
+	t.Cleanup(func() { _ = tr.Close() })
+	if _, err := (&mobileBridgeAdapter{s: srv}).ProxyControl(context.Background(), mobTID, "enable_usb", ""); err == nil || !strings.Contains(err.Error(), "-proxy") {
+		t.Fatalf("expected enable_usb to reject missing -proxy, got err=%v", err)
+	}
 }

@@ -607,6 +607,8 @@ type fridaSessionHandle struct {
 }
 
 // StartFridaServer ensures frida-server is running on a rooted Android device.
+// If binaryPath does not exist on the device and Manager.SetFridaDir was configured,
+// it inspects ro.product.cpu.abi and automatically adb-pushes a matching local binary.
 func (m *Manager) StartFridaServer(ctx context.Context, serial, binaryPath string) (string, error) {
 	if err := ValidateDeviceSerial(serial); err != nil {
 		return "", err
@@ -638,10 +640,63 @@ else
 fi
 `, shellQuote(binaryPath))
 	out, stderr, code, err := m.runRootShell(ctx, serial, script)
-	if err != nil || code != 0 {
-		return "", fmt.Errorf("start frida-server failed: %s %s (%v)", strings.TrimSpace(out), strings.TrimSpace(stderr), err)
+	if err == nil && code == 0 {
+		return strings.TrimSpace(out), nil
 	}
-	return strings.TrimSpace(out), nil
+	// If binary was missing on the device (exit code 2), try auto-pushing by device ABI.
+	if code == 2 {
+		abiOut, _, _, _ := m.runADBDevice(ctx, serial, "shell", "getprop", "ro.product.cpu.abi")
+		abi := strings.TrimSpace(abiOut)
+		m.fridaMu.Lock()
+		fridaDir := m.fridaDir
+		m.fridaMu.Unlock()
+		if fridaDir != "" {
+			if localPath := findLocalFridaBinary(fridaDir, abi); localPath != "" {
+				if pOut, pErr, pCode, errPush := m.runADBDevice(ctx, serial, "push", localPath, binaryPath); errPush != nil || pCode != 0 {
+					return "", fmt.Errorf("auto-push frida-server (%s -> %s) failed: %s %s (%v)", localPath, binaryPath, strings.TrimSpace(pOut), strings.TrimSpace(pErr), errPush)
+				}
+				out2, stderr2, code2, err2 := m.runRootShell(ctx, serial, script)
+				if err2 != nil || code2 != 0 {
+					return "", fmt.Errorf("start frida-server after auto-push (%s) failed: %s %s (%v)", filepath.Base(localPath), strings.TrimSpace(out2), strings.TrimSpace(stderr2), err2)
+				}
+				return fmt.Sprintf("pushed(%s):%s", filepath.Base(localPath), strings.TrimSpace(out2)), nil
+			}
+			expected := "frida-server"
+			if abi != "" {
+				expected = "frida-server-" + abi
+			}
+			return "", fmt.Errorf("设备缺少 %s（ABI=%s），且宿主机目录 %s 未找到 %s；请下载对应版本放至 %s 后重试",
+				binaryPath, abi, fridaDir, expected, filepath.Join(fridaDir, expected))
+		}
+	}
+	return "", fmt.Errorf("start frida-server failed: %s %s (%v)", strings.TrimSpace(out), strings.TrimSpace(stderr), err)
+}
+
+func findLocalFridaBinary(dir, abi string) string {
+	candidates := []string{}
+	if abi != "" {
+		candidates = append(candidates, "frida-server-"+abi)
+		shortABI := map[string]string{
+			"arm64-v8a":   "arm64",
+			"armeabi-v7a": "arm",
+			"x86_64":      "x86_64",
+			"x86":         "x86",
+		}[abi]
+		if shortABI != "" {
+			candidates = append(candidates,
+				"frida-server-android-"+shortABI,
+				"frida-server-"+shortABI,
+			)
+		}
+	}
+	candidates = append(candidates, "frida-server")
+	for _, name := range candidates {
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+			return p
+		}
+	}
+	return ""
 }
 
 // StartFridaSession launches a managed Python/Frida hook session using built-in modules and/or custom JS.

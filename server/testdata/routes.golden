@@ -536,6 +536,7 @@ POST /api/tasks/{id}/mobile/storage-audit	server.(*Server).runTaskMobileStorageA
 POST /api/tasks/{id}/mobile/ui	server.(*Server).runTaskMobileUI-fm
 POST /api/tasks/{id}/mobile/ui-crawl	server.(*Server).runTaskMobileUICrawl-fm
 POST /api/tasks/{id}/mobile/unbind	server.(*Server).unbindTaskMobileDevice-fm
+POST /api/tasks/{id}/mobile/verify-capture	server.(*Server).verifyTaskMobileCapture-fm
 POST /api/tasks/{id}/nodes/{nid}/follow-up-intent	server.(*Server).taskFollowUpIntent-fm
 POST /api/tasks/{id}/nodes/{nid}/pin	server.(*Server).setTaskNodePinned-fm
 POST /api/tasks/{id}/nodes/{nid}/techniques	server.(*Server).setIntentTechniques-fm

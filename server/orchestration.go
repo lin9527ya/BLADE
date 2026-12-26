@@ -65,6 +65,27 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	return tools, deferred
 }
 
+// mobileTaskTrafficTools exposes traffic_search/traffic_get/traffic_blob for a
+// specific task bound to a mobile device whenever -proxy is running, without
+// requiring the global Web traffic_capture switch to be turned on.
+func (s *Server) mobileTaskTrafficTools(taskID int64) []actool.CoreTool {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return nil
+	}
+	if s.m.TrafficEnabled() {
+		return nil // already included via s.m.HostTools()
+	}
+	tr := s.m.Traffic()
+	if tr == nil {
+		return nil
+	}
+	cfg, err := s.m.pg.TaskMobileInfo(taskID)
+	if err != nil || strings.TrimSpace(cfg.MobileDeviceID) == "" {
+		return nil
+	}
+	return tr.Tools()
+}
+
 // orchestrationTools returns the cross-task tool set. Bound per-agent via the
 // tools table (default: no binding — opt-in for orchestration agents).
 func (s *Server) orchestrationTools() []actool.CoreTool {

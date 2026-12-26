@@ -312,9 +312,25 @@ func (a *mobileBridgeAdapter) AppControl(ctx context.Context, taskID int64, acti
 	case "push_ca":
 		tr := a.s.m.Traffic()
 		if tr == nil {
-			return "", fmt.Errorf("MITM 流量代理未启用")
+			return "", fmt.Errorf("未启用 -proxy 流量录制代理，无法推送 CA 证书")
 		}
-		return mob.InstallSystemCA(ctx, cfg.MobileDeviceID, tr.CACertPath())
+		// Auto-detect rooted vs non-rooted device: rooted installs system CA;
+		// non-rooted pushes .crt over USB to /sdcard/Download/ and launches Android cert installer.
+		var isRooted bool
+		var pemCA []byte
+		pemCA, _ = tr.CACertPEM()
+		if devs, derr := mob.ListDevices(ctx, pemCA); derr == nil {
+			for _, d := range devs {
+				if d.Serial == cfg.MobileDeviceID {
+					isRooted = d.Rooted
+					break
+				}
+			}
+		}
+		if isRooted {
+			return mob.InstallSystemCA(ctx, cfg.MobileDeviceID, tr.CACertPath())
+		}
+		return mob.PushUserCA(ctx, cfg.MobileDeviceID, tr.CACertPath())
 	case "list_sandbox", "read_sandbox":
 		entries, contentB64, err := mob.ReadSandboxFiles(ctx, cfg.MobileDeviceID, pkg, sampleOrSubpath)
 		if err != nil {
@@ -342,17 +358,21 @@ func (a *mobileBridgeAdapter) ProxyControl(ctx context.Context, taskID int64, ac
 	mob := a.s.m.Mobile()
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "enable_usb":
-		rawAddr := ""
-		if tr := a.s.m.Traffic(); tr != nil {
-			rawAddr = tr.ProxyAddr()
+		tr := a.s.m.Traffic()
+		if tr == nil {
+			return "", fmt.Errorf("未启用 -proxy 流量录制代理，请使用 -proxy 127.0.0.1:9899 启动 BLADE 后再开启 USB 抓包代理")
 		}
-		port := proxyPortFromAddr(rawAddr, 9899)
+		port := proxyPortFromAddr(tr.ProxyAddr(), 9899)
 		p, err := mob.SetupProxy(ctx, cfg.MobileDeviceID, "usb_reverse", port, "")
 		if err != nil {
 			return "", err
 		}
+		a.s.m.wireMobileCaptureHook()
 		return "已开启 ADB 反向隧道代理：" + p, nil
 	case "enable_transparent":
+		if a.s.m.Traffic() == nil {
+			return "", fmt.Errorf("未启用 -proxy 流量录制代理，请使用 -proxy 127.0.0.1:9899 启动 BLADE 后再开启透明代理")
+		}
 		transPort, err := a.s.m.StartTransparentProxy()
 		if err != nil {
 			return "", err
@@ -361,6 +381,7 @@ func (a *mobileBridgeAdapter) ProxyControl(ctx context.Context, taskID int64, ac
 		if err != nil {
 			return "", err
 		}
+		a.s.m.wireMobileCaptureHook()
 		return "已开启 Root iptables 透明代理（含 UDP 443 QUIC 降级）：" + p, nil
 	case "enable_lan":
 		mp := a.s.m.MobileProxy()
@@ -747,6 +768,7 @@ func (s *Server) registerMobileRoutes(mux routeRegistrar) {
 	mux.HandleFunc("POST /api/tasks/{id}/mobile/assists/{assistId}/resolve", s.resolveTaskMobileAssist)
 	mux.HandleFunc("POST /api/tasks/{id}/mobile/pull-app", s.pullTaskMobileApp)
 	mux.HandleFunc("POST /api/tasks/{id}/mobile/provision", s.provisionTaskMobileEnv)
+	mux.HandleFunc("POST /api/tasks/{id}/mobile/verify-capture", s.verifyTaskMobileCapture)
 }
 
 func (s *Server) listMobileDevices(w http.ResponseWriter, r *http.Request) {
@@ -934,12 +956,28 @@ func (s *Server) getTaskMobileState(w http.ResponseWriter, r *http.Request) {
 		assists = []db.MobileAssistRequest{}
 	}
 	scopeFilterMode := "tag_noise"
+	proxyAddr := ""
+	capturedCount := 0
 	if tr := s.m.Traffic(); tr != nil {
 		scopeFilterMode, _ = tr.MobileScopeFilter()
+		proxyAddr = tr.ProxyAddr()
+		capturedCount, _ = tr.Count()
 	}
 	snapshotMode := ""
+	deviceProxyActive := false
 	if cfg.MobileDeviceID != "" {
 		snapshotMode = mobile.SnapshotMode(cfg.MobileDeviceID)
+		if s.m.Mobile().ActiveProxyMode(cfg.MobileDeviceID) != "" || (boundDev != nil && strings.TrimSpace(boundDev.ProxyAddr) != "") {
+			deviceProxyActive = true
+		}
+	}
+	captureStats := map[string]any{
+		"proxy_running":         s.m.Traffic() != nil,
+		"proxy_addr":            proxyAddr,
+		"device_proxy_active":   deviceProxyActive,
+		"captured_count":        capturedCount,
+		"pinning_alert_count":   len(alerts),
+		"traffic_tools_enabled": s.m.Traffic() != nil && (s.m.TrafficEnabled() || cfg.MobileDeviceID != ""),
 	}
 	writeJSON(w, 200, map[string]any{
 		"task_id":              t.ID,
@@ -965,6 +1003,7 @@ func (s *Server) getTaskMobileState(w http.ResponseWriter, r *http.Request) {
 		"assists":              assists,
 		"preflight":            s.buildTaskMobilePreflight(cfg, boundDev, manifest, scopeHosts),
 		"setup_info":           s.buildMobileSetupInfo(r.Host),
+		"capture_stats":        captureStats,
 	})
 }
 

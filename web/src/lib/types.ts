@@ -4913,6 +4913,32 @@ export interface MobileProvisionStep {
   message: string;
 }
 
+export interface MobileCaptureStats {
+  proxy_running: boolean;
+  proxy_addr?: string;
+  device_proxy_active: boolean;
+  captured_count: number;
+  pinning_alert_count: number;
+  traffic_tools_enabled: boolean;
+}
+
+export interface MobileVerifyCaptureResult {
+  ok: boolean;
+  serial: string;
+  proxy_running: boolean;
+  proxy_addr?: string;
+  reverse_active: boolean;
+  device_http_proxy?: string;
+  tunnel_ok: boolean;
+  probe_detail?: string;
+  captured_count: number;
+  recent_hosts?: string[];
+  pinning_alert_count: number;
+  traffic_tools_enabled?: boolean;
+  diagnosis: string;
+  suggestions?: string[];
+}
+
 export interface TaskMobileState {
   pending_samples?: AppUploadItem[];
   manual_source_review?: boolean;
@@ -4937,6 +4963,7 @@ export interface TaskMobileState {
   assists?: MobileAssistRequest[];
   preflight?: MobilePreflightReport;
   setup_info?: MobileSetupInfo;
+  capture_stats?: MobileCaptureStats;
 }
 
 export interface MCPDiscoveryChange {

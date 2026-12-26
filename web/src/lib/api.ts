@@ -166,6 +166,7 @@ import type {
   MobileSnapshotInfo,
   MobileStorageAuditReport,
   MobileUICrawlResult,
+  MobileVerifyCaptureResult,
   ModelTokenStat,
   NotificationChannel,
   NotificationDelivery,
@@ -3504,6 +3505,8 @@ export const api = {
       `/tasks/${encodeURIComponent(taskId)}/mobile/provision`,
       input ?? {},
     ),
+  verifyTaskMobileCapture: (taskId: string) =>
+    post<MobileVerifyCaptureResult>(`/tasks/${encodeURIComponent(taskId)}/mobile/verify-capture`, {}),
   approveTaskMobileScope: (taskId: string, domains: string[]) =>
     post<{ ok: boolean; added: number }>(`/tasks/${encodeURIComponent(taskId)}/mobile/scope-approve`, { domains }),
   trafficMobileSetup: () => get<MobileSetupInfo>(`/traffic/mobile-setup`),

@@ -323,6 +323,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.onStop = func(taskID string) {
 		s.cancelEgressResume(taskID)
 		s.clearTaskMainCallbacks(taskID)
+		s.cleanupTaskMobileRuntime(taskID)
 		// The task may already be gone from Manager (DeleteTask forgets it
 		// before calling StopTask). The agent bundle is still owned until the
 		// delete handler removes it, so close that instead of looking up Task.
@@ -330,6 +331,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.onTaskSettled = func(taskID string) {
 		s.closeHotSessionFor(taskID)
+		s.cleanupTaskMobileRuntime(taskID)
+	}
+	s.engine.onTaskStart = func(t *Task) {
+		s.autoPrepareTaskMobileProxy(t)
 	}
 	s.engine.SetOnMainIntentSettled(s.onMainIntentSettled)
 	s.engine.SetObserverProjector(s.runFastModelProjector)
@@ -466,7 +471,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				return a.TaskTimeoutWrapupMaxTurns, true
 			},
 		})
-		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
+		wireAgentAugmentWithMobileTraffic(m.pg, s.skillDir, s.hostTools, s.mobileTaskTrafficTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		{

@@ -439,6 +439,10 @@ func (s *Server) performTrackedMobileUIAction(ctx context.Context, taskID int64,
 		targetLabel string
 	)
 	t0 := time.Now().Unix() - 1
+	pinBefore := 0
+	if tr := s.m.Traffic(); tr != nil {
+		pinBefore = len(tr.PinningAlerts())
+	}
 
 	err := mob.WithDeviceLock(ctx, cfg.MobileDeviceID, func() error {
 		beforeDump, _ = mob.UIDump(ctx, cfg.MobileDeviceID)
@@ -551,6 +555,21 @@ func (s *Server) performTrackedMobileUIAction(ctx context.Context, taskID int64,
 		"new_endpoints":         newEndpoints,
 		"storage_delta_summary": storageDelta,
 		"loop_warning":          loopWarn,
+	}
+	if tr := s.m.Traffic(); tr != nil && len(trafficRefs) == 0 {
+		alerts := tr.PinningAlerts()
+		var blockedHosts []string
+		for _, al := range alerts {
+			if len(alerts) > pinBefore || al.LastSeenUnix >= t0 {
+				blockedHosts = appendUniqueStr(blockedHosts, al.Host)
+			}
+		}
+		if len(blockedHosts) > 0 {
+			resp["capture_warning"] = fmt.Sprintf(
+				"本次交互未录到明文 HTTP 流量，但检测到 %d 个域名触发 TLS Pinning / CA 拒绝 (%s)。建议立即调用 mobile_frida_hook(action=\"start\", modules=[\"ssl_unpinning\", \"native_tls_hook\"]) 绕过证书校验后再重试。",
+				len(blockedHosts), strings.Join(blockedHosts, ", "),
+			)
+		}
 	}
 	return resp, nil
 }

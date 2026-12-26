@@ -298,17 +298,26 @@ func mobilePlannerContextBlock(summary string, hasDevice bool) string {
 	b.WriteString("\n\n【移动 APP / 小程序评估上下文（动态注入）】\n")
 	b.WriteString(summary)
 	isMiniApp := strings.Contains(strings.ToLower(summary), "miniapp") || strings.Contains(strings.ToLower(summary), ".wxapkg")
+	hasSample := strings.Contains(summary, "样本路径")
 	if isMiniApp {
 		b.WriteString("\n规范指引（微信小程序）：优先加载 `mini-program` 技能，使用 `mobile_decompile_audit`（自动 V1MMWX 解密+白盒提取）或 `${SKILL_DIR}/scripts/miniapp_unpack.sh` + `miniapp_audit` 提取 AppID、页面路由、CloudBase 云函数/集合与脱敏密钥；再用 A/B 双身份经 `http_request`/`diff_responses` 测试后端与云开发权限；提交前调用 `mobile_evidence_check` 自检。")
-	} else {
+	} else if !hasDevice {
 		b.WriteString("\n规范指引：优先按需加载 `apk-reverse`（若为 `.wxapkg`/小程序则加载 `mini-program`），先用 `mobile_decompile_audit` 安全解包并完成源码白盒扫描；提交结论或收尾前调用 `mobile_evidence_check` 自检证据闭环。")
+	} else {
+		b.WriteString("\n规范指引（USB 真机动态优先 + 动静双轨并行）：已绑定 USB 移动测试机，严禁只做静态反编译！首轮即并行推进：① **动态真机抓包轨**：确认 USB 代理连通（`mobile_device_status` / `mobile_proxy_ctrl(enable_usb 或 enable_transparent)`）→ 用 `mobile_ui_explore` 启动并交互遍历 APP 真实业务流 → 直接用 `traffic_search` / `traffic_get` / `traffic_blob` 检索手机实时捕获的 HTTP/HTTPS 请求、接口参数与认证凭据（绑机任务已自动放行流量工具，无需开全局开关）；若抓包命中 TLS Pinning 或出现 `capture_warning`，立即启用 `mobile_frida_hook(action=\"start\", modules=[\"ssl_unpinning\", \"native_tls_hook\"])` 绕过并抓明文。")
+		if hasSample {
+			b.WriteString(" ② **静态辅助轨（与动态并行）**：同步用 `mobile_decompile_audit`（按需加载 `apk-reverse`）提取隐藏端点、签名算法与导出组件，反哺动态抓包与 IPC/API 验证。")
+		} else {
+			b.WriteString(" ② **纯真机模式**：当前未上传本地 APK，直接以 USB 动态探索+抓包为主轨，需查源码细节时再考虑静态辅助。")
+		}
+		b.WriteString(" 提交结论或收尾前调用 `mobile_evidence_check` 自检证据闭环。")
 	}
 	if !hasDevice {
 		if !isMiniApp {
 			b.WriteString("\n当前尚未绑定移动测试机：可依据 `mobile_decompile_audit`、静态 SAST/ELF/签名画像或 Bash (jadx / apktool / apksigner / radare2) 对工作目录 samples/ 下样本深化逆向并验证后端接口（XAPK/APKM/IPA/WXAPKG 亦自动支持解包审计）；如需动态测试，可提示操作者在任务详情「移动端工作台」绑定设备。")
 		}
 	} else {
-		b.WriteString("\n已绑定移动测试机（端云并发分工提示，自主规划决策）：单台设备的操作会自动串行互斥，建议用单条设备腿负责 UI/Frida/本地存储探索（优先 tap_node/input_node + inspect_screen 视觉兜底 + screen_graph 防环路；登录完成后可 save_snapshot 留基线并通过 extract_session 抽取多账号 session）；遇到 OTP/滑块等人工卡点可发起 request_human_assist（非阻塞，可对依赖登录态的下游意图配置 requires: [{\"type\":\"fact\",\"key\":\"mobile_auth:<account_label>\"}]，操作者完成后会自动唤醒）。凡通过 ActionTrace 因果回执或静态解包发现的后端 API 与已保存 session（如 user_a/user_b），立即自由分叉为多条高并发无头 API 意图使用 http_request(session=..., mobile_sign_method=...) / diff_responses 深挖越权、注入与业务逻辑漏洞。")
+		b.WriteString("\n端云并发分工提示（自主规划决策）：单台设备的操作会自动串行互斥，建议用单条设备腿负责 UI/抓包/Frida/本地存储探索（优先 tap_node/input_node + inspect_screen 视觉兜底 + screen_graph 防环路；登录完成后可 save_snapshot 留基线并通过 extract_session 抽取多账号 session）；遇到 OTP/滑块等人工卡点可发起 request_human_assist（非阻塞，可对依赖登录态的下游意图配置 requires: [{\"type\":\"fact\",\"key\":\"mobile_auth:<account_label>\"}]，操作者完成后会自动唤醒）。凡通过实时抓包（traffic_search / ActionTrace 因果回执）或静态解包发现的后端 API 与已保存 session（如 user_a/user_b），立即自由分叉为多条高并发无头 API 意图使用 http_request(session=..., mobile_sign_method=...) / diff_responses 深挖越权、注入与业务逻辑漏洞。")
 	}
 	return b.String()
 }
@@ -319,7 +328,8 @@ func mobileWorkerContextBlock(summary string, hasDevice bool) string {
 	b.WriteString(summary)
 	b.WriteString("\n可用静态与质量自检工具：mobile_decompile_audit（安全解压/质量门控反编译/白盒扫描，兼容 APK/IPA/WXAPKG）、miniapp_audit（小程序源码目录深度审计）、mobile_evidence_check（报告与 SRC 闭环自检）；深入逆向可读取 Skill `apk-reverse` 或 `mini-program`。")
 	if hasDevice {
-		b.WriteString("\n已绑定真机/模拟器动态工具：mobile_device_status / mobile_app_ctrl(含 sandbox_audit/logcat_audit/static_audit/extract_session/save_snapshot/reset_snapshot/list_snapshots) / mobile_proxy_ctrl(含 enable_transparent/set_scope_filter) / mobile_ui_explore(含 dump/tap_node/input_node/inspect_screen/screen_graph/action_traces/request_human_assist/screenshot/auto_crawl) / mobile_frida_hook / mobile_rpc_sign / mobile_ipc_probe(含 service/auto_fuzz)。")
+		b.WriteString("\n已绑定真机/模拟器动态与抓包工具：mobile_device_status / mobile_app_ctrl(含 install/push_ca/sandbox_audit/logcat_audit/static_audit/extract_session/save_snapshot/reset_snapshot/list_snapshots) / mobile_proxy_ctrl(含 enable_usb/enable_transparent/pinning_alerts/set_scope_filter) / mobile_ui_explore(含 dump/tap_node/input_node/inspect_screen/screen_graph/action_traces/request_human_assist/screenshot/auto_crawl) / mobile_frida_hook / mobile_rpc_sign / mobile_ipc_probe(含 service/auto_fuzz)。")
+		b.WriteString(" 实时抓包分析：绑机任务已自动开放 `traffic_search` / `traffic_get` / `traffic_blob`，每次 UI 交互后可直接结合 `triggered_traffic` 与 `traffic_search` 查看手机真实 HTTP/HTTPS 流量；若回执出现 `capture_warning` 或 `pinning_alerts` 非空，立即调用 `mobile_frida_hook(action=\"start\", modules=[\"ssl_unpinning\", \"native_tls_hook\"])` 绕过证书校验。")
 		b.WriteString(" 此外 http_request(session=<account_label>, mobile_sign_method=...) 会自动注入 extract_session 保存的移动端认证 Header/Cookie 并按需调用 Frida RPC 签名。")
 	}
 	return b.String()

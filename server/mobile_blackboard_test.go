@@ -175,4 +175,11 @@ func TestMobileBlackboardHITLSessionAndScopeRoutes(t *testing.T) {
 	if !cResp.Paused || cResp.MobileBindWarning == "" {
 		t.Fatalf("expected paused=true and non-empty mobile_bind_warning, got paused=%v warn=%q", cResp.Paused, cResp.MobileBindWarning)
 	}
+
+	// 9) Verify Pinning alert surfaces capture_warning when a tracked UI action sees 0 traffic.
+	tr.RecordPinningAlert("pin.bank.test", "remote error: tls: unknown certificate", "mobile")
+	if alerts := tr.PinningAlerts(); len(alerts) == 0 || alerts[0].Host != "pin.bank.test" {
+		t.Fatalf("expected recorded pinning alert, got %+v", alerts)
+	}
+	srv.cleanupTaskMobileRuntime(tk.ID)
 }

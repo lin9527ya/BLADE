@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/mobile"
@@ -298,12 +300,25 @@ func (s *Server) provisionTaskMobileEnv(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// 2) Push system CA if rooted and not yet installed.
+	// 2) Push CA: rooted installs system CA; non-rooted pushes .crt via USB and launches Android cert installer.
 	if doPushCA {
 		if devInfo != nil && (devInfo.SystemCAStatus == "system_apex" || devInfo.SystemCAStatus == "system_legacy") {
 			steps = append(steps, mobileProvisionStep{Step: "push_ca", OK: true, Skipped: true, Message: "系统 CA 已就绪 (" + devInfo.SystemCAStatus + ")"})
 		} else if devInfo != nil && !devInfo.Rooted {
-			steps = append(steps, mobileProvisionStep{Step: "push_ca", OK: true, Skipped: true, Message: "设备未 Root，跳过系统 CA 推送"})
+			tr := s.m.Traffic()
+			if tr == nil {
+				steps = append(steps, mobileProvisionStep{Step: "push_ca", OK: false, Message: "未启用 -proxy 流量录制代理，无法推送用户 CA"})
+			} else {
+				msg, cerr := s.m.Mobile().PushUserCA(r.Context(), cfg.MobileDeviceID, tr.CACertPath())
+				if cerr != nil {
+					steps = append(steps, mobileProvisionStep{Step: "push_ca", OK: false, Message: cerr.Error()})
+				} else {
+					if hint := nonRootCACompatHint(manifest); hint != "" {
+						msg = msg + " · " + hint
+					}
+					steps = append(steps, mobileProvisionStep{Step: "push_ca", OK: true, Message: msg})
+				}
+			}
 		} else {
 			msg, cerr := bridge.AppControl(r.Context(), taskID, "push_ca", "", "")
 			if cerr != nil {
@@ -395,4 +410,273 @@ func (s *Server) provisionTaskMobileEnv(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": allOK, "steps": steps})
+}
+
+// nonRootCACompatHint evaluates whether an APK is likely to trust a user-installed CA on Android 7+.
+func nonRootCACompatHint(manifest *mobile.PackageMetadata) string {
+	if manifest == nil {
+		return "提示：Android 7+ 应用默认仅信任系统 CA，若目标 APP 未在 network_security_config 中放行 user 证书，HTTPS 抓包需改用 Root 手机/模拟器 + Frida"
+	}
+	if manifest.TargetSDK > 0 && manifest.TargetSDK <= 23 {
+		return fmt.Sprintf("APK targetSdkVersion=%d (≤23)，默认信任用户 CA，安装后可直接抓取 HTTPS", manifest.TargetSDK)
+	}
+	if manifest.Debuggable {
+		return "APK debuggable=true，安装用户 CA 后通常可直接抓取 HTTPS"
+	}
+	if strings.TrimSpace(manifest.NetworkSecurityCfg) != "" {
+		for _, sf := range manifest.StaticFindings {
+			if strings.Contains(strings.ToLower(sf.ID+sf.Title), "user") || strings.Contains(strings.ToLower(sf.Recommendation), "user") {
+				return "检测到 APK 配置了自定义 network_security_config（可能放行用户证书），安装用户 CA 后可直接尝试抓包"
+			}
+		}
+		return "APK 配置了 network_security_config；若安装用户 CA 后仍出现 Pinning/握手失败，建议使用 Root 设备或模拟器 + Frida Unpinning"
+	}
+	if manifest.TargetSDK >= 24 {
+		return fmt.Sprintf("注意：APK targetSdkVersion=%d (≥24) 且未配置 network_security_config，Android 7+ 默认不信任用户 CA，HTTP 可直抓，HTTPS 建议使用 Root 设备或模拟器 + Frida", manifest.TargetSDK)
+	}
+	return ""
+}
+
+// autoPrepareTaskMobileProxy automatically establishes the USB reverse (or Root transparent)
+// proxy and scope noise filter when a task bound to an online mobile device starts/resumes.
+// Best-effort and bounded: never blocks task execution if the phone is offline or -proxy is off.
+func (s *Server) autoPrepareTaskMobileProxy(t *Task) {
+	if s == nil || s.m == nil || s.m.pg == nil || t == nil {
+		return
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return
+	}
+	cfg, err := s.m.pg.TaskMobileInfo(taskID)
+	if err != nil || strings.TrimSpace(cfg.MobileDeviceID) == "" {
+		return
+	}
+	serial := strings.TrimSpace(cfg.MobileDeviceID)
+	tr := s.m.Traffic()
+	if tr == nil {
+		log.Printf("[mobile] task %s 绑定了设备 %s 但未启用 -proxy 录制代理，跳过自动 USB 代理配置", t.ID, serial)
+		return
+	}
+	if s.m.Mobile().ActiveProxyMode(serial) != "" {
+		// Already active for this device; still make sure capture hook & scope filter are synced.
+		s.m.wireMobileCaptureHook()
+		_, _, _ = s.syncTaskMobileScopeFilter(taskID, "")
+		return
+	}
+
+	parentCtx := s.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+	defer cancel()
+
+	var pemCA []byte
+	pemCA, _ = tr.CACertPEM()
+	devs, derr := s.m.Mobile().ListDevices(ctx, pemCA)
+	if derr != nil {
+		log.Printf("[mobile] task %s 启动探测设备 %s 失败（不阻塞任务）: %v", t.ID, serial, derr)
+		return
+	}
+	var devInfo *mobile.DeviceInfo
+	for i := range devs {
+		if devs[i].Serial == serial && devs[i].State == "online" {
+			devInfo = &devs[i]
+			break
+		}
+	}
+	if devInfo == nil {
+		log.Printf("[mobile] task %s 绑定设备 %s 当前不在线，跳过自动 USB 代理配置", t.ID, serial)
+		return
+	}
+
+	action := "enable_usb"
+	mode := strings.ToLower(strings.TrimSpace(cfg.MobileProxyMode))
+	if mode == "transparent" {
+		action = "enable_transparent"
+	} else if (mode == "" || mode == "auto") && devInfo.Rooted && len(cfg.AppManifestJSON) > 2 {
+		var pm mobile.PackageMetadata
+		if json.Unmarshal(cfg.AppManifestJSON, &pm) == nil {
+			if len(pm.Packers) > 0 {
+				action = "enable_transparent"
+			}
+			for _, fw := range pm.Frameworks {
+				if strings.EqualFold(fw, "Flutter") {
+					action = "enable_transparent"
+					break
+				}
+			}
+		}
+	}
+
+	bridge := &mobileBridgeAdapter{s: s}
+	msg, perr := bridge.ProxyControl(ctx, taskID, action, mode)
+	if perr != nil {
+		log.Printf("[mobile] task %s 自动配置设备 %s 代理(%s)失败（不阻塞任务）: %v", t.ID, serial, action, perr)
+		return
+	}
+	_, _, _ = s.syncTaskMobileScopeFilter(taskID, "tag_noise")
+	log.Printf("[mobile] task %s 启动已自动配置设备 %s 代理: %s", t.ID, serial, msg)
+}
+
+// otherActiveTaskUsesMobileDevice reports whether any running (non-terminal) task other than
+// excludeTaskID is bound to serial.
+func (s *Server) otherActiveTaskUsesMobileDevice(excludeTaskID int64, serial string) bool {
+	if s == nil || s.m == nil || serial == "" {
+		return false
+	}
+	for _, other := range s.m.List() {
+		oid, err := strconv.ParseInt(other.ID, 10, 64)
+		if err != nil || oid <= 0 || oid == excludeTaskID {
+			continue
+		}
+		if isTerminalStatus(s.m.TaskStatus(other.ID)) {
+			continue
+		}
+		st := other.lifecycleSnapshot()
+		if strings.TrimSpace(st.MobileDeviceID) == serial {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanupTaskMobileRuntime unconditionally stops task-owned Frida sessions and restores
+// the device's USB reverse / transparent proxy when a task stops, finishes, or is deleted,
+// so the user's phone is never left with a dangling http_proxy pointing at 127.0.0.1.
+func (s *Server) cleanupTaskMobileRuntime(taskID string) {
+	if s == nil || s.m == nil || s.m.Mobile() == nil {
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(taskID), 10, 64)
+	if err != nil || id <= 0 {
+		return
+	}
+	mob := s.m.Mobile()
+	stoppedFrida := 0
+	for _, sess := range mob.ListFridaSessions(id) {
+		if sess.Running {
+			if mob.StopFridaSession(sess.ID) == nil {
+				stoppedFrida++
+			}
+		}
+	}
+
+	serial := mob.BoundSerialForTask(id)
+	if serial == "" && s.m.pg != nil {
+		if cfg, cerr := s.m.pg.TaskMobileInfo(id); cerr == nil {
+			serial = strings.TrimSpace(cfg.MobileDeviceID)
+		}
+	}
+	if serial == "" {
+		return
+	}
+	if s.otherActiveTaskUsesMobileDevice(id, serial) {
+		log.Printf("[mobile] task %s 结束（已停止 %d 个 Frida 会话），设备 %s 仍被其他运行中任务使用，保留代理", taskID, stoppedFrida, serial)
+		return
+	}
+	hadProxy := mob.ActiveProxyMode(serial) != ""
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if hadProxy {
+		_ = mob.ClearProxy(ctx, serial)
+		_ = s.m.StopTransparentProxy()
+		log.Printf("[mobile] task %s 结束，已自动清理设备 %s 代理与 %d 个 Frida 会话", taskID, serial, stoppedFrida)
+	} else if stoppedFrida > 0 {
+		log.Printf("[mobile] task %s 结束，已自动停止 %d 个 Frida 会话", taskID, stoppedFrida)
+	}
+}
+
+// verifyTaskMobileCapture runs a live end-to-end USB proxy tunnel and MITM traffic verification
+// for a task bound to a mobile device.
+func (s *Server) verifyTaskMobileCapture(w http.ResponseWriter, r *http.Request) {
+	taskID, ok := parseTaskIDOr404(s, w, r)
+	if !ok {
+		return
+	}
+	cfg, err := s.m.pg.TaskMobileInfo(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	serial := strings.TrimSpace(cfg.MobileDeviceID)
+	if serial == "" {
+		writeErr(w, 400, "任务未绑定移动测试机，请先在右侧选择并绑定 USB 设备")
+		return
+	}
+	tr := s.m.Traffic()
+	if tr == nil {
+		writeJSON(w, 200, map[string]any{
+			"ok":                  false,
+			"serial":              serial,
+			"proxy_running":       false,
+			"reverse_active":      false,
+			"tunnel_ok":           false,
+			"captured_count":      0,
+			"pinning_alert_count": 0,
+			"diagnosis":           "BLADE 未启用 -proxy 流量录制代理，无法进行 USB 抓包",
+			"suggestions": []string{
+				"使用 -proxy 127.0.0.1:9899 重新启动 BLADE",
+				"重启后点击「一键准备环境」或「开启 USB 抓包代理」",
+			},
+		})
+		return
+	}
+
+	port := proxyPortFromAddr(tr.ProxyAddr(), 9899)
+	probe := s.m.Mobile().VerifyUSBProxyCapture(r.Context(), serial, port)
+	capturedCount, _ := tr.Count()
+	alerts := tr.PinningAlerts()
+	var recentHosts []string
+	if hosts, herr := tr.Hosts(); herr == nil {
+		for _, h := range hosts {
+			if h.Host != "" {
+				recentHosts = append(recentHosts, h.Host)
+				if len(recentHosts) >= 10 {
+					break
+				}
+			}
+		}
+	}
+
+	var suggestions []string
+	diagnosis := probe.ProbeDetail
+	okStatus := probe.TunnelOK
+	if !probe.ReverseActive {
+		okStatus = false
+		diagnosis = fmt.Sprintf("设备 %s 尚未建立 adb reverse tcp:%d 反向隧道", serial, port)
+		suggestions = append(suggestions, "点击「开启 USB 抓包代理」或「一键准备环境」建立反向隧道")
+	} else if probe.DeviceHTTPProxy == "" && s.m.Mobile().ActiveProxyMode(serial) != "transparent" {
+		okStatus = false
+		diagnosis = "adb reverse 隧道已存在，但手机全局 http_proxy 为空"
+		suggestions = append(suggestions, "点击「开启 USB 抓包代理」写入 127.0.0.1:"+strconv.Itoa(port)+" 全局代理")
+	} else if !probe.TunnelOK {
+		suggestions = append(suggestions, "确认手机 USB 调试授权未断开，并重试「开启 USB 抓包代理」")
+	} else if len(alerts) > 0 {
+		diagnosis = fmt.Sprintf("USB 隧道畅通（200 OK），已录包 %d 条，但检测到 %d 个域名触发 TLS Pinning 拒绝", capturedCount, len(alerts))
+		suggestions = append(suggestions, "点击「推送 CA 证书」并在 Frida 面板启用 ssl_unpinning + native_tls_hook")
+	} else if capturedCount == 0 {
+		diagnosis = "USB 隧道畅通（200 OK），当前流量库暂为 0 条；请在手机上操作目标 APP 触发请求"
+		suggestions = append(suggestions, "若 HTTPS 请求仍未出现，请确认手机已安装并信任 BLADE CA 证书")
+	} else {
+		diagnosis = fmt.Sprintf("USB 抓包链路正常（200 OK），流量库已录制 %d 条请求，Agent 可直接调用 traffic_search 分析", capturedCount)
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"ok":                    okStatus,
+		"serial":                serial,
+		"proxy_running":         true,
+		"proxy_addr":            tr.ProxyAddr(),
+		"reverse_active":        probe.ReverseActive,
+		"device_http_proxy":     probe.DeviceHTTPProxy,
+		"tunnel_ok":             probe.TunnelOK,
+		"probe_detail":          probe.ProbeDetail,
+		"captured_count":        capturedCount,
+		"recent_hosts":          recentHosts,
+		"pinning_alert_count":   len(alerts),
+		"traffic_tools_enabled": true,
+		"diagnosis":             diagnosis,
+		"suggestions":           suggestions,
+	})
 }

@@ -535,9 +535,11 @@ export function CreateTaskSheet({
               <div className="grid gap-3 rounded-md border border-sky-500/30 bg-sky-500/5 p-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="font-medium text-sm">移动应用与微信小程序样本解析</div>
+                    <div className="font-medium text-sm">移动应用样本解析与 USB 真机动态测试</div>
                     <div className="text-muted-foreground">
-                      流式上传支持最大 1024 MiB（APK/AAB/XAPK/IPA/WXAPKG/ZIP），即时提取包信息、路由、云开发与后端域名
+                      支持流式上传最大 1024 MiB（APK/AAB/XAPK/IPA/WXAPKG/ZIP），也支持
+                      <strong>免上传样本</strong>
+                      直接绑定 USB 手机进行实时动态探索与抓包（启动自动建 USB 代理，停任务自动还原）
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">

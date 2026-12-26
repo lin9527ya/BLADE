@@ -168,6 +168,7 @@ type Engine struct {
 	// 后台压缩收尾）。Engine 本身看不到 Planner，钩子把依赖方向留在 Server 侧。
 	onStop              func(taskID string)
 	onTaskSettled       func(taskID string)
+	onTaskStart         func(t *Task)
 	onMainIntentSettled func(t *Task, intentID int64, mainSeg int, state string)
 	observerProjector   func(ctx context.Context, t *Task, intentID int64, pairs []db.ToolPair)
 	ksOnce              sync.Once
@@ -671,6 +672,9 @@ func (e *Engine) Resume(t *Task) {
 	e.paused.Delete(t.ID)
 	// 恢复 = 重新开始计时（暂停时已经结算过，这里开新段）。
 	e.m.StartTaskRunSegment(t.ID)
+	if e.onTaskStart != nil {
+		e.onTaskStart(t)
+	}
 	e.notifyPlannerIfNeeded(t)
 	t.NotifyWorkers()
 }
@@ -1745,6 +1749,9 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	// 真正开跑：开始（或续接）运行计时。暂停/排队期间不会开段，所以这里只需幂等调用。
 	e.m.StartTaskRunSegment(t.ID)
 	e.touch(t.ID)
+	if !e.IsPaused(t.ID) && e.onTaskStart != nil {
+		e.onTaskStart(t)
+	}
 	// Snapshot dispatch capacity BEFORE launching workerDispatcher so a fast claim
 	// cannot race ahead of IntentDispatchSnapshot and hide startup capacity shortfall.
 	snap, snapErr := t.Store.IntentDispatchSnapshot()

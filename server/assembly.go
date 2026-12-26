@@ -346,6 +346,19 @@ func resolveMCPToolDefs(ctx context.Context, pg *db.DB, m *db.MCPServer) ([]acto
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
 func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.CoreTool, map[string][]string)) {
+	wireAgentAugmentWithMobileTraffic(pg, skillDir, hostTools, nil)
+}
+
+// wireAgentAugmentWithMobileTraffic extends wireAgentAugment with a per-task
+// mobile traffic tool supplier so USB/device-bound mobile tasks can still inspect
+// captured traffic (traffic_search / traffic_get / traffic_blob) even when the
+// global Web traffic_capture switch is off.
+func wireAgentAugmentWithMobileTraffic(
+	pg *db.DB,
+	skillDir string,
+	hostTools func() ([]actool.CoreTool, map[string][]string),
+	mobileTrafficTools func(taskID int64) []actool.CoreTool,
+) {
 	augment := func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
 		a, err := pg.GetAgentByKey(agentKey)
 		if err != nil || a == nil {
@@ -506,6 +519,24 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				globalSet[name] = true
 				if unlock != nil {
 					unlock.Add(name) // global deferred → callable from the start
+				}
+			}
+		}
+		// Mobile device-bound tasks: expose traffic_search/traffic_get/traffic_blob
+		// whenever -proxy is running, even if global Web traffic_capture is off.
+		if mobileTrafficTools != nil {
+			if taskID := agent.RunInfoFrom(ctx).TaskID; taskID > 0 {
+				if mtools := mobileTrafficTools(taskID); len(mtools) > 0 {
+					have := make(map[string]bool, len(extra))
+					for _, t := range extra {
+						have[t.Name()] = true
+					}
+					for _, t := range mtools {
+						if !have[t.Name()] {
+							extra = append(extra, t)
+							have[t.Name()] = true
+						}
+					}
 				}
 			}
 		}

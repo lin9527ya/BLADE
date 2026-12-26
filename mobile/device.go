@@ -43,9 +43,46 @@ type Manager struct {
 	activeProxy  map[string]string        // serial -> mode (usb_reverse | lan)
 	reversePorts map[string]int           // serial -> remote tcp port reversed via adb reverse
 	fridaMu      sync.Mutex
+	fridaDir     string // optional local cache directory for frida-server-<abi> binaries
 	fridaSess    map[string]*fridaSessionHandle
 	fridaByTask  map[int64]string // taskID -> latest active session ID
 	captureHook  func(taskID int64, payload map[string]any)
+}
+
+// SetFridaDir sets the host directory searched for frida-server-<abi> binaries
+// when StartFridaServer finds no binary on the device.
+func (m *Manager) SetFridaDir(dir string) {
+	if m == nil {
+		return
+	}
+	m.fridaMu.Lock()
+	m.fridaDir = strings.TrimSpace(dir)
+	m.fridaMu.Unlock()
+}
+
+// ActiveProxyMode returns the currently tracked proxy mode for serial ("" if none).
+func (m *Manager) ActiveProxyMode(serial string) string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeProxy[serial]
+}
+
+// BoundSerialForTask returns the device serial currently locked to taskID ("" if none).
+func (m *Manager) BoundSerialForTask(taskID int64) string {
+	if m == nil || taskID <= 0 {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for serial, owner := range m.deviceLocks {
+		if owner == taskID {
+			return serial
+		}
+	}
+	return ""
 }
 
 // SetCaptureHook registers an optional callback invoked when Frida scripts emit
@@ -684,6 +721,117 @@ fi
 		return "", fmt.Errorf("system CA install failed (root required): %s %s (%v)", strings.TrimSpace(out), strings.TrimSpace(stderr), err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// PushUserCA pushes the MITM CA certificate to /sdcard/Download/blade-mitm-ca.crt
+// on a non-rooted Android device over USB ADB and launches the Android certificate
+// installer UI (falling back to Security Settings on Android 11+ where direct
+// file:// installer intents are restricted).
+func (m *Manager) PushUserCA(ctx context.Context, serial, pemPath string) (string, error) {
+	if err := ValidateDeviceSerial(serial); err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(pemPath)
+	if err != nil {
+		return "", fmt.Errorf("read CA cert %s: %w", pemPath, err)
+	}
+	if _, _, err := AndroidCertHash(raw); err != nil {
+		return "", err
+	}
+	tmpCert, err := os.CreateTemp("", "blade-user-ca-*.crt")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpCert.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmpCert.Write(raw); err != nil {
+		tmpCert.Close()
+		return "", err
+	}
+	tmpCert.Close()
+
+	const remotePath = "/sdcard/Download/blade-mitm-ca.crt"
+	if out, stderr, code, err := m.runADBDevice(ctx, serial, "push", tmpPath, remotePath); err != nil || code != 0 {
+		return "", fmt.Errorf("adb push user CA failed: %s %s (%v)", strings.TrimSpace(out), strings.TrimSpace(stderr), err)
+	}
+
+	// Best-effort launch of Android certificate installer; fall back to Security Settings.
+	launched := "installer"
+	out, stderr, code, err := m.runADBDevice(ctx, serial, "shell", "am", "start",
+		"-a", "android.credentials.INSTALL",
+		"-t", "application/x-x509-ca-cert",
+		"-d", "file://"+remotePath)
+	combined := strings.ToLower(out + " " + stderr)
+	if err != nil || code != 0 || strings.Contains(combined, "error:") || strings.Contains(combined, "exception") {
+		launched = "security_settings"
+		_, _, _, _ = m.runADBDevice(ctx, serial, "shell", "am", "start", "-a", "android.settings.SECURITY_SETTINGS")
+	}
+	if launched == "installer" {
+		return fmt.Sprintf("已推送用户 CA 至 %s 并拉起系统安装界面，请在手机上点击确认安装", remotePath), nil
+	}
+	return fmt.Sprintf("已推送用户 CA 至 %s 并打开系统安全设置，请前往「加密与凭据 → 安装证书 → CA 证书」选择 blade-mitm-ca.crt", remotePath), nil
+}
+
+// USBProxyProbeResult summarizes a live end-to-end USB proxy tunnel verification from the device.
+type USBProxyProbeResult struct {
+	ReverseActive   bool   `json:"reverse_active"`
+	DeviceHTTPProxy string `json:"device_http_proxy"`
+	TunnelOK        bool   `json:"tunnel_ok"`
+	ProbeDetail     string `json:"probe_detail"`
+}
+
+// VerifyUSBProxyCapture verifies on the device side that:
+//  1. `adb reverse --list` forwards tcp:<localPort>,
+//  2. Android `settings get global http_proxy` points at the proxy, and
+//  3. the device can reach BLADE's MITM proxy directly over 127.0.0.1:<localPort>.
+func (m *Manager) VerifyUSBProxyCapture(ctx context.Context, serial string, localPort int) USBProxyProbeResult {
+	res := USBProxyProbeResult{}
+	if ValidateDeviceSerial(serial) != nil || localPort <= 0 {
+		res.ProbeDetail = "invalid serial or proxy port"
+		return res
+	}
+	portToken := fmt.Sprintf("tcp:%d", localPort)
+	if revOut, _, code, err := m.runADBDevice(ctx, serial, "reverse", "--list"); err == nil && code == 0 {
+		res.ReverseActive = strings.Contains(revOut, portToken)
+	}
+	if pOut, _, code, err := m.runADBDevice(ctx, serial, "shell", "settings", "get", "global", "http_proxy"); err == nil && code == 0 {
+		p := strings.TrimSpace(pOut)
+		if p != "null" && p != ":0" {
+			res.DeviceHTTPProxy = p
+		}
+	}
+	// Probe http://127.0.0.1:<localPort>/cert/pem from inside the device (offline-safe:
+	// hits BLADE's built-in AccessProxyServer cert portal directly over the USB tunnel).
+	probeCmd := fmt.Sprintf(
+		`if command -v curl >/dev/null 2>&1; then `+
+			`curl -sS -m 4 http://127.0.0.1:%d/cert/pem | head -n 1; `+
+			`elif command -v toybox >/dev/null 2>&1; then `+
+			`printf 'GET /cert/pem HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' | toybox nc -w 4 127.0.0.1 %d | head -n 5; `+
+			`elif command -v nc >/dev/null 2>&1; then `+
+			`printf 'GET /cert/pem HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' | nc -w 4 127.0.0.1 %d | head -n 5; `+
+			`else echo "__no_probe_tool__"; fi`,
+		localPort, localPort, localPort,
+	)
+	out, stderr, code, err := m.runADBDevice(ctx, serial, "shell", probeCmd)
+	trimmed := strings.TrimSpace(out)
+	if err == nil && code == 0 && (strings.Contains(trimmed, "BEGIN CERTIFICATE") || strings.Contains(trimmed, "HTTP/1.") && strings.Contains(trimmed, "200")) {
+		res.TunnelOK = true
+		res.ProbeDetail = "设备经 USB 反向隧道直连 BLADE MITM 代理成功 (200 OK)"
+	} else if strings.Contains(trimmed, "__no_probe_tool__") {
+		// Device lacks curl/nc; fall back to reverse + http_proxy verification.
+		res.TunnelOK = res.ReverseActive && res.DeviceHTTPProxy != ""
+		res.ProbeDetail = "设备无 curl/nc 工具，已按 adb reverse 与 global http_proxy 状态完成检查"
+	} else {
+		detail := trimmed
+		if detail == "" {
+			detail = strings.TrimSpace(stderr)
+		}
+		if detail == "" && err != nil {
+			detail = err.Error()
+		}
+		res.ProbeDetail = fmt.Sprintf("隧道探测未收到 MITM 代理响应: %s", detail)
+	}
+	return res
 }
 
 func (m *Manager) runRootShell(ctx context.Context, serial, script string) (string, string, int, error) {

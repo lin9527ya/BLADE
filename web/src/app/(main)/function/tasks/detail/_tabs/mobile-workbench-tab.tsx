@@ -52,6 +52,7 @@ import type {
   MobileStorageAuditReport,
   MobileUICrawlResult,
   MobileUIElement,
+  MobileVerifyCaptureResult,
   TaskMobileState,
 } from "@/lib/types";
 
@@ -160,6 +161,7 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
   const [packageFilter, setPackageFilter] = React.useState("");
   const [selectedPullPkg, setSelectedPullPkg] = React.useState("");
   const [provisionSteps, setProvisionSteps] = React.useState<MobileProvisionStep[]>([]);
+  const [verifyCapture, setVerifyCapture] = React.useState<MobileVerifyCaptureResult | null>(null);
 
   const refreshState = React.useCallback(async () => {
     try {
@@ -1468,6 +1470,23 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
                 {bound.proxy_addr && (
                   <div className="font-mono text-muted-foreground">当前设备代理: {bound.proxy_addr}</div>
                 )}
+                {state?.capture_stats && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded bg-background/60 px-2 py-1.5 text-[11px]">
+                    <Badge variant={state.capture_stats.proxy_running ? "secondary" : "destructive"}>
+                      MITM: {state.capture_stats.proxy_running ? state.capture_stats.proxy_addr || "运行中" : "未启动"}
+                    </Badge>
+                    <Badge variant={state.capture_stats.device_proxy_active ? "secondary" : "outline"}>
+                      手机代理: {state.capture_stats.device_proxy_active ? "已接通" : "未开启"}
+                    </Badge>
+                    <Badge variant="outline">已录包: {state.capture_stats.captured_count}</Badge>
+                    {state.capture_stats.traffic_tools_enabled && (
+                      <Badge variant="secondary">Agent 查包已放行</Badge>
+                    )}
+                    {state.capture_stats.pinning_alert_count > 0 && (
+                      <Badge variant="destructive">Pinning 告警: {state.capture_stats.pinning_alert_count}</Badge>
+                    )}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-1.5 pt-1">
                   <Button
                     size="xs"
@@ -1485,16 +1504,16 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
                   <Button
                     size="xs"
                     variant="outline"
-                    disabled={!bound.rooted || busy !== ""}
+                    disabled={busy !== ""}
                     onClick={() =>
-                      void runAction("推送系统 CA", async () => {
+                      void runAction(bound.rooted ? "推送系统 CA" : "推送用户 CA 证书", async () => {
                         const r = await api.pushTaskMobileCA(taskId);
                         toast.success(r.message);
                       })
                     }
                   >
                     <CheckCircle2Icon className="size-3" />
-                    Root 装系统 CA
+                    {bound.rooted ? "Root 装系统 CA" : "推送用户 CA 证书"}
                   </Button>
                   <Button
                     size="xs"
@@ -1524,11 +1543,28 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
                   </Button>
                   <Button
                     size="xs"
+                    variant="secondary"
+                    disabled={busy !== ""}
+                    onClick={() =>
+                      void runAction("实测 USB 抓包连通性", async () => {
+                        const r = await api.verifyTaskMobileCapture(taskId);
+                        setVerifyCapture(r);
+                        if (r.ok) toast.success(r.diagnosis);
+                        else toast.warning(r.diagnosis);
+                      })
+                    }
+                  >
+                    <ZapIcon className="size-3" />
+                    实测 USB 抓包连通性
+                  </Button>
+                  <Button
+                    size="xs"
                     variant="ghost"
                     disabled={busy !== ""}
                     onClick={() =>
                       void runAction("还原代理", async () => {
                         await api.toggleTaskMobileProxy(taskId, "disable");
+                        setVerifyCapture(null);
                         toast.success("已恢复手机直连与代理设置");
                       })
                     }
@@ -1536,6 +1572,36 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
                     一键还原手机代理
                   </Button>
                 </div>
+                {verifyCapture && (
+                  <div
+                    className={`grid gap-1 rounded border p-2 text-[11px] ${
+                      verifyCapture.ok
+                        ? "border-emerald-500/40 bg-emerald-500/5"
+                        : "border-amber-500/40 bg-amber-500/5"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1 font-medium">
+                      <span>{verifyCapture.ok ? "✓ USB 抓包连通性自检通过" : "! USB 抓包链路待处理"}</span>
+                      <span className="font-mono text-muted-foreground">
+                        reverse={verifyCapture.reverse_active ? "on" : "off"} · http_proxy=
+                        {verifyCapture.device_http_proxy || "未设置"}
+                      </span>
+                    </div>
+                    <div>{verifyCapture.diagnosis}</div>
+                    {verifyCapture.recent_hosts && verifyCapture.recent_hosts.length > 0 && (
+                      <div className="truncate font-mono text-muted-foreground">
+                        已捕获域名: {verifyCapture.recent_hosts.slice(0, 6).join(", ")}
+                      </div>
+                    )}
+                    {verifyCapture.suggestions && verifyCapture.suggestions.length > 0 && (
+                      <div className="text-amber-700 dark:text-amber-300">
+                        {verifyCapture.suggestions.map((sg) => (
+                          <div key={sg}>• {sg}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Pull already-installed APK directly from bound Android device */}
                 <div className="grid gap-1.5 border-t pt-2">
