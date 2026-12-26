@@ -369,6 +369,16 @@ func TestMobileUSBDynamicCaptureFlow(t *testing.T) {
 		t.Fatalf("verifyTaskMobileCapture failed: %d %s", vcRR.Code, vcRR.Body.String())
 	}
 
+	// 2b) Agent tool actions: mobile_proxy_ctrl(verify_capture) and mobile_app_ctrl(pull_app validation).
+	bridge := &mobileBridgeAdapter{s: srv}
+	vcToolOut, vcToolErr := bridge.ProxyControl(context.Background(), mobTID, "verify_capture", "")
+	if vcToolErr != nil || !strings.Contains(vcToolOut, `"diagnosis"`) || !strings.Contains(vcToolOut, `"proxy_running":true`) {
+		t.Fatalf("ProxyControl(verify_capture) failed: out=%q err=%v", vcToolOut, vcToolErr)
+	}
+	if _, err := bridge.AppControl(context.Background(), mobTID, "pull_app", "", ""); err == nil || !strings.Contains(err.Error(), "list_packages") {
+		t.Fatalf("expected pull_app without package to return actionable error, got %v", err)
+	}
+
 	// 3) P0-1 nil-traffic guard: enable_usb MUST fail cleanly when -proxy is not running.
 	m.mu.Lock()
 	m.traffic = nil

@@ -288,11 +288,69 @@ func (a *mobileBridgeAdapter) AppControl(ctx context.Context, taskID int64, acti
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(pkg) == "" {
+	rawPkg := strings.TrimSpace(pkg)
+	if rawPkg == "" {
 		pkg = cfg.AppPackageName
 	}
 	mob := a.s.m.Mobile()
 	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "list_packages":
+		pkgs, lerr := mob.ListInstalledPackages(ctx, cfg.MobileDeviceID, false)
+		if lerr != nil {
+			return "", lerr
+		}
+		kw := strings.ToLower(strings.TrimSpace(sampleOrSubpath))
+		if kw == "" && rawPkg != "" {
+			kw = strings.ToLower(rawPkg)
+		}
+		matched := make([]string, 0, len(pkgs))
+		for _, p := range pkgs {
+			if kw == "" || strings.Contains(strings.ToLower(p.PackageName), kw) {
+				matched = append(matched, p.PackageName)
+			}
+		}
+		truncated := false
+		if len(matched) > 100 {
+			matched = matched[:100]
+			truncated = true
+		}
+		b, _ := json.Marshal(map[string]any{
+			"serial":    cfg.MobileDeviceID,
+			"total":     len(pkgs),
+			"matched":   len(matched),
+			"truncated": truncated,
+			"packages":  matched,
+		})
+		return string(b), nil
+	case "pull_app":
+		targetPkg := strings.TrimSpace(pkg)
+		if targetPkg == "" {
+			return "", fmt.Errorf("pull_app 需要指定目标 package 包名（可先调 list_packages 查看设备已装应用）")
+		}
+		t, ok := a.s.m.Task(strconv.FormatInt(taskID, 10))
+		if !ok || t == nil {
+			return "", fmt.Errorf("task #%d not found", taskID)
+		}
+		item, perr := a.s.pullInstalledPackageToTask(ctx, t, cfg.MobileDeviceID, targetPkg)
+		if perr != nil {
+			return "", perr
+		}
+		resp := map[string]any{
+			"ok":          true,
+			"sample_path": item.SamplePath,
+			"name":        item.Name,
+			"size_bytes":  item.SizeBytes,
+			"next_hint":   fmt.Sprintf("已登记至任务样本，可直接调用 mobile_decompile_audit(sample_path=%q) 进行反编译白盒审计", item.SamplePath),
+		}
+		if item.Manifest != nil {
+			resp["package_name"] = item.Manifest.PackageName
+			resp["version_name"] = item.Manifest.VersionName
+			resp["frameworks"] = item.Manifest.Frameworks
+			resp["packers"] = item.Manifest.Packers
+			resp["candidate_domains"] = item.Manifest.CandidateDomains
+		}
+		b, _ := json.Marshal(resp)
+		return string(b), nil
 	case "install":
 		target := strings.TrimSpace(sampleOrSubpath)
 		if target == "" && len(cfg.AppSamplePaths) > 0 {
@@ -404,6 +462,10 @@ func (a *mobileBridgeAdapter) ProxyControl(ctx context.Context, taskID int64, ac
 			return "", err
 		}
 		return "已清理设备 ADB 反向隧道、透明代理规则与全局代理设置", nil
+	case "verify_capture":
+		res := a.s.buildTaskMobileCaptureVerify(ctx, cfg.MobileDeviceID)
+		b, _ := json.Marshal(res)
+		return string(b), nil
 	case "pinning_alerts":
 		tr := a.s.m.Traffic()
 		if tr == nil {

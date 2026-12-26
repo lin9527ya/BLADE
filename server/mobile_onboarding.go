@@ -588,26 +588,13 @@ func (s *Server) cleanupTaskMobileRuntime(taskID string) {
 	}
 }
 
-// verifyTaskMobileCapture runs a live end-to-end USB proxy tunnel and MITM traffic verification
-// for a task bound to a mobile device.
-func (s *Server) verifyTaskMobileCapture(w http.ResponseWriter, r *http.Request) {
-	taskID, ok := parseTaskIDOr404(s, w, r)
-	if !ok {
-		return
-	}
-	cfg, err := s.m.pg.TaskMobileInfo(taskID)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	serial := strings.TrimSpace(cfg.MobileDeviceID)
-	if serial == "" {
-		writeErr(w, 400, "任务未绑定移动测试机，请先在右侧选择并绑定 USB 设备")
-		return
-	}
+// buildTaskMobileCaptureVerify runs the live end-to-end USB proxy tunnel and MITM traffic
+// verification for a bound device and returns a structured result map shared by both the HTTP
+// endpoint and the agent's mobile_proxy_ctrl(action="verify_capture") tool.
+func (s *Server) buildTaskMobileCaptureVerify(ctx context.Context, serial string) map[string]any {
 	tr := s.m.Traffic()
 	if tr == nil {
-		writeJSON(w, 200, map[string]any{
+		return map[string]any{
 			"ok":                  false,
 			"serial":              serial,
 			"proxy_running":       false,
@@ -620,12 +607,11 @@ func (s *Server) verifyTaskMobileCapture(w http.ResponseWriter, r *http.Request)
 				"使用 -proxy 127.0.0.1:9899 重新启动 BLADE",
 				"重启后点击「一键准备环境」或「开启 USB 抓包代理」",
 			},
-		})
-		return
+		}
 	}
 
 	port := proxyPortFromAddr(tr.ProxyAddr(), 9899)
-	probe := s.m.Mobile().VerifyUSBProxyCapture(r.Context(), serial, port)
+	probe := s.m.Mobile().VerifyUSBProxyCapture(ctx, serial, port)
 	capturedCount, _ := tr.Count()
 	alerts := tr.PinningAlerts()
 	var recentHosts []string
@@ -646,16 +632,16 @@ func (s *Server) verifyTaskMobileCapture(w http.ResponseWriter, r *http.Request)
 	if !probe.ReverseActive {
 		okStatus = false
 		diagnosis = fmt.Sprintf("设备 %s 尚未建立 adb reverse tcp:%d 反向隧道", serial, port)
-		suggestions = append(suggestions, "点击「开启 USB 抓包代理」或「一键准备环境」建立反向隧道")
+		suggestions = append(suggestions, "调用 mobile_proxy_ctrl(action=\"enable_usb\") 或点击「一键准备环境」建立反向隧道")
 	} else if probe.DeviceHTTPProxy == "" && s.m.Mobile().ActiveProxyMode(serial) != "transparent" {
 		okStatus = false
 		diagnosis = "adb reverse 隧道已存在，但手机全局 http_proxy 为空"
-		suggestions = append(suggestions, "点击「开启 USB 抓包代理」写入 127.0.0.1:"+strconv.Itoa(port)+" 全局代理")
+		suggestions = append(suggestions, "调用 mobile_proxy_ctrl(action=\"enable_usb\") 写入 127.0.0.1:"+strconv.Itoa(port)+" 全局代理")
 	} else if !probe.TunnelOK {
-		suggestions = append(suggestions, "确认手机 USB 调试授权未断开，并重试「开启 USB 抓包代理」")
+		suggestions = append(suggestions, "确认手机 USB 调试授权未断开，并重试开启 USB 抓包代理")
 	} else if len(alerts) > 0 {
 		diagnosis = fmt.Sprintf("USB 隧道畅通（200 OK），已录包 %d 条，但检测到 %d 个域名触发 TLS Pinning 拒绝", capturedCount, len(alerts))
-		suggestions = append(suggestions, "点击「推送 CA 证书」并在 Frida 面板启用 ssl_unpinning + native_tls_hook")
+		suggestions = append(suggestions, "调用 mobile_app_ctrl(action=\"push_ca\") 或启用 mobile_frida_hook(modules=[\"ssl_unpinning\", \"native_tls_hook\"])")
 	} else if capturedCount == 0 {
 		diagnosis = "USB 隧道畅通（200 OK），当前流量库暂为 0 条；请在手机上操作目标 APP 触发请求"
 		suggestions = append(suggestions, "若 HTTPS 请求仍未出现，请确认手机已安装并信任 BLADE CA 证书")
@@ -663,7 +649,7 @@ func (s *Server) verifyTaskMobileCapture(w http.ResponseWriter, r *http.Request)
 		diagnosis = fmt.Sprintf("USB 抓包链路正常（200 OK），流量库已录制 %d 条请求，Agent 可直接调用 traffic_search 分析", capturedCount)
 	}
 
-	writeJSON(w, 200, map[string]any{
+	return map[string]any{
 		"ok":                    okStatus,
 		"serial":                serial,
 		"proxy_running":         true,
@@ -678,5 +664,25 @@ func (s *Server) verifyTaskMobileCapture(w http.ResponseWriter, r *http.Request)
 		"traffic_tools_enabled": true,
 		"diagnosis":             diagnosis,
 		"suggestions":           suggestions,
-	})
+	}
+}
+
+// verifyTaskMobileCapture runs a live end-to-end USB proxy tunnel and MITM traffic verification
+// for a task bound to a mobile device.
+func (s *Server) verifyTaskMobileCapture(w http.ResponseWriter, r *http.Request) {
+	taskID, ok := parseTaskIDOr404(s, w, r)
+	if !ok {
+		return
+	}
+	cfg, err := s.m.pg.TaskMobileInfo(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	serial := strings.TrimSpace(cfg.MobileDeviceID)
+	if serial == "" {
+		writeErr(w, 400, "任务未绑定移动测试机，请先在右侧选择并绑定 USB 设备")
+		return
+	}
+	writeJSON(w, 200, s.buildTaskMobileCaptureVerify(r.Context(), serial))
 }

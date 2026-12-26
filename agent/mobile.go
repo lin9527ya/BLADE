@@ -59,11 +59,11 @@ func (t *ToolSet) mobileDeviceStatus() actool.CoreTool {
 
 func (t *ToolSet) mobileAppCtrl() actool.CoreTool {
 	return writeTool("mobile_app_ctrl",
-		"在绑定安卓测试机上管理被测 APP、快照基线、多账号会话提取与本地存储/日志审计：action 支持 install / uninstall / clear_data / push_ca / list_sandbox / read_sandbox / sandbox_audit / logcat_audit / static_audit / extract_session（从实时抓包提取认证头与 Cookie 并写入 http_request(session=<account_label>)）/ save_snapshot / reset_snapshot / list_snapshots（AVD 整机快照或 Root 真机应用沙箱 tar 快照）。",
+		"在绑定安卓测试机上管理被测 APP、拉取已装应用、快照基线、多账号会话提取与本地存储/日志审计：action 支持 list_packages（列出手机已装第三方应用包名，可用 package 或 sample_or_subpath 做关键字过滤）/ pull_app（直接从手机拉取已装 APK/Split-APKs 至任务 samples/ 并自动登记与静态解析，随后可调 mobile_decompile_audit 反编译）/ install / uninstall / clear_data / push_ca（Root 装系统 CA，非 Root 推 .crt 并拉起系统证书安装）/ list_sandbox / read_sandbox / sandbox_audit / logcat_audit / static_audit / extract_session（从实时抓包提取认证头与 Cookie 并写入 http_request(session=<account_label>)）/ save_snapshot / reset_snapshot / list_snapshots（AVD 整机快照或 Root 真机应用沙箱 tar 快照）。",
 		obj(map[string]any{
-			"action":            str("操作类型：install | uninstall | clear_data | push_ca | list_sandbox | read_sandbox | sandbox_audit | logcat_audit | static_audit | extract_session | save_snapshot | reset_snapshot | list_snapshots"),
-			"package":           str("应用包名（可选；省略时使用任务默认 package_name）"),
-			"sample_or_subpath": str("install 时为样本路径；sandbox 时为 /data/data/<pkg>/ 下子路径"),
+			"action":            str("操作类型：list_packages | pull_app | install | uninstall | clear_data | push_ca | list_sandbox | read_sandbox | sandbox_audit | logcat_audit | static_audit | extract_session | save_snapshot | reset_snapshot | list_snapshots"),
+			"package":           str("应用包名（pull_app 指定要拉取的包名；list_packages 可选作关键字过滤；其他操作省略时使用任务默认 package_name）"),
+			"sample_or_subpath": str("install 时为样本路径；sandbox 时为 /data/data/<pkg>/ 下子路径；list_packages 可选作过滤关键字"),
 			"account_label":     str("extract_session 时用于区分多账号（如 user_a / user_b），落盘为 http_request(session=<account_label>)"),
 			"host":              str("extract_session 可选主机过滤"),
 			"snapshot_name":     str("save_snapshot / reset_snapshot 的快照名称（字母数字下划线横线，如 auth_user_a / baseline）"),
@@ -100,9 +100,9 @@ func (t *ToolSet) mobileAppCtrl() actool.CoreTool {
 
 func (t *ToolSet) mobileProxyCtrl() actool.CoreTool {
 	return writeTool("mobile_proxy_ctrl",
-		"一键管理绑定设备与 BLADE MITM 流量代理链路及三方 SDK 降噪策略：enable_usb / enable_transparent（Root iptables 透明接管+阻断 QUIC）/ enable_lan / disable / pinning_alerts / clear_alerts / set_scope_filter（mode=off|tag_noise|bypass_mitm，控制非授权三方 SDK 流量标噪或透明透传）。",
+		"一键管理并实测绑定设备与 BLADE MITM 流量代理链路及三方 SDK 降噪策略：enable_usb / enable_transparent（Root iptables 透明接管+阻断 QUIC）/ enable_lan / disable / verify_capture（端到端实测 adb reverse 隧道、手机全局代理、MITM 200 连通性、已录包数与 Pinning 告警）/ pinning_alerts / clear_alerts / set_scope_filter（mode=off|tag_noise|bypass_mitm，控制非授权三方 SDK 流量标噪或透明透传）。",
 		obj(map[string]any{
-			"action": str("enable_usb | enable_transparent | enable_lan | disable | pinning_alerts | clear_alerts | set_scope_filter"),
+			"action": str("enable_usb | enable_transparent | enable_lan | disable | verify_capture | pinning_alerts | clear_alerts | set_scope_filter"),
 			"mode":   str("代理模式（usb_reverse | transparent | lan）或 set_scope_filter 策略（off | tag_noise | bypass_mitm）"),
 		}, "action"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -304,11 +304,11 @@ func mobilePlannerContextBlock(summary string, hasDevice bool) string {
 	} else if !hasDevice {
 		b.WriteString("\n规范指引：优先按需加载 `apk-reverse`（若为 `.wxapkg`/小程序则加载 `mini-program`），先用 `mobile_decompile_audit` 安全解包并完成源码白盒扫描；提交结论或收尾前调用 `mobile_evidence_check` 自检证据闭环。")
 	} else {
-		b.WriteString("\n规范指引（USB 真机动态优先 + 动静双轨并行）：已绑定 USB 移动测试机，严禁只做静态反编译！首轮即并行推进：① **动态真机抓包轨**：确认 USB 代理连通（`mobile_device_status` / `mobile_proxy_ctrl(enable_usb 或 enable_transparent)`）→ 用 `mobile_ui_explore` 启动并交互遍历 APP 真实业务流 → 直接用 `traffic_search` / `traffic_get` / `traffic_blob` 检索手机实时捕获的 HTTP/HTTPS 请求、接口参数与认证凭据（绑机任务已自动放行流量工具，无需开全局开关）；若抓包命中 TLS Pinning 或出现 `capture_warning`，立即启用 `mobile_frida_hook(action=\"start\", modules=[\"ssl_unpinning\", \"native_tls_hook\"])` 绕过并抓明文。")
+		b.WriteString("\n规范指引（USB 真机动态优先 + 动静双轨并行）：已绑定 USB 移动测试机，严禁只做静态反编译！首轮即并行推进：① **动态真机抓包轨**：确认 USB 代理连通（`mobile_device_status` / `mobile_proxy_ctrl(verify_capture / enable_usb / enable_transparent)`）→ 用 `mobile_ui_explore` 启动并交互遍历 APP 真实业务流 → 直接用 `traffic_search` / `traffic_get` / `traffic_blob` 检索手机实时捕获的 HTTP/HTTPS 请求、接口参数与认证凭据（绑机任务已自动放行流量工具，无需开全局开关）；若抓包命中 TLS Pinning 或出现 `capture_warning`，立即启用 `mobile_frida_hook(action=\"start\", modules=[\"ssl_unpinning\", \"native_tls_hook\"])` 绕过并抓明文。")
 		if hasSample {
 			b.WriteString(" ② **静态辅助轨（与动态并行）**：同步用 `mobile_decompile_audit`（按需加载 `apk-reverse`）提取隐藏端点、签名算法与导出组件，反哺动态抓包与 IPC/API 验证。")
 		} else {
-			b.WriteString(" ② **纯真机模式**：当前未上传本地 APK，直接以 USB 动态探索+抓包为主轨，需查源码细节时再考虑静态辅助。")
+			b.WriteString(" ② **纯真机模式**：当前未上传本地 APK，直接以 USB 动态探索+抓包为主轨；如需源码/签名算法辅助，可自主调 `mobile_app_ctrl(action=\"list_packages\")` 与 `mobile_app_ctrl(action=\"pull_app\", package=...)` 从手机直接拉取 APK 再做 `mobile_decompile_audit`。")
 		}
 		b.WriteString(" 提交结论或收尾前调用 `mobile_evidence_check` 自检证据闭环。")
 	}
@@ -328,7 +328,7 @@ func mobileWorkerContextBlock(summary string, hasDevice bool) string {
 	b.WriteString(summary)
 	b.WriteString("\n可用静态与质量自检工具：mobile_decompile_audit（安全解压/质量门控反编译/白盒扫描，兼容 APK/IPA/WXAPKG）、miniapp_audit（小程序源码目录深度审计）、mobile_evidence_check（报告与 SRC 闭环自检）；深入逆向可读取 Skill `apk-reverse` 或 `mini-program`。")
 	if hasDevice {
-		b.WriteString("\n已绑定真机/模拟器动态与抓包工具：mobile_device_status / mobile_app_ctrl(含 install/push_ca/sandbox_audit/logcat_audit/static_audit/extract_session/save_snapshot/reset_snapshot/list_snapshots) / mobile_proxy_ctrl(含 enable_usb/enable_transparent/pinning_alerts/set_scope_filter) / mobile_ui_explore(含 dump/tap_node/input_node/inspect_screen/screen_graph/action_traces/request_human_assist/screenshot/auto_crawl) / mobile_frida_hook / mobile_rpc_sign / mobile_ipc_probe(含 service/auto_fuzz)。")
+		b.WriteString("\n已绑定真机/模拟器动态与抓包工具：mobile_device_status / mobile_app_ctrl(含 list_packages/pull_app/install/push_ca/sandbox_audit/logcat_audit/static_audit/extract_session/save_snapshot/reset_snapshot/list_snapshots) / mobile_proxy_ctrl(含 enable_usb/enable_transparent/verify_capture/pinning_alerts/set_scope_filter) / mobile_ui_explore(含 dump/tap_node/input_node/inspect_screen/screen_graph/action_traces/request_human_assist/screenshot/auto_crawl) / mobile_frida_hook / mobile_rpc_sign / mobile_ipc_probe(含 service/auto_fuzz)。")
 		b.WriteString(" 实时抓包分析：绑机任务已自动开放 `traffic_search` / `traffic_get` / `traffic_blob`，每次 UI 交互后可直接结合 `triggered_traffic` 与 `traffic_search` 查看手机真实 HTTP/HTTPS 流量；若回执出现 `capture_warning` 或 `pinning_alerts` 非空，立即调用 `mobile_frida_hook(action=\"start\", modules=[\"ssl_unpinning\", \"native_tls_hook\"])` 绕过证书校验。")
 		b.WriteString(" 此外 http_request(session=<account_label>, mobile_sign_method=...) 会自动注入 extract_session 保存的移动端认证 Header/Cookie 并按需调用 Frida RPC 签名。")
 	}
