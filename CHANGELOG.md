@@ -2,6 +2,26 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.9.56] - 2026-12-28
+
+### 目标自身漏洞实测优先与 CVE 旁路降权
+
+- **代码持有目标实测优先契约**：在 `Planner`、`Worker` 与独立 `Pentest` 系统提示中新增代码持有的目标自身攻击面与行为实测优先契约（对新老库与自定义正文均生效），明确以目标真实接口/API/参数/表单/鉴权/业务逻辑与服务配置实测为主航道，将已知 CVE 核验降权为仅精确版本或强唯一指纹命中时的受限旁路。
+- **CVE 自动匹配精度闸门与去噪**：`ks_cve_matcher` 上限由 5 降至 3，新增高精度闸门（仅 `version_match == "compatible"` 或无冲突 `score >= 100` 写入），取消向 Planner `hints` 队列推送 Priority-6 CVE 系统提示；`lookup_cves` 0 命中时对通用基础栈（`nginx`/`apache`/`php`/`jquery`/`vue`/`react` 等）或无版本号组件不再输出 `web_search_suggestions`，直接引导切回目标自身行为实测；`matching_cves`、`CVELines` 与 `focus` 同步做高置信度过滤与温和降权。
+- **0-Token 攻击面投影与 CVE 隧道偏离检测**：新增 `AssetStore.TaskAttackSurfaceSummary`（`attack_surface`：统计存活服务、HTTP 服务、已发现/带参/已测端点及零端点服务缺口）与 `ExplorationStore.CVEIntentStats`；`drift.review_suggested` 新增 CVE 隧道效应提醒与存活 Web 服务 `endpoints=0` 测绘缺口提醒。
+- **核心主动挖掘技能默认开放**：扩充 `builtinSkillVisibility`，通过一次性幂等迁移（`seed_vuln_discovery_skills_v1`）默认向 `planner`/`worker`/`pentest` 开放 `vuln-hunting`、`web-attack-methods`、`api-security-testing`、`attack-surface-recon`、`pentest-verification`、`source-code-hunting` 与 `api-recon(planner)`（不覆盖用户后续手动关闭），并同步 `lookup_cves` 工具默认描述迁移与技能文档口径。
+
+### 自主探索释放与长任务黑板增强
+
+- **移除调度与入队多重硬限制**：放宽 `hardCap`/`softCap` 下限、将 `Focus`/`GoalGap`/`YieldMomentum`/`Congestion` 保持为同级决胜信号而不跨级覆写规划者显式优先级、取消无目标意图硬配额限制、放行衍生否定父节点改为温和提示，并默认关闭自动打法验证（`playbook_auto_validation_enabled` 默认 `false`），把并发与探索主权交还给模型。
+- **长任务海量事实与资产推进矩阵**：新增 `ListSalientUnconsumedFacts` 全图显著性投影、`AssetFrontierMatrix` 资产推进矩阵、轻量冷拓扑与多维黑板查询能力。
+- **运行中零产出抽检降噪**：将 `midrun_check` 抽检阈值收紧至 50/100 次工具调用，并增加 5 分钟最小运行时长与 5 分钟任务级冷却，减少对深度探索的误打扰。
+
+### 移动端动态测试、OAST 与运行时修复
+
+- **移动端 USB 调试与真机拉包闭环**：优化移动端 USB 调试动态测试与抓包全链路闭环，为移动端 Agent 工具补齐抓包连通性实测与真机拉包能力。
+- **OAST、Worker 槽位与 TUN fake-ip 治理**：修复 OAST `requestrepo` v2 轮询与授权范围放行并补充会话测试及一键申请；修复并发 Worker 槽位映射空闲问题并优化总览遗留物折叠与统计卡布局；过滤 TUN `198.18.0.0/15` fake-ip 虚假地址入库与扩面并在提示词注入宿主机 TUN 环境事实；修复 `staticcheck` 告警与 CI 测试基线对齐。
+
 ## [0.9.55] - 2026-12-25
 
 ### 黑板架构 2.0 升级与调度闭环
