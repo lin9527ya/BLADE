@@ -257,7 +257,7 @@ BEGIN
  IF r->>'type'='credential' AND r->>'verification'='true' THEN
    FOR target IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'targets')='array' THEN p->'targets' ELSE '[]'::jsonb END) LOOP
      IF target->>'host'=r->>'target' AND target->>'verified'='true' AND (NOT (target ? 'valid_until') OR target->>'valid_until'='' OR blackboard_time(target->>'valid_until')>now()) THEN
-       IF COALESCE(r->>'max_age_seconds','0')='0' OR (COALESCE(blackboard_time(target->>'observed_at'), fallback_observed)>now()-((r->>'max_age_seconds')::bigint*interval '1 second')) THEN RETURN true; END IF;
+       IF COALESCE(r->>'max_age_seconds','0')='0' OR (target ? 'observed_at' AND blackboard_time(target->>'observed_at')>now()-((r->>'max_age_seconds')::bigint*interval '1 second')) THEN RETURN true; END IF;
      END IF;
    END LOOP;
    RETURN false;

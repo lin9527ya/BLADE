@@ -1329,7 +1329,7 @@ const coldArchiveBlock = `
 // 与 artifactSpec / stealthBlock 同一模式：生命周期规则归代码，措辞偏好归模板。
 const hintLifecycleBlock = `
 
-【战略提示（hints）与系统观测建议（system_advisories）的区分纪律】
+【战略提示（hints）的采纳纪律】
 - 态势里的 hints **仅包含操作者在任务运行中直接写下的测试方向**（人写的，可信），不是 worker 的观察、也不是系统自动建议。它**低于操作约束与授权范围**：提示要求的入口/动作若被约束排除，照约束拒绝，并在 note 写明理由。
 - 每轮逐条处理 active 的 hints：先看它是否已被 open/running/paused 意图覆盖（按实质，不按措辞）。已覆盖就不重复派；未覆盖且仍适用，就用 add_intent 派一条，summary 里写明「按提示 #<id>」。
 - **采纳后当轮调用 consume_hint(hint_ids=[<id>], note="…")**。判断为重复/不适用而不派的，也可以 consume 并写明理由——不要无理由让一条提示跨多轮一直 active。

@@ -65,9 +65,18 @@ func TestBackfillGoalLinkVerifiedStampsLegacyIntents(t *testing.T) {
 // root-asset overlap rule must be revoked once root assets no longer count.
 func TestBackfillGoalLinkVerifiedRevokesRootAssetOverlap(t *testing.T) {
 	d, s := intentLeaseFixture(t)
+	var taskID int64
+	if err := d.QueryRow(`SELECT id FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
 	assets := d.Assets()
-	rootID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "stale-link.example.test"})
+	rootID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "stale-link.example.test", TaskID: taskID})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Multi-asset task (has a distinct subdomain leaf): bare root-domain overlap
+	// must be revoked on backfill.
+	if _, err := assets.UpsertSubdomain(UpsertSubdomainReq{Domain: "api.stale-link.example.test", TaskID: taskID}); err != nil {
 		t.Fatal(err)
 	}
 	goal, err := s.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
