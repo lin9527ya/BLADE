@@ -38,8 +38,8 @@ func clampInt(v, lo, hi int) int {
 
 func (t *ToolSet) frontierBudgetCaps() (softCap, hardCap int) {
 	workers := t.effectiveWorkerConcurrency()
-	softCap = max(8, workers*2)
-	hardCap = max(16, workers*4)
+	softCap = max(10, workers*3)
+	hardCap = max(20, workers*5)
 	return softCap, hardCap
 }
 

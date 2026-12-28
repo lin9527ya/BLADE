@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -48,13 +49,33 @@ type RaceOutcome struct {
 }
 
 // raceWinnerPredicate decides whether a fact node is strong enough to win a
-// group: it must be an observed, positive observation. Inferred facts never win
-// (they are guesses, and a guess must not cancel a sibling that is still
-// testing the hypothesis for real). System-written facts without confidence stay
-// ineligible too — the race is a model-planning device, not a routing layer for
-// human/system writes.
-func raceWinnerPredicate(confidence, polarity string) bool {
-	return confidence == ConfidenceObserved && polarity == "positive"
+// group: it must be an observed, positive observation, and NOT a pure
+// info/surface-only recon note (which is an intermediate step and must not
+// prematurely kill sibling workers testing alternative exploit hypotheses).
+func raceWinnerPredicate(confidence, polarity string, rawPayload []byte) bool {
+	if confidence != ConfidenceObserved || polarity != "positive" {
+		return false
+	}
+	if len(rawPayload) > 0 {
+		var p struct {
+			RaceWinner bool     `json:"race_winner"`
+			Enables    []string `json:"enables"`
+		}
+		if json.Unmarshal(rawPayload, &p) == nil && !p.RaceWinner && len(p.Enables) > 0 {
+			onlyRecon := true
+			for _, en := range p.Enables {
+				v := strings.ToLower(strings.TrimSpace(en))
+				if v != "" && v != "info" && v != "surface" {
+					onlyRecon = false
+					break
+				}
+			}
+			if onlyRecon {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ResolveRaceForWinner is called by the tool layer immediately after a fact
@@ -161,14 +182,15 @@ func (s *ExplorationStore) resolveRace(nodeID int64, _ bool) (*RaceOutcome, erro
 	// 由 yields 边反查产出意图；fact 只能有一个产出意图。
 	var intentID int64
 	var group, confidence, polarity, goalID string
+	var factPayload []byte
 	err = tx.QueryRow(`SELECT i.id, COALESCE(i.payload->>'race_group',''),
        COALESCE(n.payload->>'confidence',''), COALESCE(n.payload->>'polarity',''),
-       COALESCE(i.payload->>'goal_id','')
+       COALESCE(i.payload->>'goal_id',''), n.payload
 FROM exploration_nodes n
 JOIN exploration_edges e ON e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='yields'
 JOIN exploration_nodes i ON i.id=e.src_id AND i.kind='intent'
 WHERE n.id=$1 AND n.exploration_id=$2 AND n.kind='fact'
-LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &confidence, &polarity, &goalID)
+LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &confidence, &polarity, &goalID, &factPayload)
 	if err == sql.ErrNoRows {
 		return nil, ErrNoRace
 	}
@@ -178,7 +200,7 @@ LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &confidence, &polarity, &goal
 	if group == "" {
 		return nil, ErrNoRace
 	}
-	if !raceWinnerPredicate(confidence, polarity) {
+	if !raceWinnerPredicate(confidence, polarity, factPayload) {
 		// 不达获胜条件：不取消任何人，也不写 marker。
 		return &RaceOutcome{Group: group, WinnerIntentID: intentID, WinnerNodeID: nodeID, Won: false}, nil
 	}

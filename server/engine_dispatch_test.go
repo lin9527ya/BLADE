@@ -330,8 +330,8 @@ func TestDeepenFocusSurvivesSerialHandoffGap(t *testing.T) {
 		t.Fatal("after grace, deferred branches should be unparked")
 	}
 	focus, _ = store.GetExplorationFocus()
-	if focus.Mode != db.ExploreModeExplore {
-		t.Fatalf("after grace focus=%q, want explore", focus.Mode)
+	if focus.Mode != db.ExploreModeDeepen {
+		t.Fatalf("after grace focus=%q, want deepen (unpark fills idle slots without silently downgrading mode)", focus.Mode)
 	}
 }
 
@@ -372,7 +372,7 @@ func TestWaitingOnlyFocusReleasesDeepenAfterGrace(t *testing.T) {
 		t.Fatal("waiting-only focus should still unpark idle breadth")
 	}
 	focus, _ := store.GetExplorationFocus()
-	if focus.Mode != db.ExploreModeExplore {
-		t.Fatalf("waiting-only focus should release to explore after grace, got %q", focus.Mode)
+	if focus.Mode != db.ExploreModeDeepen {
+		t.Fatalf("waiting-only focus should keep deepen until Planner switches it, got %q", focus.Mode)
 	}
 }

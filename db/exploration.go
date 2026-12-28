@@ -3427,6 +3427,23 @@ WHERE exploration_id=$1 AND node_id=$2 AND kind IN ('tool_use','tool_result')`, 
 	return n, err
 }
 
+// LatestIntentToolActivityID returns the most recent tool_result activity id
+// recorded for an intent in this exploration (0 when none exists). Used by
+// record_fact to auto-anchor real tool-backed worker observations without
+// forcing workers to memorize database activity IDs.
+func (s *ExplorationStore) LatestIntentToolActivityID(nodeID int64) int64 {
+	if s == nil || nodeID <= 0 {
+		return 0
+	}
+	var id int64
+	if err := s.db.QueryRow(`SELECT id FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result'
+ORDER BY id DESC LIMIT 1`, s.expID, nodeID).Scan(&id); err != nil {
+		return 0
+	}
+	return id
+}
+
 // NodeDigest is a one-line view of a node (id/state/summary) for the P14 resident
 // context index: one query, no payload replay, no edges.
 type NodeDigest struct {

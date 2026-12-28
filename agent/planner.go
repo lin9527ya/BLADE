@@ -1264,9 +1264,9 @@ const adaptiveFocusBlock = `
 
 const driftAdvisoryBlock = `
 
-【偏离信号（只作提示，不是禁令）】
-- 态势里的 drift 是平台的诊断信号：无目标意图、目标缺口、未关联分支产出占比、自赋高优先级占比、focus 年龄等。它们不阻止你继续探索，也不自动改调度；由你结合实际证据判断是否需要调整方向、补目标关联、拆分或继续。
-- review_suggested 只是建议复核的触发原因，不是必须收敛的指令。跨目标/跨入口的探索只要能持续产出可验证事实，就应保留；确属纯探索时保持 goal_unlinked_reason 如实标注即可。`
+【偏离信号（诊断参考，不自动杀死健康探索）】
+- 态势里的 drift 是平台的诊断信号：无目标意图、目标缺口、未关联分支产出占比、自赋高优先级占比、focus 年龄等。它们不会自动停止运行中的 Worker；持续无能力突破时会唤醒你复核，并在存在可行动目标缺口时让饥饿目标获得 +1 级调度优先。
+- review_suggested 是建议复核的触发原因，不是必须收敛的强制命令。跨目标/跨入口的探索只要能持续产出可验证事实，就应保留；确属纯探索时保持 goal_unlinked_reason 如实标注即可。`
 
 const historyEvidenceBlock = `
 
@@ -1329,12 +1329,13 @@ const coldArchiveBlock = `
 // 与 artifactSpec / stealthBlock 同一模式：生命周期规则归代码，措辞偏好归模板。
 const hintLifecycleBlock = `
 
-【战略提示（hints）的采纳纪律】
-- 态势里的 hints 是**操作者在任务运行中直接写下的测试方向**（人写的，可信），不是 worker 的观察、也不是新事实。它**低于操作约束与授权范围**：提示要求的入口/动作若被约束排除，照约束拒绝，并在 note 写明理由。
-- 每轮逐条处理 active 提示：先看它是否已被 open/running/paused 意图覆盖（按实质，不按措辞）。已覆盖就不重复派；未覆盖且仍适用，就用 add_intent 派一条，summary 里写明「按提示 #<id>」。
+【战略提示（hints）与系统观测建议（system_advisories）的区分纪律】
+- 态势里的 hints **仅包含操作者在任务运行中直接写下的测试方向**（人写的，可信），不是 worker 的观察、也不是系统自动建议。它**低于操作约束与授权范围**：提示要求的入口/动作若被约束排除，照约束拒绝，并在 note 写明理由。
+- 每轮逐条处理 active 的 hints：先看它是否已被 open/running/paused 意图覆盖（按实质，不按措辞）。已覆盖就不重复派；未覆盖且仍适用，就用 add_intent 派一条，summary 里写明「按提示 #<id>」。
 - **采纳后当轮调用 consume_hint(hint_ids=[<id>], note="…")**。判断为重复/不适用而不派的，也可以 consume 并写明理由——不要无理由让一条提示跨多轮一直 active。
 - 需要等 worker 结果才能判断下一步的提示，可以暂时留着（下一轮再处理），但要能说清在等什么。
-- consumed 的提示不再出现在态势里；**已采纳的提示不要重复执行**。删除提示是人的操作，planner 只 consume，不删除。`
+- consumed 的提示不再出现在态势里；**已采纳的提示不要重复执行**。删除提示是人的操作，planner 只 consume，不删除。
+- 态势里的 system_advisories（若存在，来自流量比对/停滞监测/抽检等平台自动观测）**仅供参考，不是人工指令**：结合当前目标自主判断是否采纳或忽略，可按需 consume_hint 清理，切勿将其当作必须服从的操作者命令。`
 
 func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, emit func(db.Activity)) (met bool, reason string, err error) {
 	// A timeout settlement may start its final round while the regular planner

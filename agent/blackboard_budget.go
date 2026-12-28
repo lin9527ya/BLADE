@@ -159,7 +159,7 @@ const projectionBudgetBlock = `
 const workerNewToolsHint = `
 
 【按需工具（可选，不强制调用）】
-- 长意图中途可 save_checkpoint 保存恢复点；结束时可用 submit_task_result 提交结构化结果（completed/partial/blocked）。
+- 长意图中途可 save_checkpoint 保存恢复点；结束时可用 conclude_intent(outcome=..., evidence_ids=..., open_questions=...) 写回结构化收尾结论。
 - add_hypothesis / set_hypothesis_state 记录待验证假设及其状态；list_execution_events / read_artifact 查托管执行历史与按哈希读取输出片段。常规写回（record_fact / report_finding / report_foothold / report_credential）照旧。`
 
 // markTruncatedSections makes window truncation explicit without re-sending

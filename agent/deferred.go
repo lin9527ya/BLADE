@@ -32,14 +32,10 @@ import (
 // （SearchExtraTools 自 11-26 起零调用）——等于把纠偏能力藏了起来，逼模型改用
 // "重派一条新意图"来绕开问题。
 var plannerDeferredTools = []string{
-	// 保持 <= 7 的克制基线（见 planner_deferred_test.go），把真正存在于
-	// PlannerTools 且仅在低频/收官/簿记阶段使用的工具放入 deferred，替换掉已不在
-	// PlannerTools 里的旧名字，避免浪费 Zone-0 工具 schema token；所有探索、
-	// 回溯、证据核对与就地纠偏工具保持一等可见。
+	// 仅把低频收官/簿记工具放入 deferred；探索、回溯、证据核对、就地纠偏以及
+	// 解除图依赖/卡死工具（set_dependency_mode / drop_dependency / reopen_intent）
+	// 保持一等可见，避免依赖生产零调用的 SearchExtraTools。
 	"record_playbook_feedback",
-	"set_dependency_mode",
-	"drop_dependency",
-	"reopen_intent",
 	"accept_artifact_risk",
 	"accept_footprint_risk",
 	"set_hypothesis_state",

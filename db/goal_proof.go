@@ -41,7 +41,8 @@ type GoalProofOutcome struct {
 // be traced to a goal-linked intent (cross-branch/cross-task material). It is
 // recorded on the proof refs and edge attrs for audit.
 type GoalProofOptions struct {
-	External bool
+	External    bool
+	CrossBranch bool
 }
 
 // ProveGoal is the legacy proof path (no external evidence flag).
@@ -141,11 +142,12 @@ WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, 
 		return nil, err
 	}
 	effectiveExternal := opts.External || !hasIntents
+	skipBranchCheck := effectiveExternal || opts.CrossBranch
 	var goalMeta struct {
 		Text string `json:"text"`
 	}
 	_ = json.Unmarshal(goalPayload, &goalMeta)
-	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, findingSeverity.String, evidenceConfidence, evidencePayload, goalMeta.Text, effectiveExternal, hasIntents); err != nil {
+	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, findingSeverity.String, evidenceConfidence, evidencePayload, goalMeta.Text, skipBranchCheck, hasIntents); err != nil {
 		return nil, err
 	}
 
@@ -156,9 +158,9 @@ WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, 
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id,attrs)
-VALUES($1,$2,$3,$4,jsonb_build_object('reason',$5::text,'proved_at',to_jsonb(now()),'external',$6::boolean))
+VALUES($1,$2,$3,$4,jsonb_build_object('reason',$5::text,'proved_at',to_jsonb(now()),'external',$6::boolean,'cross_branch',$7::boolean))
 ON CONFLICT (exploration_id,src_id,rel,dst_id) DO UPDATE SET attrs=EXCLUDED.attrs`,
-		s.expID, evidenceID, RelProves, goalID, reason, effectiveExternal); err != nil {
+		s.expID, evidenceID, RelProves, goalID, reason, effectiveExternal, opts.CrossBranch); err != nil {
 		return nil, err
 	}
 	out := &GoalProofOutcome{
@@ -348,7 +350,7 @@ SELECT EXISTS(
 		return err
 	}
 	if !reachable {
-		return fmt.Errorf("证据 %d 无法追溯到目标 %d 的任何意图分支：请先用 add_intent(goal_id=%d) 建立目标关联，或对跨分支/跨任务证据显式传 external=true", evidenceID, goalID, goalID)
+		return fmt.Errorf("证据 %d 无法追溯到目标 %d 的任何意图分支：请先用 add_intent(goal_id=%d) 建立目标关联；若为本任务其他分支产出的合法证据请显式传 cross_branch=true，跨任务证据传 external=true", evidenceID, goalID, goalID)
 	}
 	return nil
 }

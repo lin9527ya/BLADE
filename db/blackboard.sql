@@ -237,7 +237,7 @@ END $$;
 CREATE OR REPLACE FUNCTION blackboard_time(value TEXT) RETURNS timestamptz LANGUAGE plpgsql STABLE AS $$
 BEGIN RETURN value::timestamptz; EXCEPTION WHEN OTHERS THEN RETURN NULL; END $$;
 
-CREATE OR REPLACE FUNCTION blackboard_requirement_matches(p JSONB,st TEXT,kind TEXT,r JSONB) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+CREATE OR REPLACE FUNCTION blackboard_requirement_matches_at(p JSONB,st TEXT,kind TEXT,r JSONB,fallback_observed timestamptz) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 DECLARE observed timestamptz; deadline timestamptz; target JSONB; age BIGINT;
 BEGIN
  IF r->>'type' IN ('fact','capability') AND kind='fact' AND st<>'confirmed' THEN RETURN false; END IF;
@@ -247,7 +247,7 @@ BEGIN
  IF kind IN ('credential','foothold') AND st<>'active' THEN RETURN false; END IF;
  IF r->>'type'='capability' AND kind='fact' AND p->>'polarity' IS DISTINCT FROM 'positive' THEN RETURN false; END IF;
  IF COALESCE(r->>'polarity','any')<>'any' AND COALESCE(p->>'polarity','')<>r->>'polarity' THEN RETURN false; END IF;
- observed=blackboard_time(p->'evidence_meta'->>'observed_at');
+ observed=COALESCE(blackboard_time(p->'evidence_meta'->>'observed_at'), fallback_observed);
  deadline=blackboard_time(p->'evidence_meta'->>'valid_until');
  IF deadline IS NOT NULL AND deadline<=now() THEN RETURN false; END IF;
  IF COALESCE(r->>'max_age_seconds','') ~ '^[0-9]+$' THEN
@@ -257,7 +257,7 @@ BEGIN
  IF r->>'type'='credential' AND r->>'verification'='true' THEN
    FOR target IN SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'targets')='array' THEN p->'targets' ELSE '[]'::jsonb END) LOOP
      IF target->>'host'=r->>'target' AND target->>'verified'='true' AND (NOT (target ? 'valid_until') OR target->>'valid_until'='' OR blackboard_time(target->>'valid_until')>now()) THEN
-       IF COALESCE(r->>'max_age_seconds','0')='0' OR (target ? 'observed_at' AND blackboard_time(target->>'observed_at')>now()-((r->>'max_age_seconds')::bigint*interval '1 second')) THEN RETURN true; END IF;
+       IF COALESCE(r->>'max_age_seconds','0')='0' OR (COALESCE(blackboard_time(target->>'observed_at'), fallback_observed)>now()-((r->>'max_age_seconds')::bigint*interval '1 second')) THEN RETURN true; END IF;
      END IF;
    END LOOP;
    RETURN false;
@@ -265,6 +265,10 @@ BEGIN
  RETURN true;
 EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN RETURN false;
 END $$;
+
+CREATE OR REPLACE FUNCTION blackboard_requirement_matches(p JSONB,st TEXT,kind TEXT,r JSONB) RETURNS boolean LANGUAGE SQL STABLE AS $$
+  SELECT blackboard_requirement_matches_at(p, st, kind, r, NULL)
+$$;
 
 CREATE OR REPLACE FUNCTION blackboard_requirement_issues(p JSONB,exp BIGINT) RETURNS JSONB LANGUAGE plpgsql STABLE AS $$
 DECLARE r JSONB; ok BOOLEAN; issues JSONB='[]'::jsonb; ordinal INT=0;
@@ -287,7 +291,7 @@ BEGIN
       AND ((COALESCE(r->>'node_id','') ~ '^[0-9]+$' AND n.id=(r->>'node_id')::bigint)
         OR (NOT (r ? 'node_id') AND COALESCE(r->>'key','')<>'' AND (n.payload->'evidence_meta'->>'claim_key'=r->>'key' OR COALESCE(n.payload->'enables','[]'::jsonb) ? (r->>'key'))))
       AND NOT EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=exp AND ((e.rel='supersedes' AND e.dst_id=n.id) OR (e.rel='contradicts' AND (e.src_id=n.id OR e.dst_id=n.id))))
-      AND blackboard_requirement_matches(n.payload,n.state,n.kind,r)) INTO ok;
+      AND blackboard_requirement_matches_at(n.payload,n.state,n.kind,r,n.created_at)) INTO ok;
    IF NOT ok THEN issues=issues||jsonb_build_array(jsonb_build_object('index',ordinal,'type',r->>'type','node_id',r->>'node_id','key',r->>'key','reason','missing_stale_unverified_or_contested')); END IF;
  END LOOP;
  RETURN issues;

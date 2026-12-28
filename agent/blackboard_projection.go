@@ -68,23 +68,30 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 	rawHints, _ := t.ts.ListByKindState(db.KindHint, db.StateHintActive, db.MaxActiveHints+db.MaxSystemHintsInView*2)
 	hints := db.FilterPrioritizedHints(rawHints, db.MaxActiveHints, db.MaxSystemHintsInView, time.Now())
 	hsum := make([]map[string]any, 0, len(hints))
+	sysSum := make([]map[string]any, 0, db.MaxSystemHintsInView)
 	for _, h := range hints {
 		var p map[string]any
 		_ = json.Unmarshal(h.Payload, &p)
+		src, _ := p["source"].(string)
 		hint := map[string]any{"id": h.ID, "state": h.State, "text": p["text"]}
-		if src, ok := p["source"].(string); ok && src != "" && src != db.HintSourceHuman {
-			hint["source"] = src
-		}
 		if p["asset_ids"] != nil {
 			hint["asset_ids"] = p["asset_ids"]
 		}
 		if findingTrafficBindingEnabled() && p["traffic_refs"] != nil {
 			hint["traffic_refs"] = p["traffic_refs"]
 		}
-		hsum = append(hsum, hint)
+		if src == "" || src == db.HintSourceHuman {
+			hsum = append(hsum, hint)
+		} else {
+			hint["source"] = src
+			sysSum = append(sysSum, hint)
+		}
 	}
 	out["hints"] = hsum
 	out["pending_hints"] = len(hsum)
+	if len(sysSum) > 0 {
+		out["system_advisories"] = sysSum
+	}
 }
 
 func (t *ToolSet) populateTaskAndScope(out map[string]any) {
@@ -1290,6 +1297,7 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	// snapshot; only their changes belong in a delta round.
 	delete(out, "hints")
 	delete(out, "pending_hints")
+	delete(out, "system_advisories")
 	delete(out, "coverage")
 	t.projectionContractDelta(out)
 	return out

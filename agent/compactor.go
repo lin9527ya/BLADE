@@ -647,6 +647,11 @@ type ContextIndexVars struct {
 	// StabilizeClock buckets remaining time outside endgame into 5-minute steps
 	// to avoid minute-by-minute tail churn on otherwise unchanged turns.
 	StabilizeClock bool
+	// AdvisoryLines carries non-blocking automated system observations (e.g.
+	// observer stagnation hints or non-human breakthrough broadcasts) drained
+	// once per request into the transient CacheSkip tail block so they never
+	// abort an in-flight tool call or masquerade as Planner directives.
+	AdvisoryLines []string
 }
 
 func renderClockLineWithOptions(tc TaskClock, now time.Time, stabilize bool) string {
@@ -830,7 +835,18 @@ func BuildContextIndex(v ContextIndexVars) string {
 		b.WriteString(renderCVESection(v.CVELines))
 	}
 	full := b.String()
-	return full[:obsAt] + FenceUntrusted("本任务探索图与历史产出", full[obsAt:])
+	res := full[:obsAt] + FenceUntrusted("本任务探索图与历史产出", full[obsAt:])
+	if len(v.AdvisoryLines) > 0 {
+		var ab strings.Builder
+		ab.WriteString("\n【系统观测补充（非阻塞参考，不打断当前执行，由你结合现场自主判断）】")
+		for _, line := range v.AdvisoryLines {
+			if s := strings.TrimSpace(line); s != "" {
+				ab.WriteString("\n  · " + s)
+			}
+		}
+		res += ab.String()
+	}
+	return res
 }
 
 // 战果在索引里的注入面：每类最多 3 行、扫描上限只用于算「未动用」总数。

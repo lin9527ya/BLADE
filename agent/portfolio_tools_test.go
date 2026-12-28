@@ -76,7 +76,7 @@ func goalRow0(t *testing.T, ts *db.ExplorationStore) int64 {
 
 func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=8, hardCap=16
+	tools.SetWorkerConcurrency(2) // softCap=10, hardCap=20
 
 	// An open goal must exist: self-assigned priority only matters (and only may
 	// be distrusted) while there is a goal to serve. Link the seed intent so the
@@ -92,7 +92,7 @@ func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	// Fill up to hardCap directly via store (already includes 1 open intent from
 	// newToolWorker). Backlog rows are goal-linked so the shared unlinked quota
 	// does not intercept the request before the hardCap check.
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 19; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goalRow0(t, ts)}, 5, nil, "planner", []db.IntentEdge{{From: goalRow0(t, ts), Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -230,10 +230,10 @@ func TestFrontierBudgetStandbyTargetPure(t *testing.T) {
 		wantSoft int
 		wantHard int
 	}{
-		{2, 8, 16},
-		{3, 8, 16},
-		{4, 8, 16},
-		{8, 16, 32},
+		{2, 10, 20},
+		{3, 10, 20},
+		{4, 12, 20},
+		{8, 24, 40},
 	} {
 		nilTools.SetWorkerConcurrency(tc.workers)
 		soft, hard := nilTools.frontierBudgetCaps()

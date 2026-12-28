@@ -1359,8 +1359,9 @@ func transitionIntentState(store *db.ExplorationStore, intentID int64, expected,
 type steerSource int
 
 const (
-	steerFromPlanner steerSource = iota // planner / 主 Agent 的 steer_work 工具
-	steerFromHuman                      // 人在会话页直接对运行中的 Worker 发的提示
+	steerFromPlanner        steerSource = iota // planner / 主 Agent 的 steer_work 工具（或 TMS/反蜜罐等紧急硬指令）
+	steerFromHuman                             // 人在会话页直接对运行中的 Worker 发的提示
+	steerFromSystemAdvisory                    // 后台自动观测建议（停滞提醒、非人工突破广播等）：非阻塞尾部注入，不中断工具调用
 )
 
 // steerMsg 是一条待投递的即时指令（FIFO 队列元素）。
@@ -1370,12 +1371,14 @@ type steerMsg struct {
 }
 
 // render 把指令渲染成模型看到的那段话。规划者那条的文案**保持原样**（既有提示词与
-// 测试都依赖它），人工那条另起一套归属。
+// 测试都依赖它），人工那条另起一套归属；后台系统观测建议明确标注非强制且不中断工具。
 func (m steerMsg) render() string {
 	const tail = "；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）"
 	switch m.from {
 	case steerFromHuman:
 		return "【人工实时提示】" + m.text + "\n（这是人（操作者）对本意图的即时指令" + tail
+	case steerFromSystemAdvisory:
+		return "【系统观测提示（仅供参考，非强制指令）】" + m.text
 	}
 	return "【规划者实时纠偏】" + m.text + "\n（这是规划者对本意图的即时指令" + tail
 }
@@ -1432,7 +1435,7 @@ func (e *Engine) SteerWorkAdvisory(intentID int64, source, msg string) (bool, er
 		e.steerBox = map[int64][]steerMsg{}
 	}
 	e.advisorySteerAt[intentID] = now
-	e.steerBox[intentID] = append(e.steerBox[intentID], steerMsg{from: steerFromPlanner, text: msg})
+	e.steerBox[intentID] = append(e.steerBox[intentID], steerMsg{from: steerFromSystemAdvisory, text: msg})
 	e.steerMu.Unlock()
 	e.workMu.Unlock()
 	return true, nil
@@ -1477,6 +1480,55 @@ func (e *Engine) drainSteer(intentID int64) (steerMsg, bool) {
 		e.steerBox[intentID] = q[1:]
 	}
 	return msg, true
+}
+
+// drainBlockingSteer pops the oldest urgent/authoritative steering message
+// (Planner explicit steer, Human steer, hostile canary, TMS invalidation) for
+// PreToolUse interception, leaving non-blocking system advisories untouched so
+// automated observers never abort an in-flight tool call.
+func (e *Engine) drainBlockingSteer(intentID int64) (steerMsg, bool) {
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	q := e.steerBox[intentID]
+	for i, msg := range q {
+		if msg.from == steerFromSystemAdvisory {
+			continue
+		}
+		if len(q) == 1 {
+			delete(e.steerBox, intentID)
+		} else {
+			e.steerBox[intentID] = append(q[:i], q[i+1:]...)
+		}
+		return msg, true
+	}
+	return steerMsg{}, false
+}
+
+// drainAdvisorySteers pops all queued non-blocking system advisories for
+// intentID and returns their rendered strings for tail-context injection on the
+// worker's next LLM request.
+func (e *Engine) drainAdvisorySteers(intentID int64) []string {
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	q := e.steerBox[intentID]
+	if len(q) == 0 {
+		return nil
+	}
+	var out []string
+	kept := q[:0]
+	for _, msg := range q {
+		if msg.from == steerFromSystemAdvisory {
+			out = append(out, msg.render())
+		} else {
+			kept = append(kept, msg)
+		}
+	}
+	if len(kept) == 0 {
+		delete(e.steerBox, intentID)
+	} else {
+		e.steerBox[intentID] = kept
+	}
+	return out
 }
 
 // steerHooks wraps the guard's hook runner so the planner can steer a running work:
@@ -2244,11 +2296,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// 重跑一轮不该把额度清零重来。
 	hooks := steerHooks{
 		inner:  t.Guard.Hooks(),
-		drain:  func() (steerMsg, bool) { return e.drainSteer(iid) },
+		drain:  func() (steerMsg, bool) { return e.drainBlockingSteer(iid) },
 		nudges: &atomic.Int64{},
 		limit:  e.emptyTurnNudgeLimit(),
 		label:  label,
 	}
+	workCtx = agent.WithWorkerAdvisoryDrain(workCtx, func() []string { return e.drainAdvisorySteers(iid) })
 	// UI 的槽位会话需要一条意图边界气泡；同一 intent 被暂停/续跑时只写一次。
 	if slotNo > 0 {
 		if started, _ := store.HasIntentStartActivity(iid); !started {
@@ -3127,7 +3180,7 @@ func (e *Engine) maybeExpireFocus(t *Task, limit int) bool {
 	tr.mu.Unlock()
 	_ = limit // parked branches stay parked until the planner explicitly decides
 	t.deepenIdleSince.Store(0)
-	detail := fmt.Sprintf("%s：focus_routes=%v。请本轮显式复核：仍要沿焦点深挖就重新调用 set_exploration_focus(mode=\"deepen\", focus_routes=[...]) 确认（会重置持续时长）；已挖完或该扩散则调用 set_exploration_focus(mode=\"explore\") 切回广度。未确认前保持 deepen：非焦点方向继续按 -80 扣分。", reason, focus.FocusRoutes)
+	detail := fmt.Sprintf("%s：focus_routes=%v。请本轮显式复核：仍要沿焦点深挖就重新调用 set_exploration_focus(mode=\"deepen\", focus_routes=[...]) 确认（会重置持续时长）；已挖完或该扩散则调用 set_exploration_focus(mode=\"explore\") 切回广度。未确认前保持 deepen：非焦点方向继续按同级 -40 扣分。", reason, focus.FocusRoutes)
 	log.Printf("[worker] task %s %s，通知规划者复核聚焦", t.ID, reason)
 	e.emitActivity(t, db.Activity{
 		Worker:  "system",
@@ -3198,12 +3251,9 @@ func (e *Engine) tryUnparkDeferredForFocusAt(t *Task, limit int, now time.Time) 
 			return false
 		}
 		t.deepenIdleSince.Store(0)
-		if exploreRunning == 0 {
-			_ = t.Store.SetExplorationFocus(db.ExplorationFocus{
-				Mode:   db.ExploreModeExplore,
-				Reason: "焦点路径持续无可执行工作，切回探索模式",
-			})
-		}
+		// Never silently downgrade deepen back to explore (matches maybeExpireFocus
+		// and explorationHintBlock: only Planner switches focus mode). Simply unpark
+		// deferred branches to keep idle worker slots productive.
 		return e.unparkFocusBranches(t, limit-snap.Running, fmt.Sprintf("deepen 串行聚焦存在空闲槽位超 %s", deepenIdleUnparkGrace))
 	}
 	t.deepenIdleSince.Store(0)

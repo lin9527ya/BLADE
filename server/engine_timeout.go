@@ -58,8 +58,8 @@ const (
 
 // Drift correction thresholds. vars so tests can shrink them.
 var (
-	driftWakeAfter   = 5 * time.Minute
-	driftRewakeAfter = 12 * time.Minute
+	driftWakeAfter   = 10 * time.Minute
+	driftRewakeAfter = 20 * time.Minute
 	// driftMinCheckInterval bounds event-driven assessments: worker settles can
 	// be frequent, and the assessment runs several read queries.
 	driftMinCheckInterval = 10 * time.Second
@@ -167,11 +167,11 @@ func (e *Engine) maybeWakeDriftCorrection(t *Task) {
 }
 
 // maybeScheduleDriftAutoReset breaks Planner hot-session cognitive anchoring
-// when the same capability drift persists past the first corrective wake
-// (wakes >= 2). It never interrupts running workers or clears TodoWrite; the
+// when the same capability drift persists across repeated corrective wakes
+// (wakes >= 3). It never interrupts running workers or clears TodoWrite; the
 // reset takes effect cleanly at the start of the next autonomous planner round.
 func (e *Engine) maybeScheduleDriftAutoReset(t *Task, wakes int) bool {
-	if e == nil || t == nil || wakes < 2 {
+	if e == nil || t == nil || wakes < 3 {
 		return false
 	}
 	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlannerAutoContextReset, true) {
@@ -232,7 +232,7 @@ func formatDriftCorrectionDetail(a db.DriftCorrectionAssessment, wakes int) stri
 		}
 	}
 	fmt.Fprintf(&b, "这是第 %d 次偏航纠偏。", wakes)
-	if wakes >= 2 {
+	if wakes >= 3 {
 		b.WriteString("连续多次纠偏仍未出现能力证据：停止重复同类外围审计，优先切换利用链或聚焦高价值突破口；若确已穷尽授权内技术路径，评估 abandon_goal 并在计划中说明阻塞原因。")
 	}
 	return b.String()

@@ -53,8 +53,8 @@ func (t *ToolSet) dropIntent() actool.CoreTool {
 			if n.State == "running" {
 				return actool.Errorf(fmt.Sprintf("drop_intent: 意图 %d 正在跑——先 kill_work 停掉再删", id)), nil
 			}
-			if n.State != "open" && n.State != "paused" {
-				return actool.Errorf(fmt.Sprintf("drop_intent: 意图 %d 当前状态是 %q，只有排队中(open)/已暂停(paused)的可以丢", id, n.State)), nil
+			if n.State != "open" && n.State != "paused" && n.State != "waiting" {
+				return actool.Errorf(fmt.Sprintf("drop_intent: 意图 %d 当前状态是 %q，只有排队中(open)/已暂停(paused)/等待中(waiting)的可以丢", id, n.State)), nil
 			}
 			var rp struct {
 				ResumeAfterRestart bool `json:"resume_after_restart"`

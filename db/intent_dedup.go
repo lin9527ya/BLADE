@@ -197,6 +197,36 @@ func normalizeDedupText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+func extractDedupInt64Slice(v any) []int64 {
+	var out []int64
+	switch arr := v.(type) {
+	case []int64:
+		for _, id := range arr {
+			if id > 0 {
+				out = append(out, id)
+			}
+		}
+	case []any:
+		for _, elem := range arr {
+			switch n := elem.(type) {
+			case float64:
+				if int64(n) > 0 {
+					out = append(out, int64(n))
+				}
+			case int64:
+				if n > 0 {
+					out = append(out, n)
+				}
+			case int:
+				if n > 0 {
+					out = append(out, int64(n))
+				}
+			}
+		}
+	}
+	return out
+}
+
 func dedupAdvisoryLockKey(expID int64, dedupKey string) (int32, int32) {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(dedupKey))
@@ -249,16 +279,62 @@ func (s *ExplorationStore) AddIntentGraphDedup(payload map[string]any, priority 
 
 	var existingID int64
 	var existingPriority int
-	err = tx.QueryRow(`SELECT id, priority FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','waiting')
+	var existingRaw []byte
+	err = tx.QueryRow(`SELECT id, priority, payload FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent'
+  AND (
+    state IN ('open','running')
+    OR (state='waiting' AND COALESCE(payload->>'waiting_reason','') NOT IN ('premise_superseded','premise_contested','premise_vetoed'))
+  )
   AND payload->>'dedup_key'=$2
-ORDER BY id ASC LIMIT 1 FOR UPDATE`, s.expID, dedupKey).Scan(&existingID, &existingPriority)
+ORDER BY id ASC LIMIT 1 FOR UPDATE`, s.expID, dedupKey).Scan(&existingID, &existingPriority, &existingRaw)
 	if err == nil && existingID > 0 {
+		// Merge additive metadata (observation if missing, union of lead_ids)
+		// alongside bumping priority and dedup_merge_count so re-submitted context
+		// is never silently discarded.
+		var merged map[string]any
+		if uerr := json.Unmarshal(existingRaw, &merged); uerr != nil || merged == nil {
+			merged = map[string]any{}
+		}
+		cnt := 0
+		switch v := merged["dedup_merge_count"].(type) {
+		case float64:
+			cnt = int(v)
+		case int:
+			cnt = v
+		}
+		merged["dedup_merge_count"] = cnt + 1
+		if newObs, ok := cloned["observation"].(string); ok && strings.TrimSpace(newObs) != "" {
+			if curObs, _ := merged["observation"].(string); strings.TrimSpace(curObs) == "" {
+				merged["observation"] = newObs
+			}
+		}
+		if newLeads := extractDedupInt64Slice(cloned["lead_ids"]); len(newLeads) > 0 {
+			seen := map[int64]bool{}
+			combined := make([]int64, 0, len(newLeads)+4)
+			for _, id := range extractDedupInt64Slice(merged["lead_ids"]) {
+				if !seen[id] {
+					seen[id] = true
+					combined = append(combined, id)
+				}
+			}
+			for _, id := range newLeads {
+				if !seen[id] {
+					seen[id] = true
+					combined = append(combined, id)
+				}
+			}
+			merged["lead_ids"] = combined
+		}
+		mergedRaw, merr := json.Marshal(merged)
+		if merr != nil {
+			return 0, false, merr
+		}
 		if _, uerr := tx.Exec(`UPDATE exploration_nodes
 SET priority = GREATEST(priority, $1),
-    payload = jsonb_set(payload, '{dedup_merge_count}', to_jsonb(COALESCE(CASE WHEN (payload->>'dedup_merge_count') ~ '^[0-9]+$' THEN (payload->>'dedup_merge_count')::int ELSE 0 END, 0) + 1), true),
+    payload = $2::jsonb,
     content_version = content_version + 1
-WHERE id = $2`, priority, existingID); uerr != nil {
+WHERE id = $3`, priority, string(mergedRaw), existingID); uerr != nil {
 			return 0, false, uerr
 		}
 		if err := commitBlackboardTx(tx, "intent_dedup_merge"); err != nil {

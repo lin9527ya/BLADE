@@ -80,8 +80,18 @@ SELECT EXISTS(
   JOIN branch_nodes b ON b.id=a.node_id
   JOIN assets ast ON ast.id=a.asset_id
   WHERE a.exploration_id=$1 AND a.asset_id=ANY($3::bigint[])
-    AND ast.type <> 'root_domain'
-    AND NOT (COALESCE(ast.root_domain,'') <> '' AND COALESCE(ast.domain,'') = ast.root_domain)
+    AND (
+      (ast.type <> 'root_domain' AND NOT (COALESCE(ast.root_domain,'') <> '' AND COALESCE(ast.domain,'') = ast.root_domain))
+      OR NOT EXISTS(
+        SELECT 1 FROM assets other
+        WHERE other.type <> 'root_domain'
+          AND NOT (COALESCE(other.root_domain,'') <> '' AND COALESCE(other.domain,'') = other.root_domain)
+          AND (
+            EXISTS(SELECT 1 FROM tasks t WHERE t.exploration_id = $1 AND t.deleted_at IS NULL AND t.id = ANY(other.task_ids))
+            OR EXISTS(SELECT 1 FROM exploration_anchors ea WHERE ea.exploration_id = $1 AND ea.asset_id = other.id)
+          )
+      )
+    )
 )`, s.expID, goalID, assetIDs).Scan(&overlap)
 		if err != nil {
 			return false, true, err

@@ -26,10 +26,10 @@ const (
 	observerFallbackInterval    = 20 * time.Second
 	observerWakeDebounce        = 150 * time.Millisecond
 	observerDefaultCooldown     = 20 * time.Second
-	observerMidRunCheckStep     = 30
+	observerMidRunCheckStep     = 40
 	observerMidRunCheckMaxCount = 2
-	observerMidRunMinRuntime    = 3 * time.Minute
-	observerMidRunTaskCooldown  = 3 * time.Minute
+	observerMidRunMinRuntime    = 4 * time.Minute
+	observerMidRunTaskCooldown  = 4 * time.Minute
 	observerDeterministicStream = "deterministic_observer"
 	observerLLMStream           = "llm_projector"
 )
@@ -422,8 +422,8 @@ func shouldEmitMidRunCheck(
 }
 
 // maybeEmitMidRunCheck wakes the event-driven Planner with a low-noise advisory
-// (at most 2 times per zero-yield intent, at >=50 and >=100 tool calls, after
-// >=5m runtime and respecting a 5m task-wide cooldown) when a running worker is
+// (at most 2 times per zero-yield intent, at >=40 and >=80 tool calls, after
+// >=4m runtime and respecting a 4m task-wide cooldown) when a running worker is
 // not repeating commands (so stagnation does not fire) and has no active
 // background execution yet has produced zero yields.
 //

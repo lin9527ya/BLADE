@@ -365,6 +365,7 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 			Cleanup            bool   `json:"cleanup"`
 			ResumeAfterRestart bool   `json:"resume_after_restart"`
 			ParkReason         string `json:"park_reason"`
+			WaitingReason      string `json:"waiting_reason"`
 		}
 		_ = json.Unmarshal(raw, &flags)
 		if flags.Cleanup {
@@ -380,6 +381,7 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 
 		newState := state
 		targetParkReason := ""
+		clearWaitingPremise := false
 		switch action {
 		case "park":
 			if state == "waiting" {
@@ -394,11 +396,18 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 			targetParkReason = ParkReasonRetired
 		case "resume":
 			if state == "waiting" {
-				res.Skipped = "waiting requires prerequisites; resume would bypass the requires gate"
-				results[entry.idx] = res
-				continue
-			}
-			if state == "paused" {
+				switch flags.WaitingReason {
+				case "premise_superseded", "premise_contested", "premise_vetoed":
+					// Planner explicitly reviewed the TMS-invalidated waiting
+					// branch and chose to reopen it.
+					newState = "open"
+					clearWaitingPremise = true
+				default:
+					res.Skipped = "waiting requires prerequisites; resume would bypass the requires gate"
+					results[entry.idx] = res
+					continue
+				}
+			} else if state == "paused" {
 				newState = "open"
 			}
 		}
@@ -410,12 +419,20 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR UPDATE`, u.IntentID, s.e
 
 		setPark := targetParkReason != "" && (newState != state || flags.ParkReason != targetParkReason)
 		clearPark := newState == "open" && flags.ParkReason != ""
-		if newState == state && newPriority == oldPriority && !setPark && !clearPark {
+		if newState == state && newPriority == oldPriority && !setPark && !clearPark && !clearWaitingPremise {
 			results[entry.idx] = res
 			continue
 		}
 
-		if setPark {
+		if clearWaitingPremise {
+			if _, err := tx.Exec(`UPDATE exploration_nodes
+SET state=$3, priority=$4, content_version=content_version+1, updated_at=now(),
+    payload = ((COALESCE(payload,'{}'::jsonb) - 'waiting_reason' - 'waiting_since' - 'park_reason')
+      || jsonb_build_object('resumed_at', to_jsonb(now()), 'premise_reviewed', true))
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, u.IntentID, s.expID, newState, newPriority); err != nil {
+				return nil, err
+			}
+		} else if setPark {
 			if _, err := tx.Exec(`UPDATE exploration_nodes
 SET state=$3, priority=$4, content_version=content_version+1, updated_at=now(),
     payload = COALESCE(payload,'{}'::jsonb) || jsonb_build_object('park_reason', $5::text)
@@ -953,7 +970,17 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 			}
 		case KindHint:
 			if state == StateHintActive {
-				bonus = 120
+				var hp struct {
+					Source string `json:"source"`
+				}
+				_ = json.Unmarshal(raw, &hp)
+				if hp.Source == "" || hp.Source == HintSourceHuman {
+					bonus = 120
+				} else {
+					// System advisories (traffic_diff / stagnation / midrun) are
+					// passive clues, never operator-grade +120 overrides.
+					bonus = 15
+				}
 			}
 		case KindFact:
 			if state == "confirmed" {
@@ -1078,14 +1105,16 @@ GROUP BY r.route`, s.expID)
 		}
 		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
 	}
-	// Mild cost-aware information-gain damping: routes that spend >= 150k tokens
-	// without any breakthrough receive a gentle capped score penalty (max -25).
+	// Mild cost-aware information-gain damping: routes that spend >= 150k
+	// incremental (non-cached) tokens without any breakthrough receive a gentle
+	// capped score penalty (max -25). CacheRead is intentionally excluded so
+	// warm, high-cache-hit deep chains are not penalized for cheap cached context.
 	if costs, cerr := s.RouteCostStats(20); cerr == nil && len(costs) > 0 {
 		for _, c := range costs {
 			if c.Route == "" || sig.RouteMomentum[c.Route] > 0 {
 				continue
 			}
-			totalTokens := c.InputTokens + c.OutputTokens + c.CacheRead + c.CacheWrite
+			totalTokens := c.InputTokens + c.OutputTokens + c.CacheWrite
 			if totalTokens < 150_000 {
 				continue
 			}

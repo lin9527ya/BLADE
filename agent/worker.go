@@ -969,6 +969,30 @@ func resolveWorkerRunBudget(tc TaskClock, agentMaxTurns int, agentRunTimeout tim
 	return maxTurns, maxDur, clamped
 }
 
+type workerAdvisoryDrainKey struct{}
+
+// WithWorkerAdvisoryDrain attaches a per-request non-blocking advisory drainer
+// to the worker execution context. Drained advisories are appended once to the
+// transient CacheSkip tail index on the next LLM turn without interrupting tool
+// calls or mutating the prefix cache.
+func WithWorkerAdvisoryDrain(ctx context.Context, fn func() []string) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, workerAdvisoryDrainKey{}, fn)
+}
+
+func drainWorkerAdvisories(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	fn, ok := ctx.Value(workerAdvisoryDrainKey{}).(func() []string)
+	if !ok || fn == nil {
+		return nil
+	}
+	return fn()
+}
+
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
 // be nil. emit, if non-nil, receives one ActivityRecord per execution step.
 // notifyFinding, if non-nil, is called (intentID, summary) when this worker writes
@@ -1277,7 +1301,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if playbookBrief == "" {
 			indexPlaybookLines = tsx.playbookLines()
 		}
-		return BuildContextIndex(ContextIndexVars{Store: ts, Intent: intent, IntentAssets: assetsJSON, RunDir: runDir, Slot: indexSlot, Clock: installClock, CompanyLines: tsx.companyKnowledgeLines(), PlaybookLines: indexPlaybookLines, CVELines: tsx.cveLines(), Uncompacted: !compacted, StabilizeClock: true})
+		return BuildContextIndex(ContextIndexVars{Store: ts, Intent: intent, IntentAssets: assetsJSON, RunDir: runDir, Slot: indexSlot, Clock: installClock, CompanyLines: tsx.companyKnowledgeLines(), PlaybookLines: indexPlaybookLines, CVELines: tsx.cveLines(), Uncompacted: !compacted, StabilizeClock: true, AdvisoryLines: drainWorkerAdvisories(ctx)})
 	}, compactionOverride...)
 	attachNoaState(opts.Compactor, noaSt)
 	ctx = attachSideCapture(ctx, &opts)

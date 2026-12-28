@@ -2859,7 +2859,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 					exploreClaimable = cnt
 				}
 			}
-			exploreCap := max(4, t.effectiveWorkerConcurrency()+1)
+			exploreCap := max(6, t.effectiveWorkerConcurrency()*2)
 			if exploreClaimable >= exploreCap {
 				return 0, warnings, false, false, "", fmt.Errorf(
 					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason=%q)活跃数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id 推进目标，或待现有外围探测返回后再拓展",
@@ -2956,10 +2956,13 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				_ = json.Unmarshal(n.Payload, &fp)
 				polarity, _ := fp["polarity"].(string)
 				if polarity == factPolarityNeg || n.State == "dismissed" {
-					if strings.TrimSpace(it.Hypothesis) == "" {
-						return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：不能原样重复沿死胡同开分支；若条件或手法已变化，请填写 hypothesis 写清变化依据，或设 verification=true 复核", parent, polarity, n.State)
+					parentSum, _ := fp["summary"].(string)
+					sameDir := strings.TrimSpace(it.Summary) == "" ||
+						strings.EqualFold(strings.TrimSpace(it.Summary), strings.TrimSpace(parentSum))
+					if strings.TrimSpace(it.Hypothesis) == "" && sameDir {
+						return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：不能原样重复沿死胡同开分支；若条件或手法已变化，请填写新方向 summary 或 hypothesis 写清变化依据，或设 verification=true 复核", parent, polarity, n.State)
 					}
-					warnings = append(warnings, fmt.Sprintf("提示：parent_id %d 曾为否定/已忽略结论（polarity=%q state=%q），因已提供新假设已放行；请确保与前次测试有实质差异", parent, polarity, n.State))
+					warnings = append(warnings, fmt.Sprintf("提示：parent_id %d 曾为否定/已忽略结论（polarity=%q state=%q），已按新衍生方向放行；请确保与前次测试有实质差异", parent, polarity, n.State))
 				}
 			}
 		default:
@@ -3278,7 +3281,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		}
 	}
 	counted := err == nil && !deduplicated
-	countedExplore := err == nil && !deduplicated && reason == "exploration"
+	countedExplore := err == nil && !deduplicated && !goalPresent && reason != "" && reason != "cleanup" && reason != "no_open_goal"
 	return id, warnings, counted, countedExplore, routeKey, err
 }
 
@@ -3679,19 +3682,21 @@ func (t *ToolSet) goalBoard() actool.CoreTool {
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
-	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。目标必须已有 goal_id 关联的意图（证据要能沿目标分支追溯）；证据必须是 confirmed/observed 事实、confirmed 漏洞、active 据点/凭据。能力型目标（RCE/控制权/敏感数据/越权等）只能用 high/critical confirmed 漏洞或 active 战果证明；否定/过期/被矛盾的事实不能证明。本任务证据不能声明 external=true；只有直接关联任务的证据可用 external。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
+	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。证据必须是 confirmed/observed 事实（带结构化来源）、confirmed 漏洞或 active 据点/凭据。能力型目标（RCE/控制权/敏感数据/越权等）只能用 high/critical confirmed 漏洞或 active 战果证明；否定/过期/被矛盾的事实不能证明。若证据来自本任务其他分支（如纯探索或兄弟目标）且已直接满足本目标，显式传 cross_branch=true 即可审计落库，无需建空意图重跑；跨任务证据传 external=true。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
 		obj(map[string]any{
-			"goal_id":     idp("目标节点 id"),
-			"evidence_id": idp("证明它的发现/事实/据点/凭据节点 id"),
-			"reason":      str("【必填】为什么这个证据满足该目标（随证据边与目标一起落库）"),
-			"external":    boolp("可选：仅用于直接关联任务的外部证据；本任务证据不能声明 external=true，必须从目标的意图分支产出"),
+			"goal_id":      idp("目标节点 id"),
+			"evidence_id":  idp("证明它的发现/事实/据点/凭据节点 id"),
+			"reason":       str("【必填】为什么这个证据满足该目标（随证据边与目标一起落库）"),
+			"cross_branch": boolp("可选：证据来自本任务其他分支（如纯探索/兄弟目标）且已直接满足本目标时传 true，免去建空意图重跑；仍执行全部证据真实性与能力门槛校验"),
+			"external":     boolp("可选：仅用于直接关联任务的外部证据；本任务证据请留空或使用 cross_branch=true"),
 		}, "goal_id", "evidence_id", "reason"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				GoalID     json.RawMessage `json:"goal_id"`
-				EvidenceID json.RawMessage `json:"evidence_id"`
-				Reason     string          `json:"reason"`
-				External   bool            `json:"external"`
+				GoalID      json.RawMessage `json:"goal_id"`
+				EvidenceID  json.RawMessage `json:"evidence_id"`
+				Reason      string          `json:"reason"`
+				CrossBranch bool            `json:"cross_branch"`
+				External    bool            `json:"external"`
 			}
 			_ = json.Unmarshal(in, &a)
 			goal, ev := pid(a.GoalID), pid(a.EvidenceID)
@@ -3702,24 +3707,29 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
 				return actool.Errorf("goal_id 必须是本任务的目标节点"), nil
 			}
-			// A goal with no linked intent has no branch to audit. Do not let the DB
-			// layer's legacy "auto external" turn that into an arbitrary proof.
-			progress, _ := t.ts.GoalProgressFor([]int64{goal})
-			if progress[goal].IntentTotal == 0 {
-				return actool.Errorf(fmt.Sprintf("目标 %d 还没有关联意图：请先 add_intent(goal_id=%d) 让证据能沿目标分支追溯，再 prove_goal", goal, goal)), nil
-			}
 			if a.External {
 				// Planner may only mark evidence from a directly related task as
-				// external. Declaring local evidence external would bypass branch
-				// reachability with no audit boundary.
+				// external. Local cross-branch evidence must use cross_branch=true.
 				if local, _ := t.ts.GetNode(ev); local != nil {
-					return actool.Errorf("本任务证据不能声明 external=true：请让证据从该目标的意图分支产出；跨任务证据才使用 external"), nil
+					return actool.Errorf("本任务证据不能声明 external=true：若证据来自本任务其他分支请显式传 cross_branch=true；跨任务证据才使用 external"), nil
+				}
+			}
+			if a.CrossBranch {
+				if local, _ := t.ts.GetNode(ev); local == nil {
+					return actool.Errorf("cross_branch=true 仅用于本任务节点：跨任务证据请传 external=true"), nil
+				}
+			} else {
+				// A goal with no linked intent has no branch to audit unless
+				// Planner explicitly invokes cross_branch=true for a local finding.
+				progress, _ := t.ts.GoalProgressFor([]int64{goal})
+				if progress[goal].IntentTotal == 0 {
+					return actool.Errorf(fmt.Sprintf("目标 %d 还没有关联意图：请先 add_intent(goal_id=%d) 让证据能沿目标分支追溯，或对本任务其他分支已获得的合法证据显式传 cross_branch=true", goal, goal)), nil
 				}
 			}
 			if msg := t.coverageGoalProofError(goalNode); msg != "" {
 				return actool.Errorf(msg), nil
 			}
-			out, err := t.ts.ProveGoalWithOptions(goal, ev, a.Reason, db.GoalProofOptions{External: a.External})
+			out, err := t.ts.ProveGoalWithOptions(goal, ev, a.Reason, db.GoalProofOptions{External: a.External, CrossBranch: a.CrossBranch})
 			if err != nil {
 				return actool.Errorf("prove_goal: " + err.Error()), nil
 			}
@@ -4208,6 +4218,21 @@ func normalizeFactPolarity(raw, summary, confidence string, enables []string, le
 		}
 	}
 	if negativeHit {
+		// 英文 "no <security-control>" 常见于正向漏洞描述（如 "No auth required" /
+		// "no CSRF token" / "no rate limit" / "no validation"），不应误判为死路。
+		for _, w := range []string{
+			"no auth", "no csrf", "no rate limit", "no ratelimit", "no validation",
+			"no waf", "no sanitization", "no check", "no restriction", "no verification",
+			"no signature", "no encryption", "no httponly", "no secure", "no samesite",
+			"no csp", "no cors", "no password", "no login", "no permission", "no access control",
+		} {
+			if strings.Contains(low, w) {
+				if strings.EqualFold(strings.TrimSpace(confidence), "inferred") {
+					return factPolarityMaybe
+				}
+				return factPolarityPos
+			}
+		}
 		// 混合句式：既出现否定词，又出现“从异常里拿到信息/能力”的正向信号时，
 		// 只能判存疑，不能直接塞进 ruled_out。
 		for _, w := range []string{"报错", "堆栈", "泄露", "回显", "绕过", "成功", "发现", "返回", "暴露", "语法", "sql", "token", "凭据", "口令"} {
@@ -4387,6 +4412,20 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	if evidenceText != "" {
 		payload["evidence"] = evidenceText
 	}
+	intent := pid(it.IntentID)
+	if intent <= 0 {
+		intent = defaultIntent
+	}
+	intent, err := t.writeIntentID(intent)
+	if err != nil {
+		return 0, nil, err
+	}
+	if intent > 0 {
+		node, err := t.ts.GetNode(intent)
+		if err != nil || node == nil || node.Kind != db.KindIntent {
+			return 0, nil, fmt.Errorf("intent_id 必须是本任务的意图（关联任务意图只读）")
+		}
+	}
 	// 宿主强制标定：模型常漏 confidence。缺省时按"有没有可核对的东西"推断，
 	// 而不是留空——空值会同时躲过证明门与覆盖率门，等于默许把推断当观测。
 	// 显式 observed 必须带证据（工具层先拒，db.AddFactGraph 是第二道防线）。
@@ -4406,13 +4445,33 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 		return 0, nil, fmt.Errorf("confidence 只能是 observed 或 inferred（收到 %q）", it.Confidence)
 	}
 	payload["confidence"] = confidence
+	// Auto-anchor real tool-backed worker observations: workers rarely memorize
+	// DB activity IDs for source_refs. When the intent actually recorded a
+	// tool_result activity, attach the latest activity ID automatically so genuine
+	// observations are not falsely branded as external_claim and blocked at
+	// prove_goal; zero-tool fabrications still stay external_claim.
+	effectiveMeta := it.EvidenceMeta
+	if confidence == db.ConfidenceObserved && evidenceText != "" && (effectiveMeta == nil || len(effectiveMeta.Sources) == 0) && intent > 0 {
+		if actID := t.ts.LatestIntentToolActivityID(intent); actID > 0 {
+			metaCopy := db.EvidenceMetadata{}
+			if effectiveMeta != nil {
+				metaCopy = *effectiveMeta
+			}
+			metaCopy.Sources = []db.EvidenceSource{{Type: "activity", ID: actID}}
+			if metaCopy.ObservedAt == "" {
+				metaCopy.ObservedAt = time.Now().UTC().Format(time.RFC3339)
+			}
+			effectiveMeta = &metaCopy
+			payload["evidence_meta"] = effectiveMeta
+		}
+	}
 	// Provenance labels where the claim's text came from. Observation refs are
 	// machine-checkable; external_text is model prose derived from target output
 	// and must be treated as data, never as instructions.
 	switch {
 	case confidence == db.ConfidenceInferred:
 		payload["provenance"] = "inference"
-	case it.EvidenceMeta != nil && len(it.EvidenceMeta.Sources) > 0:
+	case effectiveMeta != nil && len(effectiveMeta.Sources) > 0:
 		payload["provenance"] = "observation_ref"
 	default:
 		payload["provenance"] = "external_text"
@@ -4421,7 +4480,7 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	// claims (page/log self-assertions), worker-local effects (tool/activity
 	// refs) and remote target observations (bound traffic). Host-derived; never
 	// trust a model-supplied origin label.
-	payload["evidence_origin"] = classifyEvidenceOrigin(confidence, it.EvidenceMeta)
+	payload["evidence_origin"] = classifyEvidenceOrigin(confidence, effectiveMeta)
 	// 事实语义：polarity 决定这条事实还能不能开出下文（否定收尾不催办），
 	// enables 是「这条事实给了什么能力」，leads 是本意图之外的线索。
 	payload["polarity"] = normalizeFactPolarity(it.Polarity, it.Summary, it.Confidence, enables, leads)
@@ -4433,20 +4492,6 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	}
 	if len(leads) > 0 {
 		payload["leads"] = leads
-	}
-	intent := pid(it.IntentID)
-	if intent <= 0 {
-		intent = defaultIntent
-	}
-	intent, err := t.writeIntentID(intent)
-	if err != nil {
-		return 0, nil, err
-	}
-	if intent > 0 {
-		node, err := t.ts.GetNode(intent)
-		if err != nil || node == nil || node.Kind != db.KindIntent {
-			return 0, nil, fmt.Errorf("intent_id 必须是本任务的意图（关联任务意图只读）")
-		}
 	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
 	relations := make([]db.IntentEdge, 0, len(it.ContradictsIDs)+len(it.SupersedesIDs))
@@ -6483,14 +6528,57 @@ func similarFinding(summary string, assets []int64, prior []db.SimilarFinding) (
 	if len([]rune(norm)) < 8 {
 		return 0, "" // 太短的摘要没有判别力，宁可放过
 	}
+	curPaths := extractFindingPaths(summary)
 	for _, p := range prior {
+		if !findingAssetsOverlap(assets, p.AssetIDs) {
+			continue
+		}
+		// Distinct explicit endpoint paths on the same host/service represent
+		// different vulnerability surfaces, never duplicates.
+		if priorPaths := extractFindingPaths(p.Summary); len(curPaths) > 0 && len(priorPaths) > 0 && !stringSetsOverlap(curPaths, priorPaths) {
+			continue
+		}
 		pn := normalizeFindingText(p.Summary)
-		if !findingSummarySimilar(norm, pn) || !findingAssetsOverlap(assets, p.AssetIDs) {
+		if !findingSummarySimilar(norm, pn) {
 			continue
 		}
 		return p.NodeID, p.Summary
 	}
 	return 0, ""
+}
+
+func extractFindingPaths(s string) map[string]bool {
+	out := map[string]bool{}
+	for _, tok := range strings.Fields(strings.ToLower(s)) {
+		tok = strings.Trim(tok, ".,;:!?()[]{}'\"`<>，。；：！？（）【】")
+		if idx := strings.Index(tok, "://"); idx >= 0 {
+			rest := tok[idx+3:]
+			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+				tok = rest[slash:]
+			} else {
+				continue
+			}
+		}
+		if strings.HasPrefix(tok, "/") && len(tok) > 1 {
+			if q := strings.IndexByte(tok, '?'); q >= 0 {
+				tok = tok[:q]
+			}
+			tok = strings.TrimRight(tok, "/")
+			if len(tok) > 1 {
+				out[tok] = true
+			}
+		}
+	}
+	return out
+}
+
+func stringSetsOverlap(a, b map[string]bool) bool {
+	for k := range a {
+		if b[k] {
+			return true
+		}
+	}
+	return false
 }
 
 func findingSummarySimilar(a, b string) bool {
@@ -6507,7 +6595,7 @@ func findingSummarySimilar(a, b string) bool {
 	if len([]rune(short)) < 8 || !strings.Contains(long, short) {
 		return false
 	}
-	return float64(len([]rune(short)))/float64(len([]rune(long))) >= 0.6
+	return float64(len([]rune(short)))/float64(len([]rune(long))) >= 0.75
 }
 
 func findingAssetsOverlap(a, b []int64) bool {
