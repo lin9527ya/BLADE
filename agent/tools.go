@@ -4238,10 +4238,6 @@ func hasSurfaceEnable(enables []string) bool {
 	return false
 }
 
-// hasActionableEnable is the older name used by the bounded blackboard view.
-// Keep it as a thin alias so both call sites agree on which enables are actionable.
-func hasActionableEnable(enables []string) bool { return hasCapabilityEnables(enables) }
-
 // normalizeEnables 只保留词表内的能力标签。
 func normalizeEnables(raw []string) []string {
 	allowed := map[string]bool{"credential": true, "foothold": true, "access": true, "info": true, "surface": true}

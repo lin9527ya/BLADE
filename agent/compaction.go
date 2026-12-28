@@ -606,16 +606,6 @@ func nodeEvidenceExcerpt(n *db.Node, max int) string {
 	return text
 }
 
-func nodePayloadPinned(n *db.Node) bool {
-	if n == nil || len(n.Payload) == 0 {
-		return false
-	}
-	var p struct {
-		Pinned bool `json:"pinned"`
-	}
-	return json.Unmarshal(n.Payload, &p) == nil && p.Pinned
-}
-
 func nodeConfidence(n *db.Node) string {
 	if n == nil {
 		return ""
