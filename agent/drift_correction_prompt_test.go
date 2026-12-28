@@ -24,7 +24,7 @@ func TestDriftCorrectionTriggerRendersActionableDirective(t *testing.T) {
 		Detail: "goal-7「获取服务器权限」info/surface=11，medium finding=2，access/credential/foothold 事实=0",
 	}})
 	for _, want := range []string{
-		"进度观察提醒", "reprioritize_intents", "abandon_goal",
+		"偏离纠偏", "reprioritize_intents", "set_exploration_focus", "abandon_goal",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("drift trigger missing %q:\n%s", want, text)

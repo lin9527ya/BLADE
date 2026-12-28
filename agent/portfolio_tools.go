@@ -38,8 +38,8 @@ func clampInt(v, lo, hi int) int {
 
 func (t *ToolSet) frontierBudgetCaps() (softCap, hardCap int) {
 	workers := t.effectiveWorkerConcurrency()
-	softCap = max(12, workers*3)
-	hardCap = max(24, workers*6)
+	softCap = max(8, workers*2)
+	hardCap = max(16, workers*4)
 	return softCap, hardCap
 }
 
@@ -311,7 +311,7 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		m["recommendation"] = "队列已达硬上限：必须先用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority>=8 或直接派生自高危/关键战果)允许入队。"
 	case b.Overloaded:
 		m["recommendation"] = fmt.Sprintf(
-			"当前待领队列较多（claimable=%d, soft_cap=%d）：可按需用 reprioritize_intents 调整优先级或清理不再需要的排队项，广度与深度节奏由你按目标自主权衡。",
+			"活跃队列已过载（claimable=%d, soft_cap=%d）：停止继续铺散低优广度；优先切入 set_exploration_focus(deepen) 并用 reprioritize_intents 集中打穿逼近目标的最优路线，边缘线索留在 leads。",
 			b.Claimable, b.SoftCap)
 	case b.CapabilityBottleneck || b.GoalGapCount > 0:
 		// A starving goal or capability bottleneck must not be drowned out by

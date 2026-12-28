@@ -601,11 +601,12 @@ func confirmedFindingAncestryBonus(severity string) float64 {
 	case "low":
 		return 0
 	case "medium":
-		return 10
+		return 20
 	default:
-		// Keep ancestry boost strictly within same-priority tie-breaking (<100)
-		// so side findings never override the Planner's explicit priority tier.
-		return 30
+		// Strong breakthrough boost (+80): wins same-tier ordering and triggers
+		// FairWait protection without unconditionally leaping 2 tiers over explicit
+		// higher-priority Planner overrides.
+		return 80
 	}
 }
 
@@ -870,6 +871,12 @@ WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids); qerr == nil {
 				_ = prows.Close()
 			}
 		}
+		hasCapForGoal := map[int64]bool{}
+		for intentID, gid := range goalOf {
+			if producesCap[intentID] {
+				hasCapForGoal[gid] = true
+			}
+		}
 		for intentID, gid := range goalOf {
 			if evidence[gid] == 0 && !goalCreated[gid].IsZero() && time.Since(goalCreated[gid]) >= goalStaleAfter {
 				sig.GoalStale[intentID] = true
@@ -878,12 +885,14 @@ WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids); qerr == nil {
 			if !ok || !st.Starving {
 				continue
 			}
-			// Any intent explicitly linked to a starving goal gets the gentle
-			// same-tier GoalGap preference without requiring a fixed produces enum.
+			// For capability goals, prefer candidates that actually declare
+			// capability produces when at least one exists; fall back to any
+			// goal-linked candidate only when none exist so progress never stalls.
+			if st.RequiresCapability && hasCapForGoal[gid] && !producesCap[intentID] {
+				continue
+			}
 			sig.GoalDemand[intentID] = true
 		}
-		_ = needCapability
-		_ = producesCap
 	}
 	// Candidates with neither a goal edge nor a declared reason are silent drift.
 	// Declared reasons (exploration/seed/human_direct/cleanup) keep their upside:
@@ -1058,16 +1067,34 @@ GROUP BY r.route`, s.expID)
 			sig.RunningByRoute[route] = running
 		}
 		switch {
+		case recentTotal >= 5 && recentEmpty == recentTotal:
+			// Consecutive 5 empty outcomes cool down dead routes and stop
+			// applyBreadthSlotReservation from repeatedly re-picking them.
+			sig.RouteMomentum[route] = -40
 		case breakthroughs >= 2:
-			// Gentle same-tier tie-breaker only; never overrides explicit priority
-			// or automatically cools down hard exploration paths after empty probes.
-			sig.RouteMomentum[route] = 25
+			sig.RouteMomentum[route] = 60
 		case breakthroughs == 1:
-			sig.RouteMomentum[route] = 15
+			sig.RouteMomentum[route] = 40
 		}
-		_ = recentTotal
-		_ = recentEmpty
 		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
+	}
+	// Mild cost-aware information-gain damping: routes that spend >= 150k tokens
+	// without any breakthrough receive a gentle capped score penalty (max -25).
+	if costs, cerr := s.RouteCostStats(20); cerr == nil && len(costs) > 0 {
+		for _, c := range costs {
+			if c.Route == "" || sig.RouteMomentum[c.Route] > 0 {
+				continue
+			}
+			totalTokens := c.InputTokens + c.OutputTokens + c.CacheRead + c.CacheWrite
+			if totalTokens < 150_000 {
+				continue
+			}
+			penalty := -float64(totalTokens/50_000) * 5.0
+			if penalty < -25 {
+				penalty = -25
+			}
+			sig.RouteCostPenalty[c.Route] = penalty
+		}
 	}
 	return sig, rrows.Err()
 }

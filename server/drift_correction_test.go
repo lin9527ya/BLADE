@@ -134,19 +134,16 @@ func TestMaybeScheduleDriftAutoResetEscalatesOnSecondWake(t *testing.T) {
 	})
 	tk := &Task{ID: "9", ExpID: 55}
 
-	// First two drift wakes stay in the hot session to preserve deep multi-step chains and KV cache.
+	// First drift wake stays in the hot session to preserve deep multi-step chains and KV cache.
 	if e.maybeScheduleDriftAutoReset(tk, 1) {
 		t.Fatal("wake #1 must NOT schedule auto context reset")
 	}
-	if e.maybeScheduleDriftAutoReset(tk, 2) {
-		t.Fatal("wake #2 must NOT schedule auto context reset")
-	}
-	// Third persistent drift wake escalates to a lossless cognitive un-anchoring reset.
-	if !e.maybeScheduleDriftAutoReset(tk, 3) {
-		t.Fatal("wake #3 must schedule auto context reset")
+	// Second persistent drift wake escalates to a lossless cognitive un-anchoring reset.
+	if !e.maybeScheduleDriftAutoReset(tk, 2) {
+		t.Fatal("wake #2 must schedule auto context reset")
 	}
 	// Subsequent wake while already pending is cleanly deduped.
-	if e.maybeScheduleDriftAutoReset(tk, 4) {
+	if e.maybeScheduleDriftAutoReset(tk, 3) {
 		t.Fatal("already-pending auto context reset must be deduped")
 	}
 }

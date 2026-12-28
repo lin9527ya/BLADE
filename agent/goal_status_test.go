@@ -62,11 +62,11 @@ func TestGoalStatusSurfacesAcceptanceAndStarving(t *testing.T) {
 }
 
 // TestAddIntentUnlinkedReasonSharedQuota verifies that declared unlinked intents
-// (exploration/seed/human_direct) are allowed without hard-quota rejection while
-// still being counted by CountLiveUnlinkedDeclared (with cleanup excluded).
+// (exploration/seed/human_direct) share the bounded quota max(4, workers+1) while
+// open goals exist, and cleanup stays exempt from the quota and unlinked tracking.
 func TestAddIntentUnlinkedReasonSharedQuota(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2)
+	tools.SetWorkerConcurrency(2) // shared cap = max(4, 2+1) = 4
 	goal, err := ts.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -78,10 +78,14 @@ func TestAddIntentUnlinkedReasonSharedQuota(t *testing.T) {
 	for i, r := range []string{"exploration", "seed", "human_direct", "seed"} {
 		out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"无目标方向 %d","goal_unlinked_reason":%q}`, i, r))
 		if !strings.HasPrefix(out, "intent created:") {
-			t.Fatalf("%s intent should be allowed without hard quota: %s", r, out)
+			t.Fatalf("%s intent rejected prematurely within cap=4: %s", r, out)
 		}
 	}
-	// cleanup stays exempt from unlinked tracking.
+	overOut := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"第5条无目标方向","goal_unlinked_reason":"seed"}`)
+	if !strings.Contains(overOut, "已达上限") {
+		t.Fatalf("shared quota must cap 5th unlinked intent at 4, got: %s", overOut)
+	}
+	// cleanup stays exempt from unlinked tracking and shared quota.
 	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"清理遗留 webshell","goal_unlinked_reason":"cleanup"}`)
 	if !strings.HasPrefix(out, "intent created:") {
 		t.Fatalf("cleanup must stay exempt: %s", out)

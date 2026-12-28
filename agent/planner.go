@@ -834,16 +834,18 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if n <= 0 {
 				n = 1
 			}
-			eb.WriteString(fmt.Sprintf("\n- 【运行中意图抽检建议（仅供参考，默认放行）】意图 #%d（%s）已连续运行较久且累计 %d 次工具调用尚无事实/发现写回（未触发重复命令停滞，可能正在深挖，也可能出现语义偏航）。可按需调用 get_worker_output(intent_id=%d) 抽检：若 Worker 正在正常侦察或深挖，请直接放行且不要发 steer_work 打断节奏；仅当确认已明显偏离本意图目标或陷入无效试探时，再用 steer_work 纠偏或 kill_work 止损。",
+			eb.WriteString(fmt.Sprintf("\n- 【运行中意图抽检建议】意图 #%d（%s）已连续运行较久且累计 %d 次工具调用尚无事实/发现写回（未触发重复命令停滞，可能正在深挖，也可能出现语义偏航）。请按需调用 get_worker_output(intent_id=%d) 抽检：若仍在紧扣目标正常深挖则放行；若已明显偏离本意图目标或陷入无效试探，及时用 steer_work 纠偏或 kill_work 止损。",
 				ev.IntentID, clipLine(sm, 160), n, ev.IntentID))
 		case "drift_correction":
-			// 平台客观进度提醒：仅呈现当前证据结构，由规划者自主决定继续深挖、换路线还是重排。
+			// 平台偏航纠偏：呈现当前证据缺口并给出可落地动作清单，由规划者自主决策落地（平台不自动改图）。
 			detail := strings.TrimSpace(ev.Detail)
 			if detail == "" {
-				detail = "能力目标持续暂无高危/立足点/凭据级突破"
+				detail = "能力目标持续只有 info/surface/medium 产出，暂无高危/立足点/凭据级突破"
 			}
-			eb.WriteString("\n- 【进度观察提醒（平台自动检测，仅供参考，非强制指令）】" + detail + "\n" +
-				"  请结合目标自主判断：若当前深度链确需前置侦察/审计或正在逼近突破，可继续推进；若判断当前路线陷入低收益循环，可自主用 reprioritize_intents 调整优先级、开拓新思路，或在确已穷尽时评估 abandon_goal。")
+			eb.WriteString("\n- 【偏离纠偏（平台自动检测，不是人工提示）】" + detail + "\n" +
+				"  本轮建议落地动作：① 优先把并发投向能直接产生 access/credential/foothold 或 high/critical 漏洞的利用/验证链，避免继续铺散同类外围信息审计；" +
+				"② 用 reprioritize_intents 把偏离目标或低收益重复支线 park/retire，必要时切入 set_exploration_focus(mode=\"deepen\") 集中突破；" +
+				"③ 为每个能力缺口目标给出具体的下一跳（或明确前置缺口）；④ 连续多轮仍无突破时果断换路线或在确已穷尽时评估 abandon_goal。")
 		default: // "done"
 			head := fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束", ev.IntentID, intentSummary(ts, ev.IntentID))
 			if ev.State != "" {
@@ -1014,11 +1016,12 @@ const plannerScopeRequestBlock = `
 
 const targetFirstPlannerBlock = `
 
-【目标自身攻击面与行为实测优先（代码持有，优先于已知 CVE 核验）】
+【目标自身攻击面与行为实测优先（代码持有，服从当前任务目标）】
+- **目标优先于广铺攻击面（Goal-First > Surface-First）**：一切测绘与实测必须紧扣当前未达成 goals。一旦已锁定逼近目标的高价值突破链、存在未推进的 unadvanced_chains（据点/凭据）或处于 deepen 聚焦期，优先集中算力沿目标主线打穿，**严禁为了拉平 endpoints 计数或凑多机理广度去平铺无关的外围 JS/目录/低危配置扫描**。
 - **主航道是「实际测试目标存在什么漏洞」，不是「翻查已知 CVE」**：识别组件指纹只是侦察副产物，绝不能停留在拿到中间件/框架 banner 后就陷入查本地 CVE / 搜公网历史 CVE 的循环。
-- **先测绘真实攻击面**：面对存活 Web/API/主机/客户端目标，先确保把具体入口与交互面拆出来——Web/API 优先梳理前端 JS（js_audit）、OpenAPI/Swagger 契约（api_contract）、实际路由/表单/参数/上传点/登录与多角色流程并落入 endpoint 资产；非 Web 主机与服务实测真实协议行为、认证配置与暴露数据；有源码/包体时结合代码审计定位危险 sink。态势里 attack_surface.services_without_endpoints 非空时，优先补齐真实功能面测绘。
-- **主力并发投入多机理目标行为实测**：基于真实接口、参数、业务流程、身份角色与配置边界，并行铺开机理不同的实测路线（如输入边界与注入 SQLi/CMDi/SSTI/XXE/SSRF/LFI/上传/反序列化；访问控制与认证 未授权/水平与垂直越权 IDOR/JWT/OAuth/会话缺陷；业务逻辑与状态机 跳步/重放/竞态/批量赋值/解析歧义；服务与配置错误/敏感泄露）。可在意图中提示 worker 按需调用 vuln-hunting、web-attack-methods、api-security-testing、attack-surface-recon 等技能。
-- **已知 CVE 严格作为受限旁路**：仅在目标确认存在**精确受影响版本号**或**强唯一指纹**时，才派发少量 CVE 核验意图（只占少数旁路并发，不挤占目标功能实测主航道，也不能把多条组件 CVE 核验当成广度多样性）；禁止为未知版本或通用技术栈（nginx/apache/php/jquery/vue/react 等）派发「去公网搜 CVE」类意图。当 drift.review_suggested 提示 CVE 占比过高或存活服务 endpoints=0 时，立即把新增并发切回目标真实攻击面发现与行为测试。`
+- **按目标所需测绘真实攻击面**：在尚未找到突破口、需要打开目标入口面时，先把具体入口与交互面拆出来——Web/API 优先梳理前端 JS（js_audit）、OpenAPI/Swagger 契约（api_contract）、实际路由/表单/参数/上传点/登录与多角色流程并落入 endpoint 资产；非 Web 主机与服务实测真实协议行为、认证配置与暴露数据；有源码/包体时结合代码审计定位危险 sink。仅在探索期且无现成高危突破待推进时，根据 attack_surface.services_without_endpoints 补齐必要功能面测绘。
+- **主力并发投入服务目标的行为实测**：围绕与当前目标相关的真实接口、参数、业务流程、身份角色与配置边界，按优先级开展机理不同的实测（输入边界与注入 SQLi/CMDi/SSTI/XXE/SSRF/LFI/上传/反序列化；访问控制与认证 未授权/IDOR/垂直越权/JWT/会话缺陷；业务逻辑与状态机；服务与配置缺陷）。可在意图中提示 worker 按需调用 vuln-hunting、web-attack-methods、api-security-testing、attack-surface-recon 等技能。
+- **已知 CVE 严格作为受限旁路**：仅在目标确认存在**精确受影响版本号**或**强唯一指纹**时，才派发少量 CVE 核验意图（只占少数旁路并发，不挤占目标功能实测主航道，也不能把多条组件 CVE 核验当成广度多样性）；禁止为未知版本或通用技术栈（nginx/apache/php/jquery/vue/react 等）派发「去公网搜 CVE」类意图。当 drift.review_suggested 提示 CVE 占比过高时，立即把新增并发切回服务目标的真实行为测试。`
 
 const plannerCoreContractBlock = `
 【规划契约（代码持有，优先于可编辑正文）】
@@ -1794,7 +1797,7 @@ func renderFrontierBudgetBanner(bb map[string]any) string {
 			budget["claimable"], budget["hard_cap"])
 	}
 	if overloaded {
-		return fmt.Sprintf("\n\n【队列背压提示（负载偏高 claimable=%v / soft_cap=%v）】：当前待领队列较多，可按需用 reprioritize_intents 调整优先级或清理不再需要的排队项，广度与深度节奏由你按目标自主权衡。",
+		return fmt.Sprintf("\n\n【队列背压提示（负载偏高 claimable=%v / soft_cap=%v）】：当前排队较多，请先看 route_scorecard 与 open_intents 队头，优先调用 set_exploration_focus(deepen) + reprioritize_intents 聚焦打穿逼近目标的高收益路线，必要时用 park/retire 收敛外围低效支线。",
 			budget["claimable"], budget["soft_cap"])
 	}
 	goalGap, _ := budgetInt(budget["goal_gap_count"])

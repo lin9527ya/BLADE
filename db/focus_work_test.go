@@ -209,10 +209,10 @@ func TestConfirmedFindingSeverityRewardsAndExplorationCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if signals.AncestryBonus[highChild] != 30 || signals.AncestryBonus[medChild] != 10 || signals.AncestryBonus[lowChild] != 0 {
+	if signals.AncestryBonus[highChild] != 80 || signals.AncestryBonus[medChild] != 20 || signals.AncestryBonus[lowChild] != 0 {
 		t.Fatalf("unexpected ancestry bonuses: %+v", signals.AncestryBonus)
 	}
-	if signals.RouteMomentum["rce"] != 15 || signals.RouteMomentum["upload"] != 0 || signals.RouteMomentum["info-leak"] != 0 {
+	if signals.RouteMomentum["rce"] != 40 || signals.RouteMomentum["upload"] != 0 || signals.RouteMomentum["info-leak"] != 0 {
 		t.Fatalf("unexpected route momentum: %+v", signals.RouteMomentum)
 	}
 
@@ -316,18 +316,18 @@ func TestRouteMomentumFiveConsecutiveEmptyOverridesBreakthrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sig4.RouteMomentum["hot-chain"] != 15 {
-		t.Fatalf("after 4 empties expected +15 gentle momentum, got %v", sig4.RouteMomentum["hot-chain"])
+	if sig4.RouteMomentum["hot-chain"] != 40 {
+		t.Fatalf("after 4 empties expected +40 breakthrough momentum, got %v", sig4.RouteMomentum["hot-chain"])
 	}
 
-	// 5th consecutive empty run must NOT apply automatic negative cooling (-40 removed to preserve deep autonomy).
+	// 5th consecutive empty run overrides early breakthrough and cools down the dead route (-40).
 	addEmptyRun("no_output", 5)
 	sig5, err := s.IntentDispatchSignals([]int64{pending}, map[int64]string{pending: "hot-chain"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sig5.RouteMomentum["hot-chain"] != 15 {
-		t.Fatalf("after 5 consecutive empties expected gentle +15 (no negative penalty), got %v", sig5.RouteMomentum["hot-chain"])
+	if sig5.RouteMomentum["hot-chain"] != -40 {
+		t.Fatalf("after 5 consecutive empties expected -40 cooldown, got %v", sig5.RouteMomentum["hot-chain"])
 	}
 }
 

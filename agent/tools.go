@@ -2850,8 +2850,22 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
 		case reason == "":
 			reason = "no_open_goal"
+		case reason != "cleanup" && len(openIDs) > 0:
+			// 除 cleanup 外，有未达成目标时所有无目标声明共享有界配额，防止外围探索
+			// 无限积压淹没目标主线，同时保留足够配额支持必要的全局侦察。
+			exploreClaimable := exploreClaimableOverride
+			if exploreClaimable < 0 {
+				if cnt, cerr := t.ts.CountLiveUnlinkedDeclared(); cerr == nil {
+					exploreClaimable = cnt
+				}
+			}
+			exploreCap := max(4, t.effectiveWorkerConcurrency()+1)
+			if exploreClaimable >= exploreCap {
+				return 0, warnings, false, false, "", fmt.Errorf(
+					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason=%q)活跃数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id 推进目标，或待现有外围探测返回后再拓展",
+					openIDs, reason, exploreClaimable, exploreCap)
+			}
 		}
-		_ = exploreClaimableOverride
 	} else if !goalPresent && reason == "" {
 		reason = "no_open_goal"
 	}
@@ -2942,7 +2956,10 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				_ = json.Unmarshal(n.Payload, &fp)
 				polarity, _ := fp["polarity"].(string)
 				if polarity == factPolarityNeg || n.State == "dismissed" {
-					warnings = append(warnings, fmt.Sprintf("提示：parent_id %d 曾为否定/已忽略结论（polarity=%q state=%q），已按新衍生方向放行；请确认本次变更了手法或前置条件", parent, polarity, n.State))
+					if strings.TrimSpace(it.Hypothesis) == "" {
+						return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：不能原样重复沿死胡同开分支；若条件或手法已变化，请填写 hypothesis 写清变化依据，或设 verification=true 复核", parent, polarity, n.State)
+					}
+					warnings = append(warnings, fmt.Sprintf("提示：parent_id %d 曾为否定/已忽略结论（polarity=%q state=%q），因已提供新假设已放行；请确保与前次测试有实质差异", parent, polarity, n.State))
 				}
 			}
 		default:
@@ -3033,6 +3050,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("目标关联校验失败：%w", rerr)
 		}
 		goalLinkVerified = reachable || !hasBranches
+		if hasBranches && !reachable {
+			warnings = append(warnings, fmt.Sprintf(
+				"意图与目标 %d 无结构关联（parent_ids/asset_ids 均不在该目标分支上）：已创建，但不计入目标优先级加分、也不享受 hard_cap 豁免。若确属目标外探索请改用 goal_unlinked_reason=exploration",
+				goalID))
+		}
 		if goalRequiresCapability && !db.ProducesCapability(it.Produces) {
 			capabilityProducesMissing = true
 		}
@@ -3232,7 +3254,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				routeKey, claimable, hardCap))
 		case claimable >= softCap && !isHighPriorityBreakthrough:
 			warnings = append(warnings, fmt.Sprintf(
-				"当前待领队列较多 (%d >= soft_cap %d)：可按需用 reprioritize_intents 调整优先级，保持高价值方向优先执行",
+				"活跃队列偏高 (%d >= soft_cap %d)：建议先用 set_exploration_focus(deepen) + reprioritize_intents 集中打穿高价值路线并暂缓/封存边缘分支，避免外围发散拖慢主目标",
 				claimable, softCap))
 		}
 	}

@@ -12,10 +12,10 @@ func TestGoalGapBonusEntersTierAndOutranksFairBreadth(t *testing.T) {
 	demand := IntentDispatchSignals{GoalOpen: map[int64]bool{1: true, 2: true}, GoalDemand: map[int64]bool{1: true}, GoalStale: map[int64]bool{}}
 	scGoal, tierGoal := scoreIntentWithSignals(goalIntent, now, "r1", 1, 1, false, ExplorationFocus{}, demand)
 	scPlain, tierPlain := scoreIntentWithSignals(plainIntent, now, "r1", 1, 1, false, ExplorationFocus{}, demand)
-	// GoalGap is a same-tier tie-breaker (+40) that breaks ties cleanly without
-	// overriding the model's explicit priority tier.
-	if scGoal.Components.GoalGap != 40 || tierGoal != tierPlain || scGoal.Score <= scPlain.Score {
-		t.Fatalf("goal gap tie-break mismatch: goal(tier=%d score=%.1f) plain(tier=%d score=%.1f)", tierGoal, scGoal.Score, tierPlain, scPlain.Score)
+	// GoalGap earns +1 tier (+100) so starving goals cannot be drowned out by
+	// same-priority plain branches.
+	if scGoal.Components.GoalGap != 100 || tierGoal <= tierPlain || scGoal.Score <= scPlain.Score {
+		t.Fatalf("goal gap tier mismatch: goal(tier=%d score=%.1f) plain(tier=%d score=%.1f)", tierGoal, scGoal.Score, tierPlain, scPlain.Score)
 	}
 	if scGoal.SelectionReason != "goal_gap" {
 		t.Fatalf("reason=%q", scGoal.SelectionReason)
@@ -87,8 +87,9 @@ func TestGoalRelevanceIsScoreOnlyAndActionableDriftLosesTier(t *testing.T) {
 	sig.ActionableGoalGap = true
 	sig.AncestryBonus[2] = 30
 	scDrift, _ := scoreIntentWithSignals(unlinked, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	// Unlinked exploration is no longer penalized across priority tiers (GoalTier=0).
-	if scDrift.Components.GoalTier != 0 || scDrift.Components.YieldMomentum != 15 {
+	// Silent drift without goal_id or goal_unlinked_reason loses one tier (-1)
+	// while an actionable goal gap is waiting.
+	if scDrift.Components.GoalTier != -1 || scDrift.Components.YieldMomentum != 15 {
 		t.Fatalf("actionable gap drift components: %+v", scDrift.Components)
 	}
 	sig.DriftedUnlinked = map[int64]bool{}

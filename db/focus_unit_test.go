@@ -42,8 +42,8 @@ func TestScoreIntentWithSignalsTierAndBoundedAging(t *testing.T) {
 	scLow, tierLow := scoreIntentWithSignals(oldLow, now, "recon", 3, 5, false, focus, signals)
 	scFocus, tierFocus := scoreIntentWithSignals(focusHigh, now, "admin-rce", 5, 5, false, focus, signals)
 
-	if scLow.Components.Aging != 80 {
-		t.Fatalf("aging should cap at 80, got %.1f", scLow.Components.Aging)
+	if scLow.Components.Aging != 40 {
+		t.Fatalf("aging should cap at 40, got %.1f", scLow.Components.Aging)
 	}
 	if tierFocus <= tierLow || scFocus.Score <= scLow.Score {
 		t.Fatalf("focused high chain must dominate aged low recon: focus=(tier=%d, score=%.1f) vs low=(tier=%d, score=%.1f)",
@@ -52,16 +52,17 @@ func TestScoreIntentWithSignalsTierAndBoundedAging(t *testing.T) {
 	if scFocus.Components.Route != 0 {
 		t.Fatalf("deepen mode must not apply breadth Route penalty to focused route, got %.1f", scFocus.Components.Route)
 	}
-	if scFocus.Components.Focus != 60 || scFocus.Components.YieldMomentum != 45 || scFocus.Components.Congestion != -25 {
+	if scFocus.Components.Focus != 120 || scFocus.Components.YieldMomentum != 45 || scFocus.Components.Congestion != -25 {
 		t.Fatalf("unexpected focus/yield/congestion components: %+v", scFocus.Components)
 	}
-	// Verify explicit model priority always wins over focus/momentum tie-breakers:
-	// a priority=8 fresh direction outranks a priority=6 focused high-momentum chain.
+	// Verify an explicit +2 priority jump from Planner still outranks a focused
+	// chain (same quantized tier 7, higher total score), while a +3 jump (P9 vs
+	// P6) cleanly wins a full tier above focus.
 	freshP8 := &Node{ID: 3, Priority: 8, State: "open", CreatedAt: now, Payload: pLow}
 	focusP6 := &Node{ID: 2, Priority: 6, State: "open", CreatedAt: now, Payload: pFocus}
 	scFreshP8, tierFreshP8 := scoreIntentWithSignals(freshP8, now, "deserialization", 1, 5, false, focus, signals)
 	scFocusP6, tierFocusP6 := scoreIntentWithSignals(focusP6, now, "admin-rce", 5, 5, false, focus, signals)
-	if tierFreshP8 <= tierFocusP6 || scFreshP8.Score <= scFocusP6.Score {
+	if tierFreshP8 < tierFocusP6 || scFreshP8.Score <= scFocusP6.Score {
 		t.Fatalf("explicit P8 fresh direction must outrank P6 focused momentum chain: fresh=(tier=%d score=%.1f) vs focus=(tier=%d score=%.1f)",
 			tierFreshP8, scFreshP8.Score, tierFocusP6, scFocusP6.Score)
 	}
@@ -81,10 +82,10 @@ func TestFindingSeverityTiersAndBreakthrough(t *testing.T) {
 		breakFree  bool
 		breakBound bool
 	}{
-		{"critical", "high", 30, true, true},
-		{"HIGH", "high", 30, true, true},
-		{"", "high", 30, true, true},
-		{" medium ", "medium", 10, false, false},
+		{"critical", "high", 80, true, true},
+		{"HIGH", "high", 80, true, true},
+		{"", "high", 80, true, true},
+		{" medium ", "medium", 20, false, false},
 		{"low", "low", 0, false, false},
 		{"INFO", "low", 0, false, false},
 		{"informational", "low", 0, false, false},

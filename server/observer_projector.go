@@ -26,10 +26,10 @@ const (
 	observerFallbackInterval    = 20 * time.Second
 	observerWakeDebounce        = 150 * time.Millisecond
 	observerDefaultCooldown     = 20 * time.Second
-	observerMidRunCheckStep     = 50
+	observerMidRunCheckStep     = 30
 	observerMidRunCheckMaxCount = 2
-	observerMidRunMinRuntime    = 5 * time.Minute
-	observerMidRunTaskCooldown  = 5 * time.Minute
+	observerMidRunMinRuntime    = 3 * time.Minute
+	observerMidRunTaskCooldown  = 3 * time.Minute
 	observerDeterministicStream = "deterministic_observer"
 	observerLLMStream           = "llm_projector"
 )
@@ -453,7 +453,7 @@ func (e *Engine) maybeEmitMidRunCheck(t *Task, intentID int64, sig db.IntentLoop
 	if label == "" {
 		label = fmt.Sprintf("意图 #%d", intentID)
 	}
-	hintText := fmt.Sprintf("【运行中意图抽检建议（仅供参考，默认放行）】意图 #%d（%s）已连续运行较久且累计 %d 次工具调用尚无事实/发现写回（无活跃长扫描、未触发重复停滞）。可按需调用 get_worker_output(intent_id=%d) 抽检：若 Worker 正在正常侦察或深挖，请直接放行且不要调用 steer_work 打断节奏；仅当确认已明显偏离本意图目标或陷入无效试探时，再用 steer_work 纠偏或 kill_work 止损。",
+	hintText := fmt.Sprintf("【运行中意图抽检建议】意图 #%d（%s）已连续运行较久且累计 %d 次工具调用尚无事实/发现写回（无活跃长扫描、未触发重复停滞）。请按需调用 get_worker_output(intent_id=%d) 抽检：若仍在紧扣目标正常深挖则放行；若已明显偏离本意图目标或陷入无效试探，及时用 steer_work 纠偏或 kill_work 止损。",
 		intentID, preview(label, 120), sig.ToolResults, intentID)
 	_, created, _ := e.EmitSystemHint(t, db.SystemHintSpec{
 		Source:          db.HintSourceMidRunCheck,

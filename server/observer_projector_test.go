@@ -215,52 +215,52 @@ func TestShouldEmitMidRunCheckThresholdsAndExemptions(t *testing.T) {
 	if shouldEmitMidRunCheck(200, 0, nil, now, minRun, cooldown, time.Time{}) {
 		t.Fatal("nil entry must not trigger")
 	}
-	// Newly started intent (<5m runtime) must NOT trigger even at >=50 calls.
+	// Newly started intent (<3m runtime) must NOT trigger even at >=30 calls.
 	fresh := &observerIntentState{firstSeenAt: now.Add(-2 * time.Minute)}
 	if shouldEmitMidRunCheck(60, 0, fresh, now, minRun, cooldown, time.Time{}) {
-		t.Fatal("intent running <5m must not trigger mid-run check-in")
+		t.Fatal("intent running <3m must not trigger mid-run check-in")
 	}
 
 	st := &observerIntentState{firstSeenAt: now.Add(-10 * time.Minute)}
-	// Below 50 calls -> false.
-	if shouldEmitMidRunCheck(49, 0, st, now, minRun, cooldown, time.Time{}) {
-		t.Fatal("49 calls must not trigger first check-in")
+	// Below 30 calls -> false.
+	if shouldEmitMidRunCheck(29, 0, st, now, minRun, cooldown, time.Time{}) {
+		t.Fatal("29 calls must not trigger first check-in")
 	}
 	// Productive worker (yields > 0) -> always exempt.
 	if shouldEmitMidRunCheck(80, 1, st, now, minRun, cooldown, time.Time{}) {
 		t.Fatal("yields > 0 must always exempt intent from mid-run zero-yield check-in")
 	}
-	// Task-wide cooldown (<5m since last check-in wake on another worker) -> suppressed.
-	if shouldEmitMidRunCheck(50, 0, st, now, minRun, cooldown, now.Add(-2*time.Minute)) {
+	// Task-wide cooldown (<3m since last check-in wake on another worker) -> suppressed.
+	if shouldEmitMidRunCheck(30, 0, st, now, minRun, cooldown, now.Add(-2*time.Minute)) {
 		t.Fatal("task-wide cooldown must suppress back-to-back check-in wakes")
 	}
-	// First check-in at 50 after >=5m runtime and outside cooldown.
-	if !shouldEmitMidRunCheck(50, 0, st, now, minRun, cooldown, now.Add(-6*time.Minute)) {
-		t.Fatal("50 zero-yield calls after >=5m runtime must trigger check-in #1")
+	// First check-in at 30 after >=3m runtime and outside cooldown.
+	if !shouldEmitMidRunCheck(30, 0, st, now, minRun, cooldown, now.Add(-4*time.Minute)) {
+		t.Fatal("30 zero-yield calls after >=3m runtime must trigger check-in #1")
 	}
 	st.midRunCheckCount = 1
-	st.lastMidRunCheckCalls = 50
-	// 51..99 must not trigger #2.
-	if shouldEmitMidRunCheck(99, 0, st, now, minRun, cooldown, time.Time{}) {
-		t.Fatal("99 calls must not trigger check-in #2")
+	st.lastMidRunCheckCalls = 30
+	// 31..59 must not trigger #2.
+	if shouldEmitMidRunCheck(59, 0, st, now, minRun, cooldown, time.Time{}) {
+		t.Fatal("59 calls must not trigger check-in #2")
 	}
-	// Second check-in at 100.
-	if !shouldEmitMidRunCheck(100, 0, st, now, minRun, cooldown, time.Time{}) {
-		t.Fatal("100 zero-yield calls must trigger check-in #2")
+	// Second check-in at 60.
+	if !shouldEmitMidRunCheck(60, 0, st, now, minRun, cooldown, time.Time{}) {
+		t.Fatal("60 zero-yield calls must trigger check-in #2")
 	}
 	st.midRunCheckCount = 2
-	st.lastMidRunCheckCalls = 100
-	// Cap at 2: 150+ must never trigger #3.
-	if shouldEmitMidRunCheck(200, 0, st, now, minRun, cooldown, time.Time{}) {
+	st.lastMidRunCheckCalls = 60
+	// Cap at 2: 90+ must never trigger #3.
+	if shouldEmitMidRunCheck(120, 0, st, now, minRun, cooldown, time.Time{}) {
 		t.Fatal("must cap at 2 advisories per zero-yield intent")
 	}
-	// Catch-up jump safety: if first check fired at 60, #2 waits until 110.
-	jump := &observerIntentState{firstSeenAt: now.Add(-10 * time.Minute), midRunCheckCount: 1, lastMidRunCheckCalls: 60}
-	if shouldEmitMidRunCheck(109, 0, jump, now, minRun, cooldown, time.Time{}) {
-		t.Fatal("catch-up spacing must require at least 50 new calls before #2")
+	// Catch-up jump safety: if first check fired at 40, #2 waits until 70.
+	jump := &observerIntentState{firstSeenAt: now.Add(-10 * time.Minute), midRunCheckCount: 1, lastMidRunCheckCalls: 40}
+	if shouldEmitMidRunCheck(69, 0, jump, now, minRun, cooldown, time.Time{}) {
+		t.Fatal("catch-up spacing must require at least 30 new calls before #2")
 	}
-	if !shouldEmitMidRunCheck(110, 0, jump, now, minRun, cooldown, time.Time{}) {
-		t.Fatal("catch-up spacing must allow #2 after 50 new calls")
+	if !shouldEmitMidRunCheck(70, 0, jump, now, minRun, cooldown, time.Time{}) {
+		t.Fatal("catch-up spacing must allow #2 after 30 new calls")
 	}
 }
 
@@ -345,10 +345,10 @@ VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ
 		}
 	}
 
-	// Seed 50 results on driftIntent, 60 on productiveIntent, 60 on activeScanIntent.
-	appendResults(driftIntent, "work#1", 1, 50)
-	appendResults(productiveIntent, "work#2", 1, 60)
-	appendResults(activeScanIntent, "work#3", 1, 60)
+	// Seed 30 results on driftIntent, 40 on productiveIntent, 40 on activeScanIntent.
+	appendResults(driftIntent, "work#1", 1, 30)
+	appendResults(productiveIntent, "work#2", 1, 40)
+	appendResults(activeScanIntent, "work#3", 1, 40)
 
 	// Add an active human hint to ensure RetireMidRunHintsForIntent never touches human hints.
 	humanHintID, _, err := task.Store.AddSystemHint(db.SystemHintSpec{
@@ -393,33 +393,33 @@ VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ
 		t.Fatalf("expected exactly 1 midrun_check for driftIntent #%d, got %+v (all=%+v)", driftIntent, midRunEvs, evs)
 	}
 
-	// Calls 51..99 must NOT fire check #2 yet.
-	appendResults(driftIntent, "work#1", 51, 49)
+	// Calls 31..59 must NOT fire check #2 yet.
+	appendResults(driftIntent, "work#1", 31, 29)
 	drainObserver()
 	for _, ev := range task.drainTriggers() {
 		if ev.Kind == "midrun_check" {
-			t.Fatalf("unexpected early second midrun_check at 99 calls: %+v", ev)
+			t.Fatalf("unexpected early second midrun_check at 59 calls: %+v", ev)
 		}
 	}
 
-	// Call 100 triggers check #2 (still without SteerWork).
-	appendResults(driftIntent, "work#1", 100, 1)
+	// Call 60 triggers check #2 (still without SteerWork).
+	appendResults(driftIntent, "work#1", 60, 1)
 	drainObserver()
 	if msg, ok := e.drainSteer(driftIntent); ok {
 		t.Fatalf("second mid-run check must NEVER SteerWork the running worker, got %+v", msg)
 	}
 	secondCount := 0
 	for _, ev := range task.drainTriggers() {
-		if ev.Kind == "midrun_check" && ev.IntentID == driftIntent && ev.Count == 100 {
+		if ev.Kind == "midrun_check" && ev.IntentID == driftIntent && ev.Count == 60 {
 			secondCount++
 		}
 	}
 	if secondCount != 1 {
-		t.Fatalf("expected second midrun_check at 100 calls, got count=%d", secondCount)
+		t.Fatalf("expected second midrun_check at 60 calls, got count=%d", secondCount)
 	}
 
-	// Call 150+ must NOT fire a 3rd check (hard cap = 2 per zero-yield intent).
-	appendResults(driftIntent, "work#1", 101, 55)
+	// Call 90+ must NOT fire a 3rd check (hard cap = 2 per zero-yield intent).
+	appendResults(driftIntent, "work#1", 61, 35)
 	drainObserver()
 	for _, ev := range task.drainTriggers() {
 		if ev.Kind == "midrun_check" {

@@ -161,7 +161,22 @@ func TestFrontierBreadthSlotReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// With workers=4 and hot-rce already running 3, slot 4 is forcibly reserved for otherHealthy (P>=4), ignoring P1 noise.
+	// While an explicit deepen focus is actively matched at the queue head,
+	// workers concentrate on driving the focused breakthrough home rather than
+	// forcing breadth reservation onto another route.
+	frDeepen, err := ts.FrontierForConcurrency(20, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frDeepen) == 0 || frDeepen[0].ID != hotNext {
+		t.Fatalf("expected deepen focus to keep hotNext #%d at head, got %v", hotNext, nodeIDs(frDeepen))
+	}
+
+	// Outside deepen focus, with workers=4 and hot-rce already running 3, slot 4
+	// is forcibly reserved for otherHealthy (P>=4), ignoring P1 noise.
+	if err := ts.SetExplorationFocus(ExplorationFocus{Mode: ExploreModeExplore}); err != nil {
+		t.Fatal(err)
+	}
 	fr, err := ts.FrontierForConcurrency(20, 4)
 	if err != nil {
 		t.Fatal(err)

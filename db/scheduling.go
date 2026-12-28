@@ -194,8 +194,12 @@ func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time
 		if ta != tb {
 			return ta > tb
 		}
-		if (a.Schedule.Components.GoalGap > 0) != (b.Schedule.Components.GoalGap > 0) {
-			return a.Schedule.Components.GoalGap > 0
+		// Goal-gap, deepen-focused, and high-yield breakthrough intents are
+		// protected from being preempted by stale same-tier FairWait branches.
+		aProtected := a.Schedule.Components.GoalGap > 0 || a.Schedule.Components.Focus >= 100 || a.Schedule.Components.YieldMomentum >= 60
+		bProtected := b.Schedule.Components.GoalGap > 0 || b.Schedule.Components.Focus >= 100 || b.Schedule.Components.YieldMomentum >= 60
+		if aProtected != bProtected {
+			return aProtected
 		}
 		if a.Schedule.FairWait != b.Schedule.FairWait {
 			return a.Schedule.FairWait
@@ -245,6 +249,11 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 	if reserve <= 0 || len(ranked) <= 1 || ranked[0] == nil {
 		return ranked
 	}
+	// When an explicit deepen focus is actively matched at the queue head,
+	// let workers concentrate on driving the focused breakthrough home.
+	if ranked[0].Schedule != nil && ranked[0].Schedule.Components.Focus >= 100 {
+		return ranked
+	}
 	maxPerRoute := workers - reserve
 	if maxPerRoute < 1 {
 		maxPerRoute = 1
@@ -261,6 +270,9 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 			continue
 		}
 		if cand.Schedule != nil && cand.Schedule.Components.Dependency < 0 {
+			continue
+		}
+		if signals.ActionableGoalGap && signals.DriftedUnlinked[cand.ID] {
 			continue
 		}
 		r := routes[cand.ID]
@@ -444,11 +456,12 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if activeSince.IsZero() || age < 0 {
 		age = 0
 	}
-	// Bounded aging caps at +80 so old low-priority breadth intents never outrank
-	// higher priority / focused deep chains, while still breaking same-tier ties.
-	aging := age * 2.5
-	if aging > 80 {
-		aging = 80
+	// Bounded aging caps at +40 so old peripheral intents never outscore
+	// Goal/GoalGap/Focus/Breakthrough branches in the same tier, while still
+	// breaking equal-value ties gracefully.
+	aging := age * 1.5
+	if aging > 40 {
+		aging = 40
 	}
 	c := ScheduleComponents{
 		Priority: float64(n.Priority) * 100,
@@ -464,21 +477,24 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		c.Goal += 40
 	}
 	if signals.GoalDemand[n.ID] {
-		// Gentle same-tier preference for starving goals without overriding
-		// the model's explicit priority tier.
-		c.GoalGap = 40
+		// A starving goal with an actionable candidate earns +1 tier (+100) so
+		// stale side branches cannot starve active objectives.
+		c.GoalGap = 100
+	}
+	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] {
+		// Silent drift without goal_id or goal_unlinked_reason loses one tier
+		// while a starving goal has actionable work waiting.
+		c.GoalTier = -1
 	}
 	if focus.HasTargets() {
-		// Gentle focus tilt (<100 pts) so focus breaks same-priority ties without
-		// creating a multi-tier cliff that overrides the model's explicit priority.
 		if focus.Matches(route, assetIDs) {
 			if focus.Mode == ExploreModeDeepen {
-				c.Focus = 60
+				c.Focus = 120
 			} else {
 				c.Focus = 40
 			}
 		} else if focus.Mode == ExploreModeDeepen {
-			c.Focus = -20
+			c.Focus = -40
 		}
 	}
 	c.YieldMomentum = signals.AncestryBonus[n.ID] + signals.RouteMomentum[route]
@@ -516,10 +532,16 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 && !signals.ActionableGoalGap {
 		fairPromotion = 100
 	}
-	// Quantize structural value into 100-pt tiers based strictly on the model's
-	// explicit Priority plus structural dependency/restart/fairness gates;
-	// Focus, GoalGap, Congestion, and YieldMomentum remain same-tier tie-breakers.
-	tier := int(math.Floor((c.Priority + c.Dependency + c.Restart + fairPromotion) / 100.0))
+	// Quantize structural value into 100-pt tiers: explicit Priority stays the
+	// anchor, while active deepen Focus (+120/-40), starving GoalGap (+100), and
+	// silent-drift GoalTier (-100) provide balanced +1/-1 tier gravity so
+	// breakthroughs and starving objectives are never drowned out by peripheral
+	// backlog, yet an explicit +2 priority jump from Planner still wins.
+	focusTier := 0.0
+	if focus.Mode == ExploreModeDeepen {
+		focusTier = c.Focus
+	}
+	tier := int(math.Floor((c.Priority + focusTier + c.GoalGap + c.Dependency + c.Restart + fairPromotion + float64(c.GoalTier)*100) / 100.0))
 
 	fair := frontierOverdue(n, now)
 	reason := "score_then_id"

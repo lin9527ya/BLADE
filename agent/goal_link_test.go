@@ -96,12 +96,12 @@ func TestAddIntentRejectsNegativeFactParentUnlessVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Negative/dismissed facts are allowed as parents with a non-blocking hint
-	// so deriving bypass/follow-up directions from failed probes is never blocked.
+	// Negative/dismissed facts are rejected without a new hypothesis or
+	// verification=true so Planner cannot blindly repeat dead ends.
 	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
 		`{"summary":"沿旧否定结论换绕过继续","parent_ids":[%d]}`, neg))
-	if !strings.HasPrefix(out, "intent created: ") || !strings.Contains(out, "否定/已忽略") {
-		t.Fatalf("negative fact parent should succeed with hint: %s", out)
+	if !strings.Contains(out, "不能原样重复沿死胡同开分支") {
+		t.Fatalf("negative fact parent without hypothesis must be rejected: %s", out)
 	}
 	dismissed, err := ts.AddNode(db.KindFact, map[string]any{"summary": "已忽略方向"}, 0, "dismissed", "worker", nil)
 	if err != nil {
@@ -109,8 +109,14 @@ func TestAddIntentRejectsNegativeFactParentUnlessVerification(t *testing.T) {
 	}
 	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
 		`{"summary":"从已忽略结论继续","parent_ids":[%d]}`, dismissed))
+	if !strings.Contains(out, "不能原样重复沿死胡同开分支") {
+		t.Fatalf("dismissed fact parent without hypothesis must be rejected: %s", out)
+	}
+	// Providing an explicit hypothesis allows branching with a non-blocking hint.
+	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
+		`{"summary":"沿旧否定结论换绕过继续","parent_ids":[%d],"hypothesis":"已拿到内网代理凭证，绕过外网防火墙后重试"}`, neg))
 	if !strings.HasPrefix(out, "intent created: ") || !strings.Contains(out, "否定/已忽略") {
-		t.Fatalf("dismissed fact parent should succeed with hint: %s", out)
+		t.Fatalf("negative fact parent with hypothesis should succeed with hint: %s", out)
 	}
 
 	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
@@ -143,7 +149,8 @@ func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Unlinked exploration intents are no longer artificially capped at max(3, workers).
+	// Unlinked exploration intents share a bounded quota max(4, workers+1) = 4
+	// while open goals exist, preventing peripheral backlog from drowning goals.
 	batchOut := callTool(t, tools.PlannerTools(), "add_intent", `{"intents":[
 		{"summary":"泛探端口 A","goal_unlinked_reason":"exploration"},
 		{"summary":"泛探端口 B","goal_unlinked_reason":"exploration"},
@@ -160,13 +167,14 @@ func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
 		t.Fatalf("expected all 3 exploration intents to succeed, got: %s", batchOut)
 	}
 
-	// 4th unlinked exploration intent must succeed freely under global hardCap.
+	// 4th unlinked exploration intent hits the exact cap (4) and succeeds.
 	fourthOut := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"第4条纯探索泛扫描","goal_unlinked_reason":"exploration"}`)
 	if !strings.HasPrefix(fourthOut, "intent created:") {
-		t.Fatalf("expected 4th exploration intent to succeed freely, got: %s", fourthOut)
+		t.Fatalf("expected 4th exploration intent to succeed within cap=4, got: %s", fourthOut)
 	}
 
-	// Mixed batch with goal-linked and exploration items both succeed.
+	// Mixed batch: goal-linked plan intent succeeds while the 5th unlinked
+	// exploration intent is rejected by the bounded exploration quota.
 	mixedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"intents":[
 		{"summary":"汇总已验证路径并制定分阶段整改方案","goal_id":%d,"stop_condition":"方案涵盖每条已证实漏洞的修复与验证步骤后停止"},
 		{"summary":"第5条独立外围探索","goal_unlinked_reason":"exploration"}
@@ -178,11 +186,11 @@ func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
 	if err := json.Unmarshal([]byte(mixedOut), &mixedRes); err != nil {
 		t.Fatalf("unmarshal mixedOut: %v\n%s", err, mixedOut)
 	}
-	if len(mixedRes.IDs) != 2 || mixedRes.IDs[0] <= 0 || mixedRes.IDs[1] <= 0 || len(mixedRes.Errors) != 0 {
-		t.Fatalf("expected mixed batch to accept both goal-linked and exploration items, got: %s", mixedOut)
+	if len(mixedRes.IDs) != 2 || mixedRes.IDs[0] <= 0 || mixedRes.IDs[1] != 0 || !strings.Contains(mixedRes.Errors["1"], "已达上限") {
+		t.Fatalf("expected mixed batch to accept goal-linked item and cap 5th exploration item, got: %s", mixedOut)
 	}
-	if cnt, err := ts.CountClaimableUnlinkedExploration(); err != nil || cnt != 5 {
-		t.Fatalf("CountClaimableUnlinkedExploration=%d err=%v want 5", cnt, err)
+	if cnt, err := ts.CountClaimableUnlinkedExploration(); err != nil || cnt != 4 {
+		t.Fatalf("CountClaimableUnlinkedExploration=%d err=%v want 4", cnt, err)
 	}
 	view := tools.graphOverviewData()
 	goals, _ := view["goals"].([]map[string]any)
@@ -201,7 +209,7 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
 	d := testDB(t)
 	t.Cleanup(func() { d.Close() })
-	tools.SetWorkerConcurrency(2) // softCap=12, hardCap=24
+	tools.SetWorkerConcurrency(2) // softCap=8, hardCap=16
 
 	goalID, err := ts.AddGoal(map[string]any{"text": "验证中危/高危突破"}, "planner")
 	if err != nil {
@@ -210,8 +218,8 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 	if err := ts.Link(goalID, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
-	// seedID from newToolWorker makes 1 claimable; add 23 goal-linked intents to reach hardCap=24.
-	for i := 0; i < 23; i++ {
+	// seedID from newToolWorker makes 1 claimable; add 15 goal-linked intents to reach hardCap=16.
+	for i := 0; i < 15; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goalID}, 5, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -289,7 +297,7 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 
 func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=12, hardCap=24, routeBacklogCap=6, freshRouteSlack=2
+	tools.SetWorkerConcurrency(2) // softCap=8, hardCap=16, routeBacklogCap=6, freshRouteSlack=2
 	goalID, err := ts.AddGoal(map[string]any{"text": "覆盖与突破兼顾"}, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -303,13 +311,13 @@ func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Saturate 6 live intents on "hot-route" and 18 live intents on "warm-route" (claimable=25 incl seed >= hardCap 24).
+	// Saturate 6 live intents on "hot-route" and 9 live intents on "warm-route" (claimable=16 incl seed == hardCap 16).
 	for i := 0; i < 6; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("hot %d", i), "risk_area": "rce", "contract": map[string]any{"route": "hot-route"}, "goal_id": goalID}, 8, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 18; i++ {
+	for i := 0; i < 9; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("warm %d", i), "contract": map[string]any{"route": "warm-route"}, "goal_id": goalID}, 5, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -354,7 +362,7 @@ func TestAddIntentRejectsCrossGoalRaceGroup(t *testing.T) {
 // offline-analysis intent was tagged with a goal id.
 func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=12, hardCap=24
+	tools.SetWorkerConcurrency(2) // softCap=8, hardCap=16
 	goal, err := ts.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -362,8 +370,8 @@ func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 	if err := ts.Link(goal, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
-	// Fill to hardCap (24 = 1 seed + 23 backlog rows) with goal-linked backlog.
-	for i := 0; i < 23; i++ {
+	// Fill to hardCap (16 = 1 seed + 15 backlog rows) with goal-linked backlog.
+	for i := 0; i < 15; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goal}, 5, nil, "planner", []db.IntentEdge{{From: goal, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +384,7 @@ func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 		t.Fatalf("unverified goal link must not bypass hardCap, got: %s", blocked)
 	}
 	// Below hardCap it is created (delivery goals legitimately have no parents),
-	// with unverified flag persisted. Free a slot first by stopping one backlog row.
+	// with unverified warning and flag persisted. Free a slot first by stopping one backlog row.
 	front, err := ts.Frontier(1)
 	if err != nil || len(front) == 0 {
 		t.Fatalf("frontier: %v %v", front, err)
@@ -385,8 +393,8 @@ func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"离线读本地源码找 sink","goal_id":%d,"priority":5}`, goal))
-	if !strings.HasPrefix(out, "intent created:") {
-		t.Fatalf("expected creation below hardCap, got: %s", out)
+	if !strings.HasPrefix(out, "intent created:") || !strings.Contains(out, "无结构关联") {
+		t.Fatalf("expected unverified warning + creation below hardCap, got: %s", out)
 	}
 	intentID := lootNodeID(t, out)
 	if intentID <= 0 {

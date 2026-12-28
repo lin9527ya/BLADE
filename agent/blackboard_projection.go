@@ -697,7 +697,26 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 	}
 	var zeroEndpointWebGap bool
-	if t.as != nil && t.taskID > 0 {
+	// Only nudge Web endpoint discovery during open exploration when no active
+	// deepen focus or unadvanced breakthrough chains/findings are already waiting
+	// to be driven home; otherwise surface-mapping advice pulls Planner off-goal.
+	suppressSurfaceNudge := false
+	if focus, ferr := t.ts.GetExplorationFocus(); ferr == nil && focus.Mode == db.ExploreModeDeepen && focus.HasTargets() {
+		suppressSurfaceNudge = true
+	}
+	if !suppressSurfaceNudge {
+		if chains, ok := out["unadvanced_chains"].([]map[string]any); ok && len(chains) > 0 {
+			suppressSurfaceNudge = true
+		}
+	}
+	if !suppressSurfaceNudge {
+		if fhs, _ := t.ts.ListByKindState(db.KindFoothold, "active", 1); len(fhs) > 0 {
+			suppressSurfaceNudge = true
+		} else if creds, _ := t.ts.ListByKindState(db.KindCredential, "active", 1); len(creds) > 0 {
+			suppressSurfaceNudge = true
+		}
+	}
+	if !suppressSurfaceNudge && t.as != nil && t.taskID > 0 {
 		if surf, ok := out["attack_surface"].(*db.AttackSurfaceSummary); ok && surf != nil {
 			if surf.HTTPServicesTotal > 0 && surf.EndpointsTotal == 0 {
 				if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
