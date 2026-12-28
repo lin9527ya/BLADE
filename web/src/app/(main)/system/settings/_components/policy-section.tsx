@@ -76,6 +76,13 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
     toggleCredentialPlaintext,
     oastEnabled,
     oastTokenSet,
+    oastSubdomain,
+    oastTokenExpiresAt,
+    testingOast,
+    provisioningOast,
+    oastTestMsg,
+    testOast,
+    provisionOastSession,
     noiseLevel,
     saveNoiseLevel,
     evidenceVerify,
@@ -694,11 +701,11 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
             </>
           }
         />
-        <div className="grid gap-3 md:grid-cols-[1fr_200px_auto_auto]">
+        <div className="grid gap-3 md:grid-cols-[1fr_200px_200px]">
           <Field
             label="服务 token"
             htmlFor="oast-token"
-            hint={oastTokenSet ? "已配置；输入新值可覆盖。" : "从 requestrepo 复制的会话 token（只存不回显）。"}
+            hint={oastTokenSet ? "已配置；输入新值可覆盖。" : "从 requestrepo 复制的会话 token，或点下方「一键申请会话」（只存不回显）。"}
           >
             <Input
               id="oast-token"
@@ -706,17 +713,17 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
               autoComplete="off"
               placeholder={oastTokenSet ? "已配置（输入新值可覆盖）" : "粘贴会话 token"}
               value={oastTokenInput}
-              disabled={!loaded || savingOast}
+              disabled={!loaded || savingOast || provisioningOast}
               onChange={(e) => setOastTokenInput(e.target.value)}
             />
           </Field>
-          <Field label="服务域名" htmlFor="oast-domain" hint="默认 requestrepo.com。">
+          <Field label="服务域名" htmlFor="oast-domain" hint="默认 requestrepo.com（支持自建域名）。">
             <Input
               id="oast-domain"
               autoComplete="off"
               placeholder="requestrepo.com"
               value={oastDomain}
-              disabled={!loaded || savingOast}
+              disabled={!loaded || savingOast || provisioningOast}
               onChange={(e) => setOastDomain(e.target.value)}
             />
           </Field>
@@ -730,26 +737,57 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
               autoComplete="off"
               placeholder="oast.fun"
               value={oastNucleiServer}
-              disabled={!loaded || savingOast}
+              disabled={!loaded || savingOast || provisioningOast}
               onChange={(e) => setOastNucleiServer(e.target.value)}
             />
           </Field>
-          <div className="flex items-end">
-            <Button type="button" onClick={saveOast} disabled={!loaded || savingOast}>
-              保存
-            </Button>
-          </div>
-          <div className="flex items-end">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={clearOastToken}
-              disabled={!loaded || savingOast || !oastTokenSet}
-            >
-              清除 token
-            </Button>
-          </div>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" onClick={saveOast} disabled={!loaded || savingOast || provisioningOast}>
+            保存
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={provisionOastSession}
+            disabled={!loaded || savingOast || provisioningOast || testingOast}
+          >
+            {provisioningOast ? "申请中…" : "一键申请会话"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={testOast}
+            disabled={!loaded || savingOast || provisioningOast || testingOast || (!oastTokenSet && !oastTokenInput.trim())}
+          >
+            {testingOast ? "测试中…" : "测试连接"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={clearOastToken}
+            disabled={!loaded || savingOast || provisioningOast || !oastTokenSet}
+          >
+            清除 token
+          </Button>
+          {oastSubdomain && (
+            <Badge variant="outline" className="font-mono text-xs">
+              *.{oastSubdomain}.{oastDomain.trim() || "requestrepo.com"}
+              {oastTokenExpiresAt ? ` · 至 ${oastTokenExpiresAt.slice(0, 10)}` : ""}
+            </Badge>
+          )}
+        </div>
+        {oastTestMsg && (
+          <p
+            className={
+              oastTestMsg.ok
+                ? "text-xs text-emerald-600 dark:text-emerald-400"
+                : "text-xs text-destructive"
+            }
+          >
+            {oastTestMsg.text}
+          </p>
+        )}
       </SubBlock>
 
       <SubBlock title="潜行模式（噪声档位）" icon={<EyeOffIcon className="size-4 text-muted-foreground" />}>

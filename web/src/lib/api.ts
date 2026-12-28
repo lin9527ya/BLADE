@@ -2259,6 +2259,29 @@ export const api = {
     brave_search_api_key?: string;
     tavily_search_api_key?: string;
   }) => post<WebSearchTestResult>(`/settings/web-search/test`, patch),
+  testOAST: (patch?: { oast_token?: string; oast_domain?: string }) =>
+    post<{
+      ok: boolean;
+      subdomain?: string;
+      domain: string;
+      callback_base?: string;
+      expires_at?: string;
+      request_count?: number;
+      elapsed_ms?: number;
+      error?: string;
+    }>(`/settings/oast/test`, patch ?? {}),
+  provisionOASTSession: (patch?: { oast_domain?: string; enable?: boolean }) =>
+    post<{
+      ok: boolean;
+      subdomain?: string;
+      domain: string;
+      callback_base?: string;
+      url?: string;
+      email?: string;
+      expires_at?: string;
+      error?: string;
+      settings?: Settings;
+    }>(`/settings/oast/provision`, patch ?? {}),
   searxngStatus: () => get<SearxngStatus>(`/settings/searxng`),
   saveSearxngConfig: (cfg: SearxngManagedConfig) => put<SearxngStatus>(`/settings/searxng`, cfg),
   installSearxng: (reinstall = false) => post<SearxngStatus>(`/settings/searxng/install`, { reinstall }),

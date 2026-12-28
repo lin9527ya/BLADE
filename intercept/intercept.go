@@ -141,14 +141,32 @@ type Interceptor struct {
 	reviewer     Reviewer // nil = LLM fallback judge not wired
 
 	// RoE scope gate (see scope.go): per-task scope rows with a small TTL cache.
-	scopeMu    sync.Mutex
-	scopeCache map[int64]scopeCacheEntry
+	scopeMu         sync.Mutex
+	scopeCache      map[int64]scopeCacheEntry
+	oastHostAllowed func(host string) bool // optional: exempt BLADE-controlled OAST callback hosts from RoE out-of-scope blocking
 
 	// actionCache 把自定义工具 key 映射到「是否动作类 + 执行规格里的目标面」。
 	// 读类工具不能被停机开关误伤，而自定义工具的输入形状不由平台定义——只能回查
 	// tools 表（kind=command/script/http 才算动作类），这里缓存 60 秒。
 	actionMu    sync.Mutex
 	actionCache map[string]actionCacheEntry
+}
+
+// SetOASTHostChecker registers an optional predicate identifying BLADE-controlled
+// OAST callback hosts (e.g., the configured requestrepo subdomain or an active
+// interactsh fallback host) so blind SSRF/XXE/RCE payloads carrying those
+// callback URLs are not falsely blocked as out-of-scope targets.
+func (i *Interceptor) SetOASTHostChecker(fn func(host string) bool) {
+	i.mu.Lock()
+	i.oastHostAllowed = fn
+	i.mu.Unlock()
+}
+
+func (i *Interceptor) isOASTCallbackHost(host string) bool {
+	i.mu.RLock()
+	fn := i.oastHostAllowed
+	i.mu.RUnlock()
+	return fn != nil && fn(host)
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.

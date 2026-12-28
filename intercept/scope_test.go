@@ -655,3 +655,60 @@ func TestScopeGateRecordsViolation(t *testing.T) {
 		t.Fatalf("mode=off added violation rows: %+v", rows)
 	}
 }
+
+func TestOASTHostCheckerExemptsOnlyConfiguredCallbacks(t *testing.T) {
+	i := New(nil)
+	if i.isOASTCallbackHost("myroom.requestrepo.com") {
+		t.Fatal("nil checker must not exempt any host")
+	}
+	i.SetOASTHostChecker(func(host string) bool {
+		h := strings.ToLower(strings.TrimSuffix(host, "."))
+		return h == "myroom.requestrepo.com" || strings.HasSuffix(h, ".myroom.requestrepo.com")
+	})
+	if !i.isOASTCallbackHost("myroom.requestrepo.com") || !i.isOASTCallbackHost("tok123.myroom.requestrepo.com") {
+		t.Fatal("configured OAST callback host should be exempted")
+	}
+	if i.isOASTCallbackHost("otherroom.requestrepo.com") {
+		t.Fatal("unrelated requestrepo subdomain must NOT be exempted")
+	}
+
+	// If Postgres is available, also verify end-to-end CheckScope with SSRF payload carrying OAST callback URL.
+	dsn, _, err := db.DSN()
+	if err != nil {
+		return
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+
+	t.Setenv("BLADE_SCOPE_ENFORCEMENT", "")
+	defer setSetting(t, d, SettingScopeMode, "deny")()
+	defer setSetting(t, d, SettingScopeHours, "")()
+	i = New(d)
+	i.SetOASTHostChecker(func(host string) bool {
+		h := strings.ToLower(strings.TrimSuffix(host, "."))
+		return h == "myroom.requestrepo.com" || strings.HasSuffix(h, ".myroom.requestrepo.com")
+	})
+	task, err := d.CreateTaskWithOptions("oast-scope-exempt", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	defer d.DeleteTask(task.ID)
+	if _, err := d.Assets().AddAgentScope(task.ID, "root_domain", "inscope.com", "test", "manual"); err != nil {
+		t.Fatalf("add scope: %v", err)
+	}
+	i.InvalidateTaskScope(task.ID)
+
+	// In-scope target + authorized OAST callback URL -> allowed.
+	ssrfCmd := json.RawMessage(`{"command":"curl -s 'https://api.inscope.com/fetch?url=http://myroom.requestrepo.com/a1b2c3d4e5'"}`)
+	if dec, hit := i.CheckScope(context.Background(), task.ID, "Bash", ssrfCmd); hit {
+		t.Fatalf("in-scope request carrying authorized OAST callback should be allowed: %+v", dec)
+	}
+	// In-scope target + unrelated requestrepo subdomain -> still denied.
+	badOASTCmd := json.RawMessage(`{"command":"curl -s 'https://api.inscope.com/fetch?url=http://otherroom.requestrepo.com/a1b2c3d4e5'"}`)
+	if dec, hit := i.CheckScope(context.Background(), task.ID, "Bash", badOASTCmd); !hit || dec.Action != "deny" {
+		t.Fatalf("unrelated requestrepo subdomain must still be denied: hit=%v dec=%+v", hit, dec)
+	}
+}

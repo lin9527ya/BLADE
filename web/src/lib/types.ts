@@ -2494,6 +2494,8 @@ export interface Settings {
   credential_plaintext_fidelity?: boolean;
   oast_enabled: boolean; // 带外确认（OAST）总开关，默认关闭
   oast_token_set: boolean; // OAST 服务 token 是否已配置（值不回显）
+  oast_subdomain?: string; // 从 JWT 解码出的回调子域（只读，不含 token）
+  oast_token_expires_at?: string; // 从 JWT 解码出的会话过期时间（RFC3339，只读）
   oast_token?: string; // 只写：仅在 PUT 时用于保存/清除 token
   oast_domain: string; // OAST 服务域名（默认 requestrepo.com）
   oast_nuclei_server: string; // nuclei 使用的 interactsh 服务器（默认 oast.fun）

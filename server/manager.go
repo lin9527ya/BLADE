@@ -991,6 +991,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	agent.OASTProxyFunc = m.EgressProxy
+	if m.interceptor != nil {
+		m.interceptor.SetOASTHostChecker(agent.OASTAllowedCallbackHost)
+	}
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()

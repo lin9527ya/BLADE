@@ -174,6 +174,11 @@ export function useSettingsState(initialSection?: SectionId) {
   const [savingPlannerAutoContextReset, setSavingPlannerAutoContextReset] = React.useState(false);
   const [oastEnabled, setOastEnabled] = useSettingsField(drafts, "oastEnabled", ["oast_enabled"], false);
   const [oastTokenSet, setOastTokenSet] = React.useState(false);
+  const [oastSubdomain, setOastSubdomain] = React.useState("");
+  const [oastTokenExpiresAt, setOastTokenExpiresAt] = React.useState("");
+  const [testingOast, setTestingOast] = React.useState(false);
+  const [provisioningOast, setProvisioningOast] = React.useState(false);
+  const [oastTestMsg, setOastTestMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
   const [oastTokenInput, setOastTokenInput] = useSettingsField(drafts, "oastTokenInput", ["oast_token"], "", true);
   const [oastDomain, setOastDomain] = useSettingsField(drafts, "oastDomain", ["oast_domain"], "requestrepo.com");
   const [oastNucleiServer, setOastNucleiServer] = useSettingsField(
@@ -472,7 +477,11 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("stagnationAutoConclude", !!s.stagnation_auto_conclude, ticket);
       drafts.applyField("plannerAutoContextReset", s.planner_auto_context_reset !== false, ticket);
       drafts.applyField("oastEnabled", !!s.oast_enabled, ticket);
-      if (applyReadonly) setOastTokenSet(!!s.oast_token_set);
+      if (applyReadonly) {
+        setOastTokenSet(!!s.oast_token_set);
+        setOastSubdomain(s.oast_subdomain || "");
+        setOastTokenExpiresAt(s.oast_token_expires_at || "");
+      }
       drafts.applyField("oastDomain", s.oast_domain || "requestrepo.com", ticket);
       drafts.applyField("oastNucleiServer", s.oast_nuclei_server || "oast.fun", ticket);
       drafts.applyField("noiseLevel", s.opsec_noise_level === "quiet" ? "quiet" : "normal", ticket);
@@ -1327,11 +1336,73 @@ export function useSettingsState(initialSection?: SectionId) {
   const clearOastToken = () => {
     setSavingOast(true);
     saveSettings({ oast_token: "" })
-      .then((s) => {
+      .then(() => {
+        setOastTestMsg(null);
         toast.success("已清除 OAST token");
       })
       .catch((e) => toast.error(`清除失败：${(e as Error).message}`))
       .finally(() => setSavingOast(false));
+  };
+
+  const testOast = () => {
+    setTestingOast(true);
+    setOastTestMsg(null);
+    const patch: { oast_token?: string; oast_domain?: string } = {
+      oast_domain: oastDomain.trim() || "requestrepo.com",
+    };
+    if (oastTokenInput.trim()) patch.oast_token = oastTokenInput.trim();
+    api
+      .testOAST(patch)
+      .then((res) => {
+        if (res.ok) {
+          const text = `连接成功：${res.callback_base || res.domain}（最近 ${res.request_count ?? 0} 条记录，${res.elapsed_ms ?? 0}ms${res.expires_at ? `，有效期至 ${res.expires_at.slice(0, 10)}` : ""}）`;
+          setOastTestMsg({ ok: true, text });
+          toast.success(text);
+        } else {
+          const text = res.error || "连接失败";
+          setOastTestMsg({ ok: false, text });
+          toast.error(`OAST 测试失败：${text}`);
+        }
+      })
+      .catch((e) => {
+        const text = (e as Error).message || "请求失败";
+        setOastTestMsg({ ok: false, text });
+        toast.error(`OAST 测试失败：${text}`);
+      })
+      .finally(() => setTestingOast(false));
+  };
+
+  const provisionOastSession = () => {
+    setProvisioningOast(true);
+    setOastTestMsg(null);
+    api
+      .provisionOASTSession({ oast_domain: oastDomain.trim() || "requestrepo.com", enable: true })
+      .then((res) => {
+        if (!res.ok) {
+          const text = res.error || "申请会话失败";
+          setOastTestMsg({ ok: false, text });
+          toast.error(text);
+          return;
+        }
+        if (res.settings) {
+          apply(res.settings, drafts.read());
+          setOastEnabled(!!res.settings.oast_enabled);
+          setOastTokenSet(!!res.settings.oast_token_set);
+          setOastSubdomain(res.settings.oast_subdomain || res.subdomain || "");
+          setOastTokenExpiresAt(res.settings.oast_token_expires_at || res.expires_at || "");
+          if (res.settings.oast_domain) setOastDomain(res.settings.oast_domain);
+        }
+        setOastTokenInput("");
+        const text = `已申请并启用新会话：*.${res.callback_base || `${res.subdomain}.${res.domain}`}${res.expires_at ? `（有效期至 ${res.expires_at.slice(0, 10)}）` : ""}`;
+        setOastTestMsg({ ok: true, text });
+        toast.success(text);
+      })
+      .catch((e) => {
+        const text = (e as Error).message || "申请会话失败";
+        setOastTestMsg({ ok: false, text });
+        toast.error(`申请 requestrepo 会话失败：${text}`);
+      })
+      .finally(() => setProvisioningOast(false));
   };
 
   const toggleInjectWorker = (v: boolean) => {
@@ -1806,6 +1877,13 @@ export function useSettingsState(initialSection?: SectionId) {
     togglePlannerAutoContextReset,
     oastEnabled,
     oastTokenSet,
+    oastSubdomain,
+    oastTokenExpiresAt,
+    testingOast,
+    provisioningOast,
+    oastTestMsg,
+    testOast,
+    provisionOastSession,
     noiseLevel,
     saveNoiseLevel,
     evidenceVerify,

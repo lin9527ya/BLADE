@@ -47,11 +47,41 @@ var (
 	oastSessionMu   sync.Mutex
 	oastSessions    = map[int64][]*interactshSession{}
 	oastRRDownUntil time.Time
+	oastRRLastErr   string
 
 	oastTokenMu    sync.Mutex
 	oastTaskTokens = map[string]map[string]string{} // scopeKey -> token -> local label
 	oastFileSaveMu sync.Mutex
 )
+
+// ResetOASTBackoff clears any temporary requestrepo cooldown window.
+// Call this when OAST settings (enabled/token/domain) are updated.
+func ResetOASTBackoff() {
+	oastSessionMu.Lock()
+	oastRRDownUntil = time.Time{}
+	oastRRLastErr = ""
+	oastSessionMu.Unlock()
+}
+
+func oastRRCooldownState() (bool, string) {
+	oastSessionMu.Lock()
+	until := oastRRDownUntil
+	lastErr := oastRRLastErr
+	oastSessionMu.Unlock()
+	if !until.IsZero() && time.Now().Before(until) {
+		return true, lastErr
+	}
+	return false, ""
+}
+
+func markOASTRRDown(d time.Duration, err error) {
+	oastSessionMu.Lock()
+	oastRRDownUntil = time.Now().Add(d)
+	if err != nil {
+		oastRRLastErr = err.Error()
+	}
+	oastSessionMu.Unlock()
+}
 
 func oastEnabled() bool {
 	if OASTConfig == nil {
@@ -59,6 +89,66 @@ func oastEnabled() bool {
 	}
 	_, _, ok := OASTConfig()
 	return ok
+}
+
+// normalizeOASTDomain strips scheme/path/trailing dots so users can paste either
+// "requestrepo.com" or "https://requestrepo.com/".
+func normalizeOASTDomain(raw string) string {
+	d := strings.TrimSpace(raw)
+	if d == "" {
+		return "requestrepo.com"
+	}
+	lower := strings.ToLower(d)
+	switch {
+	case strings.HasPrefix(lower, "https://"):
+		d = d[len("https://"):]
+	case strings.HasPrefix(lower, "http://"):
+		d = d[len("http://"):]
+	}
+	if i := strings.IndexByte(d, '/'); i >= 0 {
+		d = d[:i]
+	}
+	d = strings.TrimSuffix(strings.TrimSpace(d), ".")
+	if d == "" {
+		return "requestrepo.com"
+	}
+	return strings.ToLower(d)
+}
+
+// OASTAllowedCallbackHost reports whether host is a BLADE-controlled OAST
+// callback hostname (either the configured requestrepo session's exact
+// subdomain / nested subdomain, or an active interactsh fallback session host).
+// It never wildcards third-party subdomains on requestrepo.com.
+func OASTAllowedCallbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if i := strings.LastIndexByte(h, ':'); i > 0 && !strings.Contains(h, "]") {
+		h = h[:i]
+	}
+	if token, domain, ok := oastCfg(); ok {
+		if sub, _, parsed := OASTParseToken(token); parsed && sub != "" {
+			base := strings.ToLower(sub + "." + domain)
+			if h == base || strings.HasSuffix(h, "."+base) {
+				return true
+			}
+		}
+	}
+	oastSessionMu.Lock()
+	defer oastSessionMu.Unlock()
+	for _, list := range oastSessions {
+		for _, s := range list {
+			if s == nil || s.Host == "" || s.CorrelationID == "" {
+				continue
+			}
+			sh := strings.ToLower(s.Host)
+			if strings.HasSuffix(h, "."+sh) && strings.Contains(h, strings.ToLower(s.CorrelationID)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // interactshSessionFor 返回本任务的 interactsh 会话；没有就按服务器列表注册一个。
@@ -89,10 +179,13 @@ func (t *ToolSet) interactshSessionFor(ctx context.Context) (*interactshSession,
 	return nil, lastErr
 }
 
-func (t *ToolSet) pollInteractsh(ctx context.Context) ([]oastRequest, error) {
+func (t *ToolSet) pollInteractsh(ctx context.Context) ([]oastRequest, bool, error) {
 	oastSessionMu.Lock()
 	list := append([]*interactshSession(nil), oastSessions[t.taskID]...)
 	oastSessionMu.Unlock()
+	if len(list) == 0 {
+		return nil, false, nil
+	}
 	var out []oastRequest
 	var lastErr error
 	for _, s := range list {
@@ -103,13 +196,24 @@ func (t *ToolSet) pollInteractsh(ctx context.Context) ([]oastRequest, error) {
 		}
 		out = append(out, items...)
 	}
-	return out, lastErr
+	return out, true, lastErr
 }
 
-// OASTBaseURL 是 requestrepo 的 API 入口。变量而非常量：测试用 httptest 覆盖它。
-var OASTBaseURL = "https://requestrepo.com"
+const defaultOASTBaseURL = "https://requestrepo.com"
+
+// OASTBaseURL 是 requestrepo 的默认 API 入口。变量而非常量：测试用 httptest 覆盖它。
+// 当测试将其改为非默认值时优先生效；生产环境会根据设置的 oast_domain 自动拼接 https://<domain>。
+var OASTBaseURL = defaultOASTBaseURL
 
 const oastHTTPTimeout = 12 * time.Second
+
+func oastAPIBaseURL(domain string) string {
+	override := strings.TrimRight(strings.TrimSpace(OASTBaseURL), "/")
+	if override != "" && override != defaultOASTBaseURL {
+		return override
+	}
+	return "https://" + normalizeOASTDomain(domain)
+}
 
 func oastCfg() (string, string, bool) {
 	if OASTConfig == nil {
@@ -119,10 +223,7 @@ func oastCfg() (string, string, bool) {
 	if !ok || strings.TrimSpace(token) == "" {
 		return "", "", false
 	}
-	if strings.TrimSpace(domain) == "" {
-		domain = "requestrepo.com"
-	}
-	return strings.TrimSpace(token), strings.TrimSpace(domain), true
+	return strings.TrimSpace(token), normalizeOASTDomain(domain), true
 }
 
 // oastMarker 是旧版任务的回调兼容前缀（仅用于存量任务迁移期匹配；新签发不再放入 URL）。
@@ -256,19 +357,38 @@ func (t *ToolSet) oastMint() actool.CoreTool {
 				localNote = fmt.Sprintf("（本地标签: %s，不出现在外发 URL 中）", label)
 			}
 			token, domain, rrOK := oastCfg()
+			inCooldown, cooldownErr := oastRRCooldownState()
 			// requestrepo 可用且近 5 分钟没失败过 → 优先它；否则回退 interactsh。
-			if rrOK && time.Now().After(oastRRDownUntil) {
-				if sub := oastSubdomain(token); sub != "" {
-					callback := fmt.Sprintf("http://%s.%s/%s", sub, domain, tok)
-					return actool.Text(fmt.Sprintf("callback url: %s（requestrepo）%s\n把它放进 payload；目标执行后调 oast_poll 取命中记录。", callback, localNote)), nil
+			if rrOK && !inCooldown {
+				sub, exp, parsed := OASTParseToken(token)
+				if !parsed || sub == "" {
+					return actool.Errorf("oast_mint: 已配置的 requestrepo token 格式无效（无法从 JWT 解析 subdomain），请在系统设置 → 带外确认（OAST）重新申请或粘贴有效会话 token"), nil
 				}
+				if exp > 0 && time.Now().Unix() > exp {
+					return actool.Errorf(fmt.Sprintf("oast_mint: 已配置的 requestrepo 会话 token 已过期（exp=%s），请在系统设置 → 带外确认（OAST）重新申请会话", time.Unix(exp, 0).UTC().Format(time.RFC3339))), nil
+				}
+				httpURL := fmt.Sprintf("http://%s.%s/%s", sub, domain, tok)
+				dnsDomain := fmt.Sprintf("%s.%s.%s", tok, sub, domain)
+				return actool.Text(fmt.Sprintf(
+					"callback url: %s（requestrepo）%s\ndns callback: %s（用于 DNS 外带 / nslookup / dig / XXE / Log4j 等盲打；HTTP 与 HTTPS 均可回调）\n把它放进 payload；目标执行后调 oast_poll 取命中记录。",
+					httpURL, localNote, dnsDomain,
+				)), nil
 			}
 			session, err := t.interactshSessionFor(ctx)
 			if err != nil {
-				return actool.Errorf("oast_mint: requestrepo 不可用，interactsh 回退也失败：" + err.Error()), nil
+				extra := ""
+				if cooldownErr != "" {
+					extra = "（requestrepo 最近错误：" + cooldownErr + "）"
+				}
+				return actool.Errorf("oast_mint: requestrepo 不可用" + extra + "，interactsh 回退也失败：" + err.Error()), nil
 			}
-			callback := fmt.Sprintf("http://%s/%s", session.URL(), tok)
-			return actool.Text(fmt.Sprintf("callback url: %s（interactsh %s）%s\n把它放进 payload；目标执行后调 oast_poll 取命中记录。", callback, session.Server, localNote)), nil
+			ishHost := session.URL()
+			callback := fmt.Sprintf("http://%s/%s", ishHost, tok)
+			dnsDomain := fmt.Sprintf("%s.%s", tok, ishHost)
+			return actool.Text(fmt.Sprintf(
+				"callback url: %s（interactsh %s）%s\ndns callback: %s\n把它放进 payload；目标执行后调 oast_poll 取命中记录。",
+				callback, session.Server, localNote, dnsDomain,
+			)), nil
 		})
 }
 
@@ -285,19 +405,30 @@ func (t *ToolSet) oastPoll() actool.CoreTool {
 			}
 			var items []oastRequest
 			var rrErr error
-			if token, _, ok := oastCfg(); ok && time.Now().After(oastRRDownUntil) {
-				got, ferr := fetchOASTRequests(ctx, token)
-				if ferr != nil {
-					oastRRDownUntil = time.Now().Add(5 * time.Minute)
-					rrErr = ferr
+			token, domain, rrOK := oastCfg()
+			inCooldown, cooldownErr := oastRRCooldownState()
+			if rrOK {
+				if inCooldown {
+					rrErr = fmt.Errorf("requestrepo 处于 5 分钟故障冷却期（上次错误：%s）", nzStr(cooldownErr, "未知错误"))
 				} else {
-					items = append(items, got...)
+					got, ferr := fetchOASTRequestsFrom(ctx, token, domain, 100)
+					if ferr != nil {
+						markOASTRRDown(5*time.Minute, ferr)
+						rrErr = ferr
+					} else {
+						items = append(items, got...)
+					}
 				}
 			}
-			ish, ierr := t.pollInteractsh(ctx)
+			ish, hadInteractsh, ierr := t.pollInteractsh(ctx)
 			items = append(items, ish...)
-			if len(items) == 0 && rrErr != nil && ierr != nil {
-				return actool.Errorf("oast_poll: requestrepo 与 interactsh 都不可用：requestrepo=" + rrErr.Error() + "; interactsh=" + ierr.Error()), nil
+			if len(items) == 0 && rrErr != nil {
+				if !hadInteractsh {
+					return actool.Errorf("oast_poll: requestrepo 拉取回调失败：" + rrErr.Error() + "（请检查设置中的 OAST token、服务域名及出口网络）"), nil
+				}
+				if ierr != nil {
+					return actool.Errorf("oast_poll: requestrepo 与 interactsh 都不可用：requestrepo=" + rrErr.Error() + "; interactsh=" + ierr.Error()), nil
+				}
 			}
 			marker := t.oastMarker()
 			tokens := t.lookupOASTTokens()
@@ -315,6 +446,7 @@ func (t *ToolSet) oastPoll() actool.CoreTool {
 				summary := oastHitSummary(it, label)
 				fact := map[string]any{
 					"summary":         summary,
+					"evidence":        oastHitEvidence(it),
 					"oast_request_id": it.ID,
 					"confidence":      "observed",
 				}
@@ -324,9 +456,12 @@ func (t *ToolSet) oastPoll() actool.CoreTool {
 				if it.Type != "" {
 					fact["kind"] = it.Type
 				}
+				if it.QueryType != "" {
+					fact["query_type"] = it.QueryType
+				}
 				for k, v := range map[string]string{
-					"method": it.Method, "path": it.Path, "url": it.URL, "domain": it.Domain,
-					"ip": it.IP, "country": it.Country, "query": it.Query,
+					"method": it.Method, "path": it.Path, "url": it.URL, "domain": strings.TrimSuffix(it.Domain, "."),
+					"ip": it.IP, "country": it.Country, "query": strings.TrimPrefix(it.Query, "?"),
 				} {
 					if strings.TrimSpace(v) != "" {
 						fact[k] = v
@@ -335,14 +470,20 @@ func (t *ToolSet) oastPoll() actool.CoreTool {
 				if it.Date > 0 {
 					fact["at"] = time.Unix(it.Date, 0).Format(time.RFC3339)
 				}
-				id, err := t.ts.AddNode(db.KindFact, fact, 0, "confirmed", t.worker, nil)
+				id, err := t.ts.AddFactGraph(fact, t.worker, nil, t.ownerNode, nil)
 				if err != nil {
-					continue
+					id, err = t.ts.AddNode(db.KindFact, fact, 0, "confirmed", t.worker, nil)
+					if err != nil {
+						continue
+					}
 				}
 				t.writes.Facts++
 				row := map[string]any{
-					"fact_id": id, "summary": fact["summary"], "ip": it.IP, "country": it.Country,
-					"path": it.Path, "url": it.URL, "method": it.Method,
+					"fact_id": id, "summary": fact["summary"], "type": it.Type, "ip": it.IP, "country": it.Country,
+					"path": it.Path, "url": it.URL, "method": it.Method, "domain": strings.TrimSuffix(it.Domain, "."),
+				}
+				if it.QueryType != "" {
+					row["query_type"] = it.QueryType
 				}
 				if label != "" {
 					row["label"] = label
@@ -358,16 +499,17 @@ func (t *ToolSet) oastPoll() actool.CoreTool {
 }
 
 type oastRequest struct {
-	ID      string `json:"_id"`
-	Type    string `json:"type"`
-	Date    int64  `json:"date"`
-	Method  string `json:"method"`
-	Path    string `json:"path"`
-	Query   string `json:"query"`
-	URL     string `json:"url"`
-	Domain  string `json:"domain"`
-	IP      string `json:"ip"`
-	Country string `json:"country"`
+	ID        string `json:"_id"`
+	Type      string `json:"type"`
+	Date      int64  `json:"date"`
+	Method    string `json:"method"`
+	Path      string `json:"path"`
+	Query     string `json:"query"`
+	URL       string `json:"url"`
+	Domain    string `json:"domain"`
+	QueryType string `json:"query_type"`
+	IP        string `json:"ip"`
+	Country   string `json:"country"`
 }
 
 func newOASTControlClient(timeout time.Duration) *http.Client {
@@ -390,9 +532,20 @@ func applyOASTControlHeaders(req *http.Request) {
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 }
 
-// fetchOASTRequests 取最近的记录（一次 50 条足够：更早的命中早已被轮询记下）。
+// fetchOASTRequests 取最近的记录（兼容旧签名，默认使用 requestrepo.com 与最新 100 条）。
 func fetchOASTRequests(ctx context.Context, token string) ([]oastRequest, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, OASTBaseURL+"/api/v2/requests?limit=50", nil)
+	return fetchOASTRequestsFrom(ctx, token, "", 100)
+}
+
+// fetchOASTRequestsFrom 通过 requestrepo v2 API 拉取最新的 last 条捕获请求。
+// 注意：requestrepo /api/v2/requests 默认按时间正序返回，必须传 last=<N> 才会取最新 N 条；
+// 传 limit=<N> 只会返回最老的 N 条，一旦累计超过 N 条就会永远漏掉新回调。
+func fetchOASTRequestsFrom(ctx context.Context, token, domain string, last int) ([]oastRequest, error) {
+	if last <= 0 {
+		last = 100
+	}
+	endpoint := fmt.Sprintf("%s/api/v2/requests?last=%d", oastAPIBaseURL(domain), last)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +558,7 @@ func fetchOASTRequests(ctx context.Context, token string) ([]oastRequest, error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		return nil, fmt.Errorf("HTTP %d：%s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var payload struct {
@@ -415,6 +568,104 @@ func fetchOASTRequests(ctx context.Context, token string) ([]oastRequest, error)
 		return nil, err
 	}
 	return payload.Requests, nil
+}
+
+// OASTTestResult reports requestrepo connectivity and token health for the settings UI.
+type OASTTestResult struct {
+	OK           bool   `json:"ok"`
+	Subdomain    string `json:"subdomain,omitempty"`
+	Domain       string `json:"domain"`
+	CallbackBase string `json:"callback_base,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	RequestCount int    `json:"request_count"`
+	ElapsedMs    int64  `json:"elapsed_ms"`
+	Error        string `json:"error,omitempty"`
+}
+
+// OASTTestConnection validates token format, JWT expiry, and live requestrepo v2 API reachability.
+func OASTTestConnection(ctx context.Context, token, domain string) OASTTestResult {
+	start := time.Now()
+	normDomain := normalizeOASTDomain(domain)
+	res := OASTTestResult{Domain: normDomain}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		res.Error = "未配置 OAST 会话 token"
+		res.ElapsedMs = time.Since(start).Milliseconds()
+		return res
+	}
+	sub, exp, parsed := OASTParseToken(token)
+	if !parsed || sub == "" {
+		res.Error = "token 格式无效（无法从 requestrepo JWT 解码出 subdomain）"
+		res.ElapsedMs = time.Since(start).Milliseconds()
+		return res
+	}
+	res.Subdomain = sub
+	res.CallbackBase = sub + "." + normDomain
+	if exp > 0 {
+		res.ExpiresAt = time.Unix(exp, 0).UTC().Format(time.RFC3339)
+		if time.Now().Unix() > exp {
+			res.Error = "会话 token 已过期（" + res.ExpiresAt + "），请重新申请新会话"
+			res.ElapsedMs = time.Since(start).Milliseconds()
+			return res
+		}
+	}
+	reqs, err := fetchOASTRequestsFrom(ctx, token, normDomain, 5)
+	res.ElapsedMs = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Error = "连接 requestrepo 失败：" + err.Error()
+		return res
+	}
+	ResetOASTBackoff()
+	res.OK = true
+	res.RequestCount = len(reqs)
+	return res
+}
+
+// OASTSession is returned by requestrepo POST /api/v2/sessions.
+type OASTSession struct {
+	Token     string `json:"token"`
+	Subdomain string `json:"subdomain"`
+	Domain    string `json:"domain"`
+	URL       string `json:"url"`
+	Email     string `json:"email"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// OASTProvisionSession creates a fresh session on the configured requestrepo server.
+func OASTProvisionSession(ctx context.Context, domain string) (OASTSession, error) {
+	endpoint := oastAPIBaseURL(domain) + "/api/v2/sessions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return OASTSession{}, err
+	}
+	applyOASTControlHeaders(req)
+	client := newOASTControlClient(oastHTTPTimeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		return OASTSession{}, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return OASTSession{}, fmt.Errorf("HTTP %d：%s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out OASTSession
+	if err := json.Unmarshal(body, &out); err != nil {
+		return OASTSession{}, fmt.Errorf("解析 requestrepo 会话响应失败：%w", err)
+	}
+	out.Token = strings.TrimSpace(out.Token)
+	if out.Token == "" {
+		return OASTSession{}, fmt.Errorf("requestrepo 未返回 token")
+	}
+	if sub, exp, ok := OASTParseToken(out.Token); ok {
+		if out.Subdomain == "" {
+			out.Subdomain = sub
+		}
+		if exp > 0 {
+			out.ExpiresAt = time.Unix(exp, 0).UTC().Format(time.RFC3339)
+		}
+	}
+	return out, nil
 }
 
 func isOASTAlnumByte(b byte) bool {
@@ -495,16 +746,37 @@ func oastHitSummary(it oastRequest, label string) string {
 		tagNote = fmt.Sprintf(" [tag: %s]", label)
 	}
 	if it.Type == "dns" {
-		return fmt.Sprintf("OAST 回连（DNS）%s：%s 解析请求，来自 %s（%s）", tagNote, it.Domain, it.IP, it.Country)
+		kind := "DNS"
+		if qt := strings.ToUpper(strings.TrimSpace(it.QueryType)); qt != "" {
+			kind = "DNS " + qt
+		}
+		dom := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(it.Domain)), ".")
+		return fmt.Sprintf("OAST 回连（%s）%s：%s 解析请求，来自 %s（%s）", kind, tagNote, dom, it.IP, it.Country)
 	}
 	target := it.Path
-	if it.Query != "" {
-		target += "?" + it.Query
+	if q := strings.TrimPrefix(strings.TrimSpace(it.Query), "?"); q != "" {
+		target += "?" + q
 	}
 	if target == "" {
 		target = it.URL
 	}
 	return fmt.Sprintf("OAST 回连（%s %s）%s：来自 %s（%s）", strings.ToUpper(nzStr(it.Method, "GET")), target, tagNote, it.IP, it.Country)
+}
+
+func oastHitEvidence(it oastRequest) string {
+	if it.Type == "dns" {
+		qt := strings.ToUpper(nzStr(it.QueryType, "DNS"))
+		dom := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(it.Domain)), ".")
+		return fmt.Sprintf("oast_callback id=%s type=dns query_type=%s domain=%s ip=%s", it.ID, qt, dom, it.IP)
+	}
+	target := it.Path
+	if q := strings.TrimPrefix(strings.TrimSpace(it.Query), "?"); q != "" {
+		target += "?" + q
+	}
+	if target == "" {
+		target = it.URL
+	}
+	return fmt.Sprintf("oast_callback id=%s type=%s %s %s ip=%s", it.ID, nzStr(it.Type, "http"), strings.ToUpper(nzStr(it.Method, "GET")), target, it.IP)
 }
 
 // knownOASTRequestIDs 已登记的回调请求 id（去重：同一次回调不重复记事实）。
@@ -526,24 +798,30 @@ func (t *ToolSet) knownOASTRequestIDs() map[string]bool {
 	return out
 }
 
-// oastSubdomain 从 requestrepo 的会话 token（JWT）里取子域。**只解码不验签**：
-// 验签由服务端在 API 调用时做，这里只是为了拼出回调地址。
-func oastSubdomain(token string) string {
-	parts := strings.Split(token, ".")
+// OASTParseToken decodes a requestrepo JWT session token without verifying the
+// signature (verification is performed by the requestrepo API) and returns its
+// subdomain and optional Unix expiry timestamp.
+func OASTParseToken(token string) (subdomain string, expiresAt int64, ok bool) {
+	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) < 2 {
-		return ""
+		return "", 0, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return ""
+		return "", 0, false
 	}
 	var claims struct {
 		Subdomain string `json:"subdomain"`
+		Exp       int64  `json:"exp"`
 	}
 	if json.Unmarshal(raw, &claims) != nil {
-		return ""
+		return "", 0, false
 	}
-	return strings.TrimSpace(claims.Subdomain)
+	sub := strings.TrimSpace(claims.Subdomain)
+	if sub == "" {
+		return "", claims.Exp, false
+	}
+	return sub, claims.Exp, true
 }
 
 // sanitizeOASTLabel 只保留回调用得到的字符：小写字母、数字、短横线；限长。

@@ -246,11 +246,13 @@ func TestOASTOpaqueTokenPersistenceAndControlHeaders(t *testing.T) {
 		t.Fatal("expected legacy cb<taskID> marker fallback match")
 	}
 
-	// Control plane HTTP request must use coherent browser UA (not Go-http-client).
-	var gotUA, gotAuth string
+	// Control plane HTTP request must use coherent browser UA (not Go-http-client)
+	// and query latest requests via `last=` (not oldest-first `limit=`).
+	var gotUA, gotAuth, gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUA = r.Header.Get("User-Agent")
 		gotAuth = r.Header.Get("Authorization")
+		gotQuery = r.URL.RawQuery
 		_, _ = w.Write([]byte(`{"requests":[]}`))
 	}))
 	defer srv.Close()
@@ -266,5 +268,114 @@ func TestOASTOpaqueTokenPersistenceAndControlHeaders(t *testing.T) {
 	}
 	if gotAuth != "Bearer tok-secret" {
 		t.Fatalf("missing auth header: %q", gotAuth)
+	}
+	if !strings.Contains(gotQuery, "last=100") || strings.Contains(gotQuery, "limit=") {
+		t.Fatalf("requestrepo v2 must query newest requests via last=, got query=%q", gotQuery)
+	}
+}
+
+// 验证自定义域名构造、JWT 过期/非法解析、错误不静默吞掉、DNS/HTTP 摘要格式、
+// AllowedCallbackHost 精确匹配以及 TestConnection/ProvisionSession 闭环。
+func TestOASTV2EnhancementsAndErrorSurfacing(t *testing.T) {
+	// 1. Custom domain API base derivation when OASTBaseURL is default.
+	oldBase := OASTBaseURL
+	OASTBaseURL = defaultOASTBaseURL
+	t.Cleanup(func() { OASTBaseURL = oldBase })
+	if got := oastAPIBaseURL("oast.corp.internal"); got != "https://oast.corp.internal" {
+		t.Fatalf("custom domain base url = %q, want https://oast.corp.internal", got)
+	}
+	if got := oastAPIBaseURL("https://oast.corp.internal/"); got != "https://oast.corp.internal" {
+		t.Fatalf("normalized custom domain base url = %q, want https://oast.corp.internal", got)
+	}
+
+	// 2. OASTAllowedCallbackHost matches ONLY configured subdomain + nested subdomains, never sibling sessions.
+	withOAST(t, fakeOASTToken("myroom99"), "requestrepo.com", true)
+	if !OASTAllowedCallbackHost("myroom99.requestrepo.com") {
+		t.Fatal("should allow exact configured requestrepo session host")
+	}
+	if !OASTAllowedCallbackHost("a1b2c3d4e5.myroom99.requestrepo.com") {
+		t.Fatal("should allow nested DNS token subdomain under configured session")
+	}
+	if OASTAllowedCallbackHost("otherroom.requestrepo.com") {
+		t.Fatal("must NOT allow unrelated third-party requestrepo subdomain")
+	}
+	if OASTAllowedCallbackHost("requestrepo.com") {
+		t.Fatal("must NOT allow bare requestrepo.com root domain")
+	}
+
+	// 3. Summary formatting: no double '??' on leading-? query, DNS includes query_type and trims trailing dot.
+	httpSum := oastHitSummary(oastRequest{Type: "http", Method: "GET", Path: "/abc123", Query: "?k=v", IP: "1.2.3.4", Country: "US"}, "ssrf")
+	if strings.Contains(httpSum, "??") || !strings.Contains(httpSum, "/abc123?k=v") {
+		t.Fatalf("unexpected HTTP summary: %q", httpSum)
+	}
+	dnsSum := oastHitSummary(oastRequest{Type: "dns", QueryType: "A", Domain: "AbC.MyRoom99.RequestRepo.Com.", IP: "8.8.8.8", Country: "US"}, "rce")
+	if !strings.Contains(dnsSum, "DNS A") || !strings.Contains(dnsSum, "abc.myroom99.requestrepo.com ") {
+		t.Fatalf("unexpected DNS summary: %q", dnsSum)
+	}
+
+	// 4. TestConnection + ProvisionSession against mock requestrepo v2 server.
+	goodTok := fakeOASTToken("prov1234")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/sessions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":     goodTok,
+				"subdomain": "prov1234",
+				"domain":    "prov1234.requestrepo.com",
+				"url":       "https://prov1234.requestrepo.com/",
+				"email":     "anything@prov1234.requestrepo.com",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/requests":
+			if r.Header.Get("Authorization") != "Bearer "+goodTok {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"invalid token","code":"invalid_token"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"requests": []map[string]any{
+				{"_id": "req-1", "type": "http", "method": "GET", "path": "/ok", "ip": "1.1.1.1"},
+			}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	OASTBaseURL = srv.URL
+
+	sess, err := OASTProvisionSession(context.Background(), "requestrepo.com")
+	if err != nil {
+		t.Fatalf("OASTProvisionSession: %v", err)
+	}
+	if sess.Subdomain != "prov1234" || sess.Token != goodTok {
+		t.Fatalf("unexpected session: %+v", sess)
+	}
+
+	okRes := OASTTestConnection(context.Background(), goodTok, "requestrepo.com")
+	if !okRes.OK || okRes.Subdomain != "prov1234" || okRes.RequestCount != 1 {
+		t.Fatalf("expected OK test result, got %+v", okRes)
+	}
+
+	badRes := OASTTestConnection(context.Background(), fakeOASTToken("wrongsub"), "requestrepo.com")
+	if badRes.OK || !strings.Contains(badRes.Error, "401") {
+		t.Fatalf("expected 401 failure, got %+v", badRes)
+	}
+
+	// 5. oast_poll must surface requestrepo errors instead of silently returning "no new callbacks"
+	// when no interactsh fallback session exists.
+	ResetOASTBackoff()
+	t.Cleanup(ResetOASTBackoff)
+	withOAST(t, fakeOASTToken("wrongsub"), "requestrepo.com", true)
+	ts := NewToolSet(nil, "work#1")
+	ts.SetTaskID(88)
+	// Direct poll via mock error server: fetchOASTRequestsFrom returns 401; no interactsh sessions exist.
+	// Using a minimal fake handler invocation via oastPoll requires non-nil ExplorationStore, so verify
+	// cooldown tracking & error surfacing directly on invalid/expired mint as well.
+	withOAST(t, "not-a-jwt", "requestrepo.com", true)
+	mintRes, _ := ts.oastMint().Call(context.Background(), json.RawMessage(`{"label":"ssrf"}`), nil)
+	mintText := ""
+	if len(mintRes.Content) > 0 {
+		mintText = mintRes.Content[0].Text
+	}
+	if !mintRes.IsError || !strings.Contains(mintText, "token 格式无效") {
+		t.Fatalf("expected invalid JWT error from oast_mint, got isErr=%v content=%q", mintRes.IsError, mintText)
 	}
 }

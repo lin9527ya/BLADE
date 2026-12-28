@@ -191,12 +191,19 @@ func (s *Server) settingsPayload() map[string]any {
 	if v, ok, err := s.m.pg.GetSetting(settingOASTNucleiServer); err == nil && ok && strings.TrimSpace(v) != "" {
 		oastNuclei = strings.TrimSpace(v)
 	}
+	oastSubdomain, oastExpUnix, _ := agent.OASTParseToken(oastToken)
+	oastExpiresAt := ""
+	if oastExpUnix > 0 {
+		oastExpiresAt = time.Unix(oastExpUnix, 0).UTC().Format(time.RFC3339)
+	}
 	return map[string]any{
 		"traffic_capture":                  s.m.TrafficEnabled(),
 		"agent_traffic_binding":            s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"agent_loot_exec":                  s.m.pg.GetBool(settingLootExec, false),
 		"oast_enabled":                     s.m.pg.GetBool(settingOASTEnabled, false),
 		"oast_token_set":                   strings.TrimSpace(oastToken) != "", // 只回"是否已配"，绝不回显 token
+		"oast_subdomain":                   oastSubdomain,                      // 从 JWT 解码出的非敏感回调子域（不含 token）
+		"oast_token_expires_at":            oastExpiresAt,                      // 从 JWT 解码出的过期时间（RFC3339）
 		"oast_domain":                      oastDomain,
 		"oast_nuclei_server":               oastNuclei,
 		"opsec_noise_level":                noiseLevel(s.m.pg),
@@ -1002,12 +1009,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.LootExec != nil {
 		pending[settingLootExec] = strconv.FormatBool(*req.LootExec)
 	}
+	oastChanged := false
 	if req.OastEnabled != nil {
 		pending[settingOASTEnabled] = strconv.FormatBool(*req.OastEnabled)
+		oastChanged = true
 	}
 	if req.OastToken != nil {
 		// 空串 = 清除 token（与其它只写密钥同一口径）。
 		pending[settingOASTToken] = strings.TrimSpace(*req.OastToken)
+		oastChanged = true
 	}
 	if req.OpsecNoise != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.OpsecNoise))
@@ -1018,10 +1028,23 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		pending[settingOpsecNoise] = mode
 	}
 	if req.OastDomain != nil {
-		pending[settingOASTDomain] = strings.TrimSpace(*req.OastDomain)
+		dom := strings.TrimSpace(*req.OastDomain)
+		dom = strings.TrimPrefix(strings.TrimPrefix(dom, "https://"), "http://")
+		if i := strings.IndexByte(dom, '/'); i >= 0 {
+			dom = dom[:i]
+		}
+		pending[settingOASTDomain] = strings.TrimSuffix(strings.TrimSpace(dom), ".")
+		oastChanged = true
 	}
 	if req.OastNucleiServer != nil {
 		pending[settingOASTNucleiServer] = strings.TrimSpace(*req.OastNucleiServer)
+	}
+	if oastChanged {
+		runtimeApplies = append(runtimeApplies, func() error {
+			agent.ResetOASTBackoff()
+			return nil
+		})
+		changed = true
 	}
 	if req.EvidenceVerify != nil {
 		mode := strings.ToLower(strings.TrimSpace(*req.EvidenceVerify))
@@ -1458,4 +1481,102 @@ func (s *Server) proxyRotateEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "rotation": res, "status": s.m.ClashEgressStatus()})
+}
+
+// testOAST validates the provided (or currently stored) requestrepo OAST token
+// and domain by decoding the JWT and calling GET /api/v2/requests?last=5.
+// Never echoes the token back.
+func (s *Server) testOAST(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OastToken  string `json:"oast_token"`
+		OastDomain string `json:"oast_domain"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	token := strings.TrimSpace(req.OastToken)
+	if token == "" {
+		token, _, _ = s.m.pg.GetSetting(settingOASTToken)
+		token = strings.TrimSpace(token)
+	}
+	domain := strings.TrimSpace(req.OastDomain)
+	if domain == "" {
+		domain, _, _ = s.m.pg.GetSetting(settingOASTDomain)
+		domain = strings.TrimSpace(domain)
+	}
+	res := agent.OASTTestConnection(r.Context(), token, domain)
+	writeJSON(w, 200, res)
+}
+
+// provisionOASTSession creates a new requestrepo session via POST /api/v2/sessions,
+// persists the token (without echoing it), enables OAST unless explicitly disabled,
+// resets any OAST cooldown, and invalidates cached task agents so oast_mint/oast_poll
+// become available immediately.
+func (s *Server) provisionOASTSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OastDomain string `json:"oast_domain"`
+		Enable     *bool  `json:"enable"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	domain := strings.TrimSpace(req.OastDomain)
+	if domain == "" {
+		domain, _, _ = s.m.pg.GetSetting(settingOASTDomain)
+		domain = strings.TrimSpace(domain)
+	}
+	if domain == "" {
+		domain = "requestrepo.com"
+	}
+	domain = strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://")
+	if i := strings.IndexByte(domain, '/'); i >= 0 {
+		domain = domain[:i]
+	}
+	domain = strings.TrimSuffix(strings.TrimSpace(domain), ".")
+	if domain == "" {
+		domain = "requestrepo.com"
+	}
+
+	sess, err := agent.OASTProvisionSession(r.Context(), domain)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{
+			"ok":     false,
+			"domain": domain,
+			"error":  "申请 requestrepo 会话失败：" + err.Error(),
+		})
+		return
+	}
+	enable := true
+	if req.Enable != nil {
+		enable = *req.Enable
+	}
+	pending := map[string]string{
+		settingOASTToken:  sess.Token,
+		settingOASTDomain: domain,
+	}
+	if enable {
+		pending[settingOASTEnabled] = "true"
+	}
+	if err := s.m.pg.SetSettings(pending); err != nil {
+		writeErr(w, 500, "保存新 OAST 会话失败："+err.Error())
+		return
+	}
+	agent.ResetOASTBackoff()
+	s.invalidateTaskAgents()
+	callbackBase := sess.Domain
+	if callbackBase == "" && sess.Subdomain != "" {
+		callbackBase = sess.Subdomain + "." + domain
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":            true,
+		"subdomain":     sess.Subdomain,
+		"domain":        domain,
+		"callback_base": callbackBase,
+		"url":           sess.URL,
+		"email":         sess.Email,
+		"expires_at":    sess.ExpiresAt,
+		"settings":      s.settingsPayload(),
+	})
 }

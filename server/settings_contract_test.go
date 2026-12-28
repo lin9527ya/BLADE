@@ -228,6 +228,8 @@ var settingsReadOnly = map[string]string{
 	"intel_providers":          "运行时算出各情报源（FOFA/Quake/Hunter/Shodan/crt.sh）就绪状态汇总，只读",
 	"update_token_set":         "由 update_github_token 是否为空算出",
 	"oast_token_set":           "由 oast_token 是否为空算出",
+	"oast_subdomain":           "从 oast_token JWT 解码出的回调子域名（非敏感，只读）",
+	"oast_token_expires_at":    "从 oast_token JWT 解码出的会话过期时间（RFC3339，只读）",
 	"clash_api_secret_set":     "由 clash_api_secret 是否为空算出",
 	"clash_status":             "Clash 出口切换的最近状态（节点/出口 IP/错误），只读",
 	"intel_used_today":         "今日情报用量，运行时统计",

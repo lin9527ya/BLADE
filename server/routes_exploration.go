@@ -129,6 +129,8 @@ func (s *Server) registerExplorationRoutes(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/audit/events/export", s.exportAuditEvents)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("POST /api/settings/oast/test", s.testOAST)
+	mux.HandleFunc("POST /api/settings/oast/provision", s.provisionOASTSession)
 	mux.HandleFunc("POST /api/settings/proxy/egress-ip", s.proxyEgressIPs)
 	mux.HandleFunc("GET /api/settings/proxy/clash/nodes", s.proxyClashNodes)
 	mux.HandleFunc("POST /api/settings/proxy/clash/select", s.proxyClashSelect)

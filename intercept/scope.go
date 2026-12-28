@@ -748,6 +748,9 @@ func (i *Interceptor) CheckScope(ctx context.Context, taskID int64, toolName str
 	var outside []string
 	var outsideTargets []string
 	for _, h := range hits {
+		if i.isOASTCallbackHost(h.Value) {
+			continue
+		}
 		if targetInScope(usable, h.Value) {
 			continue
 		}
