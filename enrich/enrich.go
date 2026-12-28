@@ -265,23 +265,43 @@ func (e *Engine) doDNS(id int64, host string) bool {
 	if err != nil || data == nil {
 		return false
 	}
-	ips := uniq(append(append([]string{}, data.A...), data.AAAA...))
-	// Upsert resolved IPs into the asset store.
+	var fakeIPs []string
+	realA := make([]string, 0, len(data.A))
+	for _, a := range data.A {
+		if db.IsTUNFakeIP(a) {
+			fakeIPs = append(fakeIPs, a)
+			continue
+		}
+		realA = append(realA, a)
+	}
+	realAAAA := make([]string, 0, len(data.AAAA))
+	for _, aaaa := range data.AAAA {
+		if db.IsTUNFakeIP(aaaa) {
+			fakeIPs = append(fakeIPs, aaaa)
+			continue
+		}
+		realAAAA = append(realAAAA, aaaa)
+	}
+	if len(fakeIPs) > 0 && len(realA) == 0 && len(realAAAA) == 0 {
+		log.Printf("[enrich] DNS 解析返回本机 TUN fake-ip (%s -> %s)，已忽略假 IP 入库", host, strings.Join(uniq(fakeIPs), ","))
+	}
+	ips := uniq(append(append([]string{}, realA...), realAAAA...))
+	// Upsert resolved real IPs into the asset store.
 	for _, ip := range ips {
 		_, _ = e.as.UpsertIP(db.UpsertIPReq{
 			IP:           ip,
 			BoundDomains: []string{host},
 		})
 	}
-	// Record A records as subdomains if host looks like a subdomain.
-	for _, a := range data.A {
+	// Record real A/AAAA records as subdomains if host looks like a subdomain.
+	for _, a := range realA {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "A",
 			RecordValue: []string{a},
 		})
 	}
-	for _, aaaa := range data.AAAA {
+	for _, aaaa := range realAAAA {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "AAAA",

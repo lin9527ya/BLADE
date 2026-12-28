@@ -113,11 +113,11 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 	}
 	switch assetType {
 	case "root_domain":
-		if d := DomainKey(domain); d != "" {
+		if d := DomainKey(domain); d != "" && !IsTUNFakeIP(d) {
 			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "root_domain", Domain: d})
 		}
 	case "subdomain":
-		if d := DomainKey(domain); d != "" {
+		if d := DomainKey(domain); d != "" && !IsTUNFakeIP(d) {
 			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: d})
 		}
 	case "service", "endpoint":
@@ -126,8 +126,14 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 			host, _, _ = parseURL(normalizeURL(rawURL))
 		}
 		host = DomainKey(host)
+		if host != "" && IsTUNFakeIP(host) {
+			return nil
+		}
 		if host != "" && net.ParseIP(host) == nil {
 			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: host})
+		}
+		if IsTUNFakeIP(ip) {
+			return nil
 		}
 		// IP-literal host or no host → fall back to ip scope if we have one.
 		edge, err := s.isCNAMEEdgeIP(taskID, ip)
@@ -141,6 +147,9 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "ip", Net: c})
 		}
 	case "ip":
+		if IsTUNFakeIP(ip) {
+			return nil
+		}
 		edge, err := s.isCNAMEEdgeIP(taskID, ip)
 		if err != nil {
 			return err

@@ -241,6 +241,21 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			var warnings []string
+			seenFakeIPWarn := map[string]bool{}
+			addFakeIPWarning := func(fakeIPs ...string) {
+				for _, ip := range fakeIPs {
+					ip = strings.TrimSpace(ip)
+					if ip == "" || seenFakeIPWarn[ip] {
+						continue
+					}
+					seenFakeIPWarn[ip] = true
+					warnings = append(warnings, fmt.Sprintf(
+						"检测到 %s 属于本机 TUN fake-ip 网段（198.18.0.0/15，Clash/Mihomo 虚拟占位地址），已自动剥离假 IP 并保留域名/服务本身；请勿按本地 DNS 判断子域存活或扫描该 IP，真实解析/存活请走代理 HTTP/TLS 探活或 DoH",
+						ip,
+					))
+				}
+			}
 
 			// 「新增」口径：writes.Assets 只统计本次**真正新建**的资产，重复登记旧资产
 			// 不再把一条空转意图从 no_output 抬成 done。存在性在写入前按自然键批量查
@@ -323,6 +338,10 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					})
 
 				case "subdomain":
+					_, stripped := db.FilterFakeIPRecordValues(item.RecordValue)
+					if len(stripped) > 0 {
+						addFakeIPWarning(stripped...)
+					}
 					id, err = t.as.UpsertSubdomain(db.UpsertSubdomainReq{
 						Domain:      item.Domain,
 						RecordType:  item.RecordType,
@@ -350,6 +369,10 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						if svcIP == "" {
 							svcIP = item.IP
 						}
+						if db.IsTUNFakeIP(svcIP) {
+							addFakeIPWarning(svcIP)
+							svcIP = ""
+						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
 							Technologies:  item.Technologies,
@@ -362,9 +385,14 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 							TaskID:        taskID,
 						})
 					} else {
+						otherIP := item.IP
+						if item.Domain != "" && db.IsTUNFakeIP(otherIP) {
+							addFakeIPWarning(otherIP)
+							otherIP = ""
+						}
 						id, err = t.as.UpsertOtherService(db.UpsertOtherServiceReq{
 							Domain:      item.Domain,
-							IP:          item.IP,
+							IP:          otherIP,
 							Port:        item.Port,
 							ServiceName: item.ServiceName,
 							Auth:        item.Auth,
@@ -373,11 +401,19 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 
 				case "endpoint":
+					epIP := item.ServiceIP
+					if epIP == "" {
+						epIP = item.IP
+					}
+					if db.IsTUNFakeIP(epIP) {
+						addFakeIPWarning(epIP)
+						epIP = ""
+					}
 					id, err = t.as.UpsertEndpoint(db.UpsertEndpointReq{
 						URL:    item.URL,
 						Method: item.Method,
 						Params: item.Params,
-						IP:     item.ServiceIP,
+						IP:     epIP,
 						TaskID: taskID,
 					})
 
@@ -431,6 +467,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					if svcIP == "" {
 						svcIP = item.IP
 					}
+					if db.IsTUNFakeIP(svcIP) {
+						svcIP = ""
+					}
 					skipAutoScope := false
 					if typ == "ip" {
 						if ip := net.ParseIP(strings.TrimSpace(item.IP)); ip != nil && cnameEdgeIPs[ip.String()] {
@@ -471,10 +510,14 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					t.notifyWorkers()
 				}
 			}
-			return jsonResult(map[string]any{
+			resp := map[string]any{
 				"results": results,
 				"errors":  errs,
-			})
+			}
+			if len(warnings) > 0 {
+				resp["warnings"] = warnings
+			}
+			return jsonResult(resp)
 		},
 	)
 }

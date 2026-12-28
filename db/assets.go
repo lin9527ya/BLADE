@@ -368,6 +368,9 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	if IsTUNFakeIP(req.IP) {
+		return 0, FakeIPRejectionError(req.IP)
+	}
 	if s.tx == nil {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertIP(req)
@@ -429,7 +432,7 @@ RETURNING id`, req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs)
 
 // AppendIPPort appends a {port, service} entry to an existing IP asset's open_ports.
 func (s *AssetStore) AppendIPPort(ipStr string, port int, serviceName string) error {
-	if ipStr == "" || port == 0 {
+	if ipStr == "" || port == 0 || IsTUNFakeIP(ipStr) {
 		return nil
 	}
 	entry, _ := json.Marshal(map[string]any{"port": port, "service": serviceName})
@@ -450,7 +453,7 @@ WHERE type = 'ip' AND ip = $2`, string(entry), ipStr)
 
 // AppendIPBoundDomain appends a domain to an existing IP asset's bound_domains.
 func (s *AssetStore) AppendIPBoundDomain(ipStr, domain string) error {
-	if ipStr == "" || domain == "" {
+	if ipStr == "" || domain == "" || IsTUNFakeIP(ipStr) {
 		return nil
 	}
 	_, err := s.db.Exec(`
@@ -481,6 +484,9 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	if domain == "" {
 		return 0, fmt.Errorf("domain is required")
 	}
+	if IsTUNFakeIP(domain) {
+		return 0, FakeIPRejectionError(domain)
+	}
 	if net.ParseIP(domain) == nil && SanitizeHostname(domain) != domain {
 		return 0, fmt.Errorf("invalid domain %q：只填主机名/域名，不要带路径、说明文字或中文标点", req.Domain)
 	}
@@ -507,14 +513,21 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 		TaskID: req.TaskID,
 	})
 
-	// side effect 2: if A/AAAA record, upsert each IP + bind domain.
+	// 过滤本机 TUN fake-ip（198.18.0.0/15），保留子域本身，不把虚拟占位 IP 写入 record_value / ip / assets(type=ip)。
+	recordType := req.RecordType
+	recordValues, strippedFakeIPs := FilterFakeIPRecordValues(req.RecordValue)
+	if len(strippedFakeIPs) > 0 && len(recordValues) == 0 && (strings.EqualFold(recordType, "A") || strings.EqualFold(recordType, "AAAA")) {
+		recordType = ""
+	}
+
+	// side effect 2: if A/AAAA record, upsert each real IP + bind domain.
 	// RecordValue is []string; each element may itself be comma-separated (legacy).
 	var ipStr string // first valid IP, used for the subdomain row itself
-	if req.RecordType == "A" || req.RecordType == "AAAA" {
-		for _, rv := range req.RecordValue {
+	if strings.EqualFold(recordType, "A") || strings.EqualFold(recordType, "AAAA") {
+		for _, rv := range recordValues {
 			for _, part := range strings.Split(rv, ",") {
 				candidate := strings.TrimSpace(part)
-				if candidate == "" || net.ParseIP(candidate) == nil {
+				if candidate == "" || net.ParseIP(candidate) == nil || IsTUNFakeIP(candidate) {
 					continue
 				}
 				if ipStr == "" {
@@ -551,8 +564,7 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	if ipStr != "" {
 		ipVal = ipStr
 	}
-	recordType := req.RecordType
-	recordValueArr := marshalStringArray(req.RecordValue)
+	recordValueArr := marshalStringArray(recordValues)
 
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, record_type, record_value, ip, c_segment, icp, company_id, company_source, task_ids)
@@ -716,6 +728,9 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	if IsTUNFakeIP(req.IP) {
+		req.IP = "" // 仅剥离 TUN fake-ip，保留真实域名 HTTP 服务本身
+	}
 	if s.tx == nil {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertHTTPService(req)
@@ -725,6 +740,9 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	domain, port, serviceName := parseURL(normURL)
 	if domain == "" {
 		return 0, fmt.Errorf("invalid url %q：URL 中未解析出合法主机名", req.URL)
+	}
+	if IsTUNFakeIP(domain) {
+		return 0, FakeIPRejectionError(domain)
 	}
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {
@@ -855,6 +873,15 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 	}
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
+	}
+	if IsTUNFakeIP(req.Domain) {
+		return 0, FakeIPRejectionError(req.Domain)
+	}
+	if IsTUNFakeIP(req.IP) {
+		if strings.TrimSpace(req.Domain) == "" {
+			return 0, FakeIPRejectionError(req.IP)
+		}
+		req.IP = "" // 保留真实域名服务，剥离 TUN fake-ip
 	}
 	if req.Port == 0 {
 		return 0, fmt.Errorf("port is required")
@@ -1002,6 +1029,9 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	if IsTUNFakeIP(req.IP) {
+		req.IP = "" // 仅剥离 TUN fake-ip，保留真实域名端点本身
+	}
 	if s.tx == nil {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
 			return scoped.UpsertEndpoint(req)
@@ -1012,6 +1042,9 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	domain, port, _ := parseURL(normURL)
 	if domain == "" {
 		return 0, fmt.Errorf("invalid url %q：URL 中未解析出合法主机名", req.URL)
+	}
+	if IsTUNFakeIP(domain) {
+		return 0, FakeIPRejectionError(domain)
 	}
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {

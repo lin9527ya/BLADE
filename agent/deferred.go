@@ -157,6 +157,9 @@ func deferredSystemWithDynamic(sysText string, def DeferredInfo, dynamicTail ...
 	sysText += artifactLanguageBlock()
 	// 目标侧痕迹中性化：同样是 code-owned 常驻规约，四个 agent 的统一入口在这里。
 	sysText += traceNeutralityBlock()
+	// 宿主机 TUN fake-ip 客观环境事实：仅在本机存在 198.18.0.0/15 TUN 网卡时追加一行事实，
+	// 未开 TUN 时返回空串（0 字节）；与宿主机同生命周期，不破坏跨任务静态前缀缓存。
+	sysText += tunFakeIPEnvBlock()
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	always := strings.TrimSpace(def.AlwaysSkills)
 	capabilities := strings.TrimSpace(def.CapabilityIndex)
