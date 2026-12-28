@@ -613,7 +613,7 @@ func slotPrefixWorkerSession() bool {
 const targetFirstWorkerBlock = `
 
 【目标自身行为实测优先（代码持有）】
-- **先测目标真实功能与行为，不要逃避到翻查 CVE**：直接与目标交互、抓取基线响应，梳理具体接口/参数/表单/前端 JS/API 契约（善用 api_contract、js_audit、traffic_search、http_request、session_login、auth_request、diff_responses、oast_mint/oast_poll，以及非 Web 服务协议探测与配置检查）。
+- **先测目标真实功能与行为，不要逃避到翻查 CVE**：直接与目标交互、抓取基线响应，梳理具体接口/参数/表单/前端 JS/API 契约（善用 api_contract、js_audit、已录制流量回看、http_request、session_login、auth_request、diff_responses、oast_mint/oast_poll，以及非 Web 服务协议探测与配置检查）。
 - **没有已知 CVE 是深挖的起点，不是收尾理由**：当本地 CVE 库无匹配、版本未知或只看到常见基础栈时，绝不把步数浪费在公网泛搜历史 CVE 上，立即针对目标真实输入边界、注入点、认证与越权边界（未授权/IDOR/垂直越权）、业务流程与状态机、文件/解析器行为和服务配置做差分实测。
 - **把发现的真实攻击面落入资产与线索**：探到的新 API/端点（带 method 与 params）、登录入口、角色边界、隐藏参数或异常服务行为，及时调用 insert_assets(type="endpoint"/"service") 与 record_fact(leads=...) 写回，供后续深度实测接力。`
 

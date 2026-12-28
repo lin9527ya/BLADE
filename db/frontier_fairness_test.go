@@ -65,7 +65,9 @@ func TestBestFirstFocusYieldMomentumAndParkUnpark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE exploration_nodes SET created_at=now()-interval '25 minutes' WHERE id=$1`, broad); err != nil {
+	// Age broad slightly so FIFO would favor it, while keeping it below the
+	// same-tier fair-wait overdue threshold (15m) so Focus + YieldMomentum tie-breaking wins.
+	if _, err := d.Exec(`UPDATE exploration_nodes SET created_at=now()-interval '2 minutes' WHERE id=$1`, broad); err != nil {
 		t.Fatal(err)
 	}
 	fh, err := ts.AddNode(KindFoothold, map[string]any{"summary": "shell on web01"}, 0, StateLootActive, "worker", nil)

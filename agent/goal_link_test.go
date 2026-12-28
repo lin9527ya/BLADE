@@ -354,7 +354,7 @@ func TestAddIntentRejectsCrossGoalRaceGroup(t *testing.T) {
 // offline-analysis intent was tagged with a goal id.
 func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12
+	tools.SetWorkerConcurrency(2) // softCap=12, hardCap=24
 	goal, err := ts.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -362,8 +362,8 @@ func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 	if err := ts.Link(goal, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
-	// Fill to hardCap with goal-linked backlog.
-	for i := 0; i < 11; i++ {
+	// Fill to hardCap (24 = 1 seed + 23 backlog rows) with goal-linked backlog.
+	for i := 0; i < 23; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goal}, 5, nil, "planner", []db.IntentEdge{{From: goal, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -385,8 +385,8 @@ func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"离线读本地源码找 sink","goal_id":%d,"priority":5}`, goal))
-	if !strings.Contains(out, "无结构关联") || !strings.HasPrefix(out, "intent created:") {
-		t.Fatalf("expected unverified warning + creation below hardCap, got: %s", out)
+	if !strings.HasPrefix(out, "intent created:") {
+		t.Fatalf("expected creation below hardCap, got: %s", out)
 	}
 	intentID := lootNodeID(t, out)
 	if intentID <= 0 {

@@ -14,7 +14,7 @@ func TestPromptsUseEvidenceConditionedReprobe(t *testing.T) {
 		"是否重新实验由证据条件决定，不是固定复核次数",
 		"不能推广成整条路线永久封闭",
 		"真实的外部等待",
-		"重试/复核已有方向时，必须写清这次变了什么",
+		"重试/复核已有方向时，写清这次变了什么",
 		"旧结论的 limitations",
 		"同一次条件变化只值得一轮新实验",
 	} {

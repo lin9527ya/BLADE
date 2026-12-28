@@ -51,6 +51,22 @@ func TestServerAutoSeedsPlaybookValidationIntents(t *testing.T) {
 		}
 		ids = append(ids, p.ID)
 	}
+	// 自动打法验证默认关闭：关闭状态下不自动播种验证意图。
+	if created := s.seedPlaybookValidationsForTask(task); created != 0 {
+		t.Fatalf("default disabled created=%d, want 0", created)
+	}
+	// 显式开启自动打法验证后，应按已确认指纹为全部命中卡创建去重验证意图。
+	origVal, hadOrig, _ := pg.GetSetting(settingPlaybookAutoValidation)
+	t.Cleanup(func() {
+		if hadOrig {
+			_ = pg.SetSetting(settingPlaybookAutoValidation, origVal)
+		} else {
+			_, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, settingPlaybookAutoValidation)
+		}
+	})
+	if err := pg.SetSetting(settingPlaybookAutoValidation, "true"); err != nil {
+		t.Fatal(err)
+	}
 	if created := s.seedPlaybookValidationsForTask(task); created != 4 {
 		t.Fatalf("created=%d, want 4", created)
 	}

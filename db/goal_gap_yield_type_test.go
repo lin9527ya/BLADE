@@ -92,9 +92,8 @@ func TestCapabilityGoalStarvationClearedByConfirmedHighFinding(t *testing.T) {
 	}
 }
 
-// The starving-goal bonus only goes to candidates that declare a capability
-// output; an offline audit carrying goal_id stays queued without draining the
-// gap bonus.
+// Any intent explicitly linked to a starving goal gets the gentle same-tier
+// GoalGap preference without requiring a fixed produces enum.
 func TestGoalDemandBonusOnlyForCapabilityCandidates(t *testing.T) {
 	d, s := intentLeaseFixture(t)
 	goal, err := s.AddGoal(map[string]any{"text": "获取服务器权限并执行 id/whoami"}, "planner")
@@ -122,11 +121,8 @@ func TestGoalDemandBonusOnlyForCapabilityCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sig.GoalDemand[capIntent] {
-		t.Fatalf("capability-declared candidate should be demandable: %+v", sig.GoalDemand)
-	}
-	if sig.GoalDemand[infoIntent] {
-		t.Fatalf("info-only candidate must not drain goal gap: %+v", sig.GoalDemand)
+	if !sig.GoalDemand[capIntent] || !sig.GoalDemand[infoIntent] {
+		t.Fatalf("all goal-linked candidates under starving goal should get gentle GoalDemand: %+v", sig.GoalDemand)
 	}
 	if !sig.ActionableGoalGap || sig.GoalGapCount != 1 {
 		t.Fatalf("gap=%d actionable=%v", sig.GoalGapCount, sig.ActionableGoalGap)

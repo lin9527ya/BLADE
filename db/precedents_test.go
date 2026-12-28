@@ -131,12 +131,12 @@ func TestSearchPrecedentsGlobalRedactsSecrets(t *testing.T) {
 	consumer, _ := d.CreateTaskWithOptions("consumer "+tag, "goal", TaskCreateOptions{AssetScopePolicy: AssetScopePolicyTarget})
 	t.Cleanup(func() { _ = d.DeleteTask(src.ID); _ = d.DeleteTask(consumer.ID) })
 	if _, err := d.Exploration(src.ExplorationID).AddFactGraph(map[string]any{
-		"summary":  "leaked password=supersecret-" + tag,
+		"summary":  "leaked-" + tag + " password=supersecret-" + tag,
 		"evidence": "Authorization: Bearer abc123-" + tag,
 	}, "worker", nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	res, err := d.Exploration(consumer.ExplorationID).SearchPrecedents("leaked", 10, PrecedentSearchOptions{Scope: PrecedentScopeGlobal, IncludeEvidence: true})
+	res, err := d.Exploration(consumer.ExplorationID).SearchPrecedents("leaked-"+tag, 10, PrecedentSearchOptions{Scope: PrecedentScopeGlobal, IncludeEvidence: true})
 	if err != nil {
 		t.Fatal(err)
 	}

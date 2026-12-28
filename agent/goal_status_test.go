@@ -61,32 +61,36 @@ func TestGoalStatusSurfacesAcceptanceAndStarving(t *testing.T) {
 	}
 }
 
-// TestAddIntentUnlinkedReasonSharedQuota: seed/human_direct used to bypass the
-// unlinked quota entirely, so drift could grow without touching the budget.
+// TestAddIntentUnlinkedReasonSharedQuota verifies that declared unlinked intents
+// (exploration/seed/human_direct) are allowed without hard-quota rejection while
+// still being counted by CountLiveUnlinkedDeclared (with cleanup excluded).
 func TestAddIntentUnlinkedReasonSharedQuota(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // shared cap = max(3, 2) = 3
+	tools.SetWorkerConcurrency(2)
 	goal, err := ts.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Link the fixture seed so it does not consume the shared quota.
+	// Link the fixture seed so it does not count as unlinked.
 	if err := ts.Link(goal, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
-	for i, r := range []string{"exploration", "seed", "human_direct"} {
+	for i, r := range []string{"exploration", "seed", "human_direct", "seed"} {
 		out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"无目标方向 %d","goal_unlinked_reason":%q}`, i, r))
 		if !strings.HasPrefix(out, "intent created:") {
-			t.Fatalf("%s intent rejected prematurely: %s", r, out)
+			t.Fatalf("%s intent should be allowed without hard quota: %s", r, out)
 		}
 	}
-	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"第4条无目标方向","goal_unlinked_reason":"seed"}`)
-	if !strings.Contains(out, "已达上限") {
-		t.Fatalf("shared quota must cap seed at 3, got: %s", out)
-	}
-	// cleanup stays exempt (explicit operator/system cleanup work).
-	out = callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"清理遗留 webshell","goal_unlinked_reason":"cleanup"}`)
+	// cleanup stays exempt from unlinked tracking.
+	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"清理遗留 webshell","goal_unlinked_reason":"cleanup"}`)
 	if !strings.HasPrefix(out, "intent created:") {
 		t.Fatalf("cleanup must stay exempt: %s", out)
+	}
+	cnt, err := ts.CountLiveUnlinkedDeclared()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnt != 4 {
+		t.Fatalf("CountLiveUnlinkedDeclared=%d, want 4 (cleanup excluded)", cnt)
 	}
 }

@@ -367,7 +367,14 @@ VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ
 	st.breakthroughInit = true
 	st.midRunMinRuntime = 0
 	st.midRunTaskCooldown = 0
-	e.runObserverTick(context.Background(), task, st)
+	// ObserverBatch processes 50 activity rows per tick; drain enough ticks to
+	// cover all 170 initial rows across driftIntent, productiveIntent, and activeScanIntent.
+	drainObserver := func() {
+		for i := 0; i < 6; i++ {
+			e.runObserverTick(context.Background(), task, st)
+		}
+	}
+	drainObserver()
 
 	// Guardrail: driftIntent must NOT be steered or interrupted directly.
 	if msg, ok := e.drainSteer(driftIntent); ok {
@@ -388,7 +395,7 @@ VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ
 
 	// Calls 51..99 must NOT fire check #2 yet.
 	appendResults(driftIntent, "work#1", 51, 49)
-	e.runObserverTick(context.Background(), task, st)
+	drainObserver()
 	for _, ev := range task.drainTriggers() {
 		if ev.Kind == "midrun_check" {
 			t.Fatalf("unexpected early second midrun_check at 99 calls: %+v", ev)
@@ -397,7 +404,7 @@ VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ
 
 	// Call 100 triggers check #2 (still without SteerWork).
 	appendResults(driftIntent, "work#1", 100, 1)
-	e.runObserverTick(context.Background(), task, st)
+	drainObserver()
 	if msg, ok := e.drainSteer(driftIntent); ok {
 		t.Fatalf("second mid-run check must NEVER SteerWork the running worker, got %+v", msg)
 	}
@@ -413,7 +420,7 @@ VALUES ($1,$2,'work#3','run_execution','ffuf -u https://midrun.example.test/FUZZ
 
 	// Call 150+ must NOT fire a 3rd check (hard cap = 2 per zero-yield intent).
 	appendResults(driftIntent, "work#1", 101, 55)
-	e.runObserverTick(context.Background(), task, st)
+	drainObserver()
 	for _, ev := range task.drainTriggers() {
 		if ev.Kind == "midrun_check" {
 			t.Fatalf("midrun_check must cap at 2 advisories per intent, got extra: %+v", ev)
