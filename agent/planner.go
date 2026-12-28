@@ -834,7 +834,7 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if n <= 0 {
 				n = 1
 			}
-			eb.WriteString(fmt.Sprintf("\n- 【运行中意图抽检建议（仅供参考，非停滞拦截）】意图 #%d（%s）已连续执行 %d 次工具调用且尚无事实/发现写回（未触发重复命令停滞，可能正在深挖，也可能出现语义偏航）。可按需调用 get_worker_output(intent_id=%d) 抽检：方向正确请继续放行（无需任何操作），若已偏离目标可用 steer_work 纠偏或 kill_work 止损。",
+			eb.WriteString(fmt.Sprintf("\n- 【运行中意图抽检建议（仅供参考，默认放行）】意图 #%d（%s）已连续运行较久且累计 %d 次工具调用尚无事实/发现写回（未触发重复命令停滞，可能正在深挖，也可能出现语义偏航）。可按需调用 get_worker_output(intent_id=%d) 抽检：若 Worker 正在正常侦察或深挖，请直接放行且不要发 steer_work 打断节奏；仅当确认已明显偏离本意图目标或陷入无效试探时，再用 steer_work 纠偏或 kill_work 止损。",
 				ev.IntentID, clipLine(sm, 160), n, ev.IntentID))
 		case "drift_correction":
 			// 平台自动纠偏：不是图变了，也不是人工提示，而是"有产出但产出类型
