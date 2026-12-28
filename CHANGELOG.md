@@ -11,11 +11,12 @@
 - **0-Token 攻击面投影与 CVE 隧道偏离检测**：新增 `AssetStore.TaskAttackSurfaceSummary`（`attack_surface`：统计存活服务、HTTP 服务、已发现/带参/已测端点及零端点服务缺口）与 `ExplorationStore.CVEIntentStats`；`drift.review_suggested` 新增 CVE 隧道效应提醒与存活 Web 服务 `endpoints=0` 测绘缺口提醒。
 - **核心主动挖掘技能默认开放**：扩充 `builtinSkillVisibility`，通过一次性幂等迁移（`seed_vuln_discovery_skills_v1`）默认向 `planner`/`worker`/`pentest` 开放 `vuln-hunting`、`web-attack-methods`、`api-security-testing`、`attack-surface-recon`、`pentest-verification`、`source-code-hunting` 与 `api-recon(planner)`（不覆盖用户后续手动关闭），并同步 `lookup_cves` 工具默认描述迁移与技能文档口径。
 
-### 自主探索释放与长任务黑板增强
+### 目标优先与自主探索校准、长任务黑板增强
 
-- **移除调度与入队多重硬限制**：放宽 `hardCap`/`softCap` 下限、将 `Focus`/`GoalGap`/`YieldMomentum`/`Congestion` 保持为同级决胜信号而不跨级覆写规划者显式优先级、取消无目标意图硬配额限制、放行衍生否定父节点改为温和提示，并默认关闭自动打法验证（`playbook_auto_validation_enabled` 默认 `false`），把并发与探索主权交还给模型。
+- **目标优先与自主探索调度校准**：默认关闭自动打法验证（`playbook_auto_validation_enabled` 默认 `false`）；将队列软/硬上限校准为 `soft=max(10, 3w)` / `hard=max(20, 5w)`、无目标探索共享配额 `max(6, 2w)`；在 `deepen` 聚焦与饥饿目标缺口保留 `+1` 级牵引的同时修复 `math.Floor` 断崖（确保 Planner 显式 `+2` 优先级必然胜出）、多并发（`workers >= 3`）保留 1 个广度槽位，且 `RouteCostPenalty` 剔除 `CacheRead` 避免误罚高缓存命中长链；否定父节点放宽为仅拦截无新方向且无新假设的原样重复；存在 `deepen` 聚焦或未推进突破链/战果时抑制外围零端点测绘提醒。
+- **黑板控制环路死锁、通道串扰与门禁修复**：修复 TMS 冻结 `waiting` 意图无法 `drop`/`resume` 且被去重索引静默吞并的死锁黑洞；将态势中的人工 `hints` 与平台 `system_advisories` 彻底拆分并取消系统提示的 `+120` 人工祖先加分；`SteerWorkAdvisory` 改为尾部 `CacheSkip` 非阻塞注入且不再伪装为规划者指令；`tryUnparkDeferredForFocusAt` 空闲补位不再静默将 `deepen` 降级为 `explore`；`prove_goal` 新增 `cross_branch=true` 支持本任务跨分支合法本地证据；`record_fact` 自动锚定意图最新 `tool_result` 活动；修复单目标根域 `GoalBranchReachability` 排斥、英文 `"no auth..."` 极性误判、单资产多路径 `similarFinding` 碰撞与纯 `info/surface` 侦察误杀 `race_group`；将 `reopen_intent`/`drop_dependency`/`set_dependency_mode` 恢复为 Planner 一等工具。
 - **长任务海量事实与资产推进矩阵**：新增 `ListSalientUnconsumedFacts` 全图显著性投影、`AssetFrontierMatrix` 资产推进矩阵、轻量冷拓扑与多维黑板查询能力。
-- **运行中零产出抽检降噪**：将 `midrun_check` 抽检阈值收紧至 50/100 次工具调用，并增加 5 分钟最小运行时长与 5 分钟任务级冷却，减少对深度探索的误打扰。
+- **运行中零产出抽检与偏航纠偏降噪**：将 `midrun_check` 抽检阈值校准为 40/80 次工具调用、4 分钟最小运行时长与 4 分钟任务级冷却，偏航纠偏唤醒校准为 10m/20m（第 3 次持续偏航才触发无损上下文重置），减少对深度探索的误打扰。
 
 ### 移动端动态测试、OAST 与运行时修复
 
