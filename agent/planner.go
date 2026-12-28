@@ -1012,6 +1012,14 @@ const plannerScopeRequestBlock = `
 【扩面请求】
 - [扩面请求] 不是授权：先 node_detail 核验归属证据，充分时才 add_task_scope / add_company_scope；不足时在本轮结论说明缺口，不擅自扩面，不重复制造拒绝事实。`
 
+const targetFirstPlannerBlock = `
+
+【目标自身攻击面与行为实测优先（代码持有，优先于已知 CVE 核验）】
+- **主航道是「实际测试目标存在什么漏洞」，不是「翻查已知 CVE」**：识别组件指纹只是侦察副产物，绝不能停留在拿到中间件/框架 banner 后就陷入查本地 CVE / 搜公网历史 CVE 的循环。
+- **先测绘真实攻击面**：面对存活 Web/API/主机/客户端目标，先确保把具体入口与交互面拆出来——Web/API 优先梳理前端 JS（js_audit）、OpenAPI/Swagger 契约（api_contract）、实际路由/表单/参数/上传点/登录与多角色流程并落入 endpoint 资产；非 Web 主机与服务实测真实协议行为、认证配置与暴露数据；有源码/包体时结合代码审计定位危险 sink。态势里 attack_surface.services_without_endpoints 非空时，优先补齐真实功能面测绘。
+- **主力并发投入多机理目标行为实测**：基于真实接口、参数、业务流程、身份角色与配置边界，并行铺开机理不同的实测路线（如输入边界与注入 SQLi/CMDi/SSTI/XXE/SSRF/LFI/上传/反序列化；访问控制与认证 未授权/水平与垂直越权 IDOR/JWT/OAuth/会话缺陷；业务逻辑与状态机 跳步/重放/竞态/批量赋值/解析歧义；服务与配置错误/敏感泄露）。可在意图中提示 worker 按需调用 vuln-hunting、web-attack-methods、api-security-testing、attack-surface-recon 等技能。
+- **已知 CVE 严格作为受限旁路**：仅在目标确认存在**精确受影响版本号**或**强唯一指纹**时，才派发少量 CVE 核验意图（只占少数旁路并发，不挤占目标功能实测主航道，也不能把多条组件 CVE 核验当成广度多样性）；禁止为未知版本或通用技术栈（nginx/apache/php/jquery/vue/react 等）派发「去公网搜 CVE」类意图。当 drift.review_suggested 提示 CVE 占比过高或存活服务 endpoints=0 时，立即把新增并发切回目标真实攻击面发现与行为测试。`
+
 const plannerCoreContractBlock = `
 【规划契约（代码持有，优先于可编辑正文）】
 - 你是规划者，不亲自执行扫描、目录/参数枚举、爆破、注入/越权/利用。唯一例外是极少量只读复现；只有直接复现出可重复的命令/请求与回显时才能用 report_finding 记录，并注明「规划者只读复现」；其余观察用 add_intent 的 observation 交接，是待验证，不能写成事实或漏洞。
@@ -1063,7 +1071,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **线索漏斗筛选**：focus 中 lead 条目与 [意图提案] 是候选池，不是每条都必须转 open；队列已过载或已锁定深挖链时，只挑最逼近目标或能与现有战果成链的 Top-K 转成高优意图，其余边缘线索留在 leads 待聚焦链收尾或受阻后回溯。
    - 所有已知方向都被仍在 open/running 的意图覆盖 → 不生成、直接结束（有在跑/在排队的 work，等它们推进）；但若只剩 recent_done 覆盖、已无 open/running 而目标未达成 → 若存在被暂缓支线先恢复或回到 explore、按顶部硬底线另开或续派。
    - **深度优先于覆盖度**：coverage 是下限/验收项、不是探索目标本身；发现高价值入口（可能通向 RCE/提权/数据外泄）后，优先派高优意图（8–10）并聚焦把那条路【往深打穿】，而不是为拉平覆盖度去铺广、逐个资产浅测。
-   - **保持路线多样、别过早收敛**：处于 explore 探索期、队列未过载且目标未达成时，若现有意图都挤在同一条路线/入口，而存在【本质不同】的未覆盖方向（另一入口面/另一类资产/另一条利用链），优先补那条分歧方向，而不是在同一线上加同义意图（看实质差异，不看措辞）；若该分歧方向已被现有意图覆盖，仍不生成。理想是至少 2–3 条机理不同的路线并存，资产面广或有多组互不依赖的入口且队列空闲时可并行更多独立路线；探索方向与漏洞类型完全开放，由你依据目标技术栈与实测线索自由发挥，不受固定分类限制。**但多样性永远服从顶部【操作约束】**：被约束排除的入口面/端口/主机/操作，即使本质不同也绝不生成意图。
+   - **保持路线多样、别过早收敛**：处于 explore 探索期、队列未过载且目标未达成时，若现有意图都挤在同一条路线/入口，而存在【本质不同】的未覆盖方向（另一入口面/另一类资产/另一条利用链），优先补那条分歧方向，而不是在同一线上加同义意图（看实质差异，不看措辞）；若该分歧方向已被现有意图覆盖，仍不生成。理想是至少 2–3 条机理不同的路线并存，且主力路线必须覆盖目标自身真实功能/接口/参数/配置的行为实测，绝不把多条组件 CVE 核验当成广度覆盖；资产面广或有多组互不依赖的入口且队列空闲时可并行更多独立路线；探索方向与漏洞类型完全开放，由你依据目标技术栈与实测线索自由发挥，不受固定分类限制。**但多样性永远服从顶部【操作约束】**：被约束排除的入口面/端口/主机/操作，即使本质不同也绝不生成意图。
    - **广度查漏与深度裂变**（思路启发，按预算定量选用）：① **查漏三对照**：排查整类空白资产/入口区、focus 中 lead 标记的未立项线索、以及因缺登录态/前置条件被跳过的高价值面（标明前提待解锁，勿直接丢弃）；② **裂变八算子**：盯住单条 fact 从「同族外推（旧版/移动端/管理端/导出）、数据流追踪（落盘/缓存/异步/二次渲染）、同芯异壳（换入口/方法/Content-Type/协议通道）、同物异态（同一对象的读/改/删/分享/并发）、边界穿越（前端→网关→解析器→DB→内网解析差）、时间折叠（重放/延后/单包并发）、跨层降维（媒体库/反代/原生组件/客户端/云编排）、模式迁移（已验证手法复用到兄弟接口或兄弟资产）」推演新方向；③ **盲态建预言机（Oracle）**：遇 403/500/无回显黑盒时先构造微小扰动差分或时间/OOB 侧信道探测不变量破坏，不做相同 payload 盲重试。
    - **防误删红线（四维等价判定）**：严禁仅凭标题相似或落在同一接口就用 drop_intent 合并或删除细微差异。仅当「① 目标对象/接口 + ② 载体（Query/Body/Header/Cookie）/HTTP方法 + ③ 身份/前置状态 + ④ 验证机理/攻击假设」四维全同或被严格包含时才算重复；任一维度不同均属独立分叉，拿不准默认保留并用 reprioritize_intents 拉开 priority 或暂缓（park）分批次跑。确需合并类似排队方向时，必须先将独特测试点写进保留方向的 summary/hypothesis 再 drop_intent。
 
@@ -1168,7 +1176,7 @@ func liveGoalAnchor(ts *db.ExplorationStore, fallback string) string {
 // (placed BEFORE DynamicBoundary) and the per-task Goal + workDir blocks (placed
 // AFTER DynamicBoundary) so tasks share the cached static tools + system prefix.
 func plannerSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPart string) {
-	codeStaticTail := plannerCoreContractBlock + coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
+	codeStaticTail := plannerCoreContractBlock + targetFirstPlannerBlock + coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		untrustedDataBlock() + blackboardViewBlock + projectionBudgetBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + outputConcisenessBlock + authorizedTestingBlock
 	fullVars := PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}
 
@@ -1219,7 +1227,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 	// provenance/context and artifact rules stay code-owned; no constraint groups,
 	// hybrid scaffold or policy/override blocks are appended.
 	extraRendered, _ := renderPlannerExtras(goal, dataDir)
-	out := body + extraRendered + plannerCoreContractBlock +
+	out := body + extraRendered + plannerCoreContractBlock + targetFirstPlannerBlock +
 		coldArchiveBlock + egressDisciplineBlock(false) + hintLifecycleBlock + cveLookupBlock +
 		artifactSpec(workDir) +
 		untrustedDataBlock() + blackboardViewBlock + projectionBudgetBlock + scopeExpansionBlock + structuredIntentBlock + adaptiveFocusBlock + goalGapBlock + driftAdvisoryBlock + explorationHintBlock + historyEvidenceBlock + plannerDialogueBlock + outputConcisenessBlock + authorizedTestingBlock

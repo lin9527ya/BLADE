@@ -124,21 +124,37 @@ func TestLookupCVEsByAssetAndID(t *testing.T) {
 	}
 }
 
-// TestLookupCVEsMissSuggestsWebSearch 守住「本地库优先、但不是唯一来源」：
-// 本地库无匹配时，工具结果必须明确给出 web_search 下一步和可直接复用的检索词，
-// 否则 worker 会把「库里没有」误当成「目标没有 CVE」而停住。
-func TestLookupCVEsMissSuggestsWebSearch(t *testing.T) {
+// TestLookupCVEsMissBehavior 守住「已知 CVE 降权为受限旁路」：
+// - 非通用组件 + 明确版本号未命中时，给出可选的定向检索词，同时明确引导切回目标自身攻击面实测；
+// - 无版本号或通用基础栈（nginx/jquery 等）未命中时，不生成 web_search_suggestions，避免诱导翻查历史 CVE。
+func TestLookupCVEsMissBehavior(t *testing.T) {
 	ts, _, _, _, _ := cveToolSet(t)
+
+	// 1) 非通用组件 + 明确版本号：保留定向检索建议，同时强调优先目标自身实测。
 	out, isErr := callCVETool(t, ts.lookupCVEs(), map[string]any{
 		"technologies": []string{"AcmeWidget 9.9.9"},
 	})
 	if isErr {
 		t.Fatalf("lookup miss should not be an error: %s", out)
 	}
-	for _, want := range []string{"web_search", "acmewidget 9.9.9 CVE", "next_step"} {
+	for _, want := range []string{"acmewidget 9.9.9 CVE", "next_step", "目标自身攻击面"} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("lookup miss must point at public CVE search (missing %q): %s", want, out)
+			t.Fatalf("versioned miss must guide target-first testing + optional exact search (missing %q): %s", want, out)
 		}
+	}
+
+	// 2) 通用技术栈或无版本号：严禁推送 web_search_suggestions，直接引导目标自身实测。
+	outGeneric, isErr := callCVETool(t, ts.lookupCVEs(), map[string]any{
+		"technologies": []string{"nginx 1.18.0", "jQuery", "AcmeWidget"},
+	})
+	if isErr {
+		t.Fatalf("generic lookup miss should not be an error: %s", outGeneric)
+	}
+	if strings.Contains(outGeneric, "web_search_suggestions") {
+		t.Fatalf("generic/unversioned miss must not suggest public CVE web_search: %s", outGeneric)
+	}
+	if !strings.Contains(outGeneric, "不要在公网泛搜") || !strings.Contains(outGeneric, "行为测试") {
+		t.Fatalf("generic/unversioned miss must redirect to target behavioral testing: %s", outGeneric)
 	}
 }
 
@@ -255,5 +271,120 @@ func TestCVEContextAndPromptDiscipline(t *testing.T) {
 		if !strings.Contains(body, "CVE") || !strings.Contains(body, "不是证据") {
 			t.Fatalf("%s prompt missing CVE discipline: %s", name, body)
 		}
+		if strings.Contains(body, "别因为本地库没条目就跳过已知版本面") {
+			t.Fatalf("%s prompt still carries aggressive public CVE chase wording", name)
+		}
+	}
+}
+
+func TestHighConfidenceCVEMatchFiltering(t *testing.T) {
+	ts, as, taskID, _, _ := cveToolSet(t)
+	// Versionless asset matching a version-constrained CVE -> version_unknown, must be filtered out of passive views.
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+		URL: "https://noversion.cve-test.example/", Technologies: []string{"CustomERP"}, TaskID: taskID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.CreateCVE(db.CVE{
+		CVEID: "CVE-2098-0199", Title: "CustomERP unknown-version test", Severity: db.SeverityHigh,
+		AffectedProducts: []string{"customerp"}, VersionConstraint: "< 2.0.0",
+		Fingerprint: db.PlaybookFingerprint{Technologies: []string{"customerp"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if lines := ts.cveLines(); len(lines) != 0 {
+		t.Fatalf("version_unknown CVE must not be injected into cveLines: %+v", lines)
+	}
+	overview := ts.graphOverviewData()
+	if _, ok := overview["matching_cves"]; ok {
+		t.Fatalf("version_unknown CVE must not be injected into matching_cves: %+v", overview["matching_cves"])
+	}
+}
+
+func TestTargetFirstPromptContracts(t *testing.T) {
+	pSys := plannerSystem("发现目标真实漏洞", "/data", "/data")
+	if !strings.Contains(pSys, "目标自身攻击面与行为实测优先") {
+		t.Fatalf("plannerSystem missing targetFirstPlannerBlock")
+	}
+	// Verify custom DB PromptOverride still receives the code-owned target-first contract.
+	prev := PromptOverride
+	PromptOverride = func(key string) (string, bool) {
+		if key == "planner" {
+			return "自定义规划正文\n任务目标：{{.Goal}}", true
+		}
+		return "", false
+	}
+	defer func() { PromptOverride = prev }()
+	staticPart, _ := plannerSystemParts("发现目标真实漏洞", "/data", "/data")
+	if !strings.Contains(staticPart, "目标自身攻击面与行为实测优先") {
+		t.Fatalf("plannerSystemParts with PromptOverride missing targetFirstPlannerBlock")
+	}
+
+	wSys := workerSystem("", "", "/data")
+	if !strings.Contains(wSys, "目标自身行为实测优先") {
+		t.Fatalf("workerSystem missing targetFirstWorkerBlock")
+	}
+	if strings.Index(wSys, "目标自身行为实测优先") > strings.Index(wSys, "已知 CVE 核验（受限旁路") {
+		t.Fatalf("targetFirstWorkerBlock should precede cveToolBlock in workerSystem")
+	}
+	if !strings.Contains(pentestDefaultTmpl, "以目标真实行为面为主轴") {
+		t.Fatalf("pentestDefaultTmpl missing target-first discovery guidance")
+	}
+}
+
+func TestDriftDetectsCVETunnelingAndZeroEndpointWebGap(t *testing.T) {
+	ts, _, _, _, _ := cveToolSet(t)
+	// Complete 2 intents (both CVE-focused) while the scoped HTTP service still has 0 endpoints.
+	id1, err := ts.ts.AddIntent(map[string]any{"summary": "验证 CVE-2021-44228", "route": "cve-log4j"}, 6, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := ts.ts.AddIntent(map[string]any{"summary": "nuclei 已知 CVE 扫描", "mechanism": "lookup_cves"}, 6, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.ts.SetIntentState(id1, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.ts.SetIntentState(id2, "done"); err != nil {
+		t.Fatal(err)
+	}
+
+	overview := ts.graphOverviewData()
+	if _, ok := overview["attack_surface"]; !ok {
+		t.Fatalf("graph overview missing attack_surface: %+v", overview)
+	}
+	drift, _ := overview["drift"].(map[string]any)
+	if drift == nil {
+		t.Fatalf("expected drift map in overview")
+	}
+	if drift["cve_intents_total"] != 2 {
+		t.Fatalf("expected cve_intents_total=2, got %+v", drift["cve_intents_total"])
+	}
+	reviews, _ := drift["review_suggested"].([]string)
+	joined := strings.Join(reviews, "\n")
+	if !strings.Contains(joined, "已知 CVE") {
+		t.Fatalf("expected CVE-tunneling review suggestion, got %+v", reviews)
+	}
+	if !strings.Contains(joined, "endpoints=0") {
+		t.Fatalf("expected zero-endpoint web surface suggestion, got %+v", reviews)
+	}
+}
+
+func TestFocusDeprioritizesCVELeadFact(t *testing.T) {
+	ts := &ToolSet{}
+	out := map[string]any{
+		"unconsumed_facts": []map[string]any{
+			{"id": int64(1), "summary": "CVE side lane lead", "fact_type": "cve_lead", "origin": "ks:cve_match", "confidence": "inferred"},
+			{"id": int64(2), "summary": "Discovered /api/admin/export endpoint", "confidence": "observed"},
+		},
+	}
+	ts.appendFocus(out)
+	focus, _ := out["focus"].([]map[string]any)
+	if len(focus) != 2 {
+		t.Fatalf("expected 2 focus items, got %d", len(focus))
+	}
+	if focus[0]["id"] != int64(2) {
+		t.Fatalf("real observed surface fact must rank above cve_lead in focus: %+v", focus)
 	}
 }

@@ -746,6 +746,8 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 	return d.SetSetting("asset_intercept_default_rules_v1", "done")
 }
 
+const settingSeedVulnDiscoverySkillsV1 = "seed_vuln_discovery_skills_v1"
+
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
@@ -755,28 +757,71 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // that MCP is enabled/configured.
 //
 // coldcoffee 是随仓库内置的冷咖啡激活/路由技能（skills/coldcoffee，生成产物见其
-// SOURCE.md）。默认绑定到三个面向人的 agent；任意 agent 的开关仍以 agent 编辑器
-// 的可见性设置为准——本种子每次启动只补缺失行，不会覆盖用户的关闭。
+// SOURCE.md）。默认绑定到三个面向人的 agent；核心主动挖掘方法论（vuln-hunting /
+// web-attack-methods / api-security-testing / attack-surface-recon /
+// pentest-verification / source-code-hunting）默认对规划/执行 agent 可见，并通过
+// 一次性迁移开关补齐存量库，不覆盖用户后续在界面中的手动关闭。
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":               {"auto", "pentest", "worker"},
+	"api-recon":               {"auto", "pentest", "planner", "worker"},
+	"api-security-testing":    {"pentest", "planner", "worker"},
 	"apk-reverse":             {"pentest", "worker"},
+	"attack-surface-recon":    {"pentest", "planner", "worker"},
 	"binary-mobile-reversing": {"pentest", "worker"},
 	"coldcoffee":              {"auto", "pentest", "mainagent"},
 	"mini-program":            {"pentest", "worker"},
+	"pentest-verification":    {"pentest", "planner", "worker"},
+	"source-code-hunting":     {"pentest", "worker"},
+	"vuln-hunting":            {"pentest", "planner", "worker"},
+	"web-attack-methods":      {"pentest", "worker"},
+}
+
+// vulnDiscoverySkillsV1 lists the target-first vulnerability discovery bindings
+// introduced in this migration; seeded once via settingSeedVulnDiscoverySkillsV1
+// so operators who later turn off any skill in the UI never have it re-enabled
+// on restart.
+var vulnDiscoverySkillsV1 = map[string][]string{
+	"api-recon":            {"planner"},
+	"api-security-testing": {"pentest", "planner", "worker"},
+	"attack-surface-recon": {"pentest", "planner", "worker"},
+	"pentest-verification": {"pentest", "planner", "worker"},
+	"source-code-hunting":  {"pentest", "worker"},
+	"vuln-hunting":         {"pentest", "planner", "worker"},
+	"web-attack-methods":   {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
-// agents. Insert-if-absent (ON CONFLICT DO NOTHING) so a user's later toggle-off is
-// never resurrected on restart — matches the browser-MCP / intercept-rule seed policy.
+// agents. Legacy skills keep insert-if-absent seeding; newly added vulnerability
+// discovery bindings run once behind settingSeedVulnDiscoverySkillsV1 so a
+// user's explicit toggle-off is never resurrected on restart.
 func (d *DB) seedBuiltinSkillVisibility() error {
+	seededV1 := false
+	if v, ok, _ := d.GetSetting(settingSeedVulnDiscoverySkillsV1); ok && v == "done" {
+		seededV1 = true
+	}
+	v1Set := map[string]map[string]bool{}
+	for sk, keys := range vulnDiscoverySkillsV1 {
+		m := map[string]bool{}
+		for _, k := range keys {
+			m[k] = true
+		}
+		v1Set[sk] = m
+	}
 	for skillName, agentKeys := range builtinSkillVisibility {
 		for _, key := range agentKeys {
+			if seededV1 && v1Set[skillName][key] {
+				continue
+			}
 			if _, err := d.Exec(`
 INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
 SELECT id, $2, true FROM agents WHERE key=$1
 ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 				return fmt.Errorf("skill %s → agent %s: %w", skillName, key, err)
 			}
+		}
+	}
+	if !seededV1 {
+		if err := d.SetSetting(settingSeedVulnDiscoverySkillsV1, "done"); err != nil {
+			return fmt.Errorf("mark %s: %w", settingSeedVulnDiscoverySkillsV1, err)
 		}
 	}
 	return nil

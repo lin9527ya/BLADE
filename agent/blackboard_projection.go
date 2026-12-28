@@ -136,14 +136,34 @@ func (t *ToolSet) populatePriorKnowledge(out map[string]any) {
 		if lines := t.playbookLines(); len(lines) > 0 {
 			out["matching_playbooks"] = lines
 		}
-		if matches, err := t.as.MatchCVEsForTask(t.taskID, 3); err == nil && len(matches) > 0 {
-			lines := make([]string, 0, len(matches))
-			for _, m := range matches {
-				lines = append(lines, renderCVEMatchLine(m))
+		if matches, err := t.as.MatchCVEsForTask(t.taskID, 6); err == nil {
+			if filtered := highConfidenceCVEMatches(matches, 2); len(filtered) > 0 {
+				lines := make([]string, 0, len(filtered))
+				for _, m := range filtered {
+					lines = append(lines, renderCVEMatchLine(m))
+				}
+				out["matching_cves"] = lines
 			}
-			out["matching_cves"] = lines
 		}
 	}
+}
+
+func (t *ToolSet) populateAttackSurfaceSummary(out map[string]any) {
+	if t == nil || t.as == nil || t.taskID <= 0 || out == nil {
+		return
+	}
+	var expID int64
+	if t.ts != nil {
+		expID = t.ts.ID()
+	}
+	sum, err := t.as.TaskAttackSurfaceSummary(t.taskID, expID)
+	if err != nil || sum == nil {
+		return
+	}
+	if sum.ServicesTotal == 0 && sum.EndpointsTotal == 0 {
+		return
+	}
+	out["attack_surface"] = sum
 }
 
 func (t *ToolSet) populateCoverageSummary(out map[string]any) {
@@ -667,6 +687,31 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		drift["repeated_output_intents"] = rows
 	}
+	var cveStats db.CVEIntentDistribution
+	if stats, err := t.ts.CVEIntentStats(); err == nil && stats.CVETotal > 0 {
+		cveStats = stats
+		drift["cve_intents_total"] = stats.CVETotal
+		drift["cve_intents_live"] = stats.CVELive
+		if stats.Total > 0 {
+			drift["cve_intent_share"] = math.Round(float64(stats.CVETotal)/float64(stats.Total)*100) / 100
+		}
+	}
+	var zeroEndpointWebGap bool
+	if t.as != nil && t.taskID > 0 {
+		if surf, ok := out["attack_surface"].(*db.AttackSurfaceSummary); ok && surf != nil {
+			if surf.HTTPServicesTotal > 0 && surf.EndpointsTotal == 0 {
+				if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
+					zeroEndpointWebGap = true
+					drift["http_services_without_endpoints"] = len(surf.ServicesWithoutEndpoints)
+				}
+			}
+		} else if sum, serr := t.as.TaskAttackSurfaceSummary(t.taskID, t.ts.ID()); serr == nil && sum != nil && sum.HTTPServicesTotal > 0 && sum.EndpointsTotal == 0 {
+			if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
+				zeroEndpointWebGap = true
+				drift["http_services_without_endpoints"] = len(sum.ServicesWithoutEndpoints)
+			}
+		}
+	}
 	if len(drift) > 0 {
 		// Advisory only: highlight signals that usually deserve a second look.
 		// They never change scheduling or reject intents; the planner decides.
@@ -711,6 +756,13 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		if low, lerr := t.ts.LowSeverityDerivedLiveIntents(3); lerr == nil && len(low) > 0 {
 			review = append(review, "有低危发现派生的意图仍在占用运行槽位")
+		}
+		if (cveStats.CVETotal >= 2 && cveStats.Total > 0 && float64(cveStats.CVETotal)/float64(cveStats.Total) >= 0.4) ||
+			(cveStats.CVELive >= 2 && cveStats.NonCVELive == 0) {
+			review = append(review, "当前较多探索集中在已知 CVE/组件指纹核验，请确保主力并发投入目标自身接口、参数、权限、业务逻辑与配置缺陷实测；已知 CVE 仅在精确版本命中时作少量旁路")
+		}
+		if zeroEndpointWebGap {
+			review = append(review, "存活 Web 服务尚未梳理出具体业务接口/参数面（endpoints=0），请优先派发前端 JS/API 契约/目录与业务功能面测绘，再开展针对性漏洞实测")
 		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review
@@ -884,6 +936,9 @@ func (t *ToolSet) buildSalientUnconsumedFacts(tracking *db.LeadTraceReport, limi
 		}
 		if f.Pinned {
 			item["pinned"] = true
+		}
+		if f.Origin != "" {
+			item["origin"] = f.Origin
 		}
 		if strings.TrimSpace(f.Detail) != "" {
 			item["detail_excerpt"] = FenceUntrusted("事实详情", clipLine(f.Detail, 200))

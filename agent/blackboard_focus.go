@@ -146,6 +146,11 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 		case "observed", "confirmed", "high":
 			c.score += 8
 		}
+		if kind == "fact" && (strings.EqualFold(strings.TrimSpace(asText(row["fact_type"])), "cve_lead") ||
+			strings.EqualFold(strings.TrimSpace(asText(row["origin"])), "ks:cve_match")) {
+			c.score -= 10
+			c.why = append(c.why, "cve_side_lane")
+		}
 		age := numericField(row, "age_min")
 		if age > 0 {
 			switch {

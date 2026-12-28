@@ -992,7 +992,7 @@ func renderCVESection(lines []string) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n同类 CVE 线索（全局 CVE 库·只读线索·匹配不是证据；具体资产用 lookup_cves(asset_id=...)，有脚本时可用 cve_exploit；库未命中或版本未知时用 web_search 查公网 CVE）：")
+	b.WriteString("\n高置信度 CVE 旁路线索（只读参考·非证据·不得替代目标自身接口/业务逻辑/注入/越权/配置实测；如需核验用 lookup_cves(asset_id=...)）：")
 	for _, l := range lines {
 		b.WriteString("\n  · " + clipLine(l, 180))
 	}

@@ -66,7 +66,10 @@ func (s *ExplorationStore) ListSalientUnconsumedFacts(limit int) ([]SalientFact,
            + CASE WHEN lower(COALESCE(n.origin,'')) = 'proposal'
                    OR lower(COALESCE(n.payload->>'origin','')) = 'proposal' THEN 25 ELSE 0 END
            + CASE WHEN COALESCE(n.payload->>'confidence','') = 'observed'
-                   AND COALESCE(n.payload->>'polarity','') = 'positive' THEN 20 ELSE 5 END
+                   AND COALESCE(n.payload->>'polarity','') = 'positive' THEN 20
+                  WHEN COALESCE(n.origin,'') = 'ks:cve_match'
+                   OR COALESCE(n.payload->>'fact_type','') = 'cve_lead' THEN 1
+                  ELSE 5 END
          ) AS salience,
          n.created_at
   FROM exploration_nodes n

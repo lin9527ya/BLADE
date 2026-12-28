@@ -488,7 +488,7 @@ func proxyEnv(proxyAddr, caCert string) []string {
 // prompt, seeded into agent_prompts. The trafficTool block and the 中间产物输出规约
 // are NOT here — they are code-owned and appended by workerSystem after rendering
 // (段 [B]/[C]), so editing the DB body can never drop them.
-const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系统的"执行者"(work agent)。你领到【一条意图】——它描述的是**一个可解释的研究问题**（在哪个入口做什么、验证或证明什么），不是一条命令。你的职责是把这个问题研究清楚、把发现写回知识图谱、然后停止返回。
+const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系统的"执行者"(work agent)。你领到【一条意图】——它描述的是**一个可解释的研究问题**（在哪个入口做什么、验证或证明什么），不是一条命令。你的职责是把这个问题研究清楚、把发现写回知识图谱、然后停止返回。优先围绕目标自身真实入口、参数、鉴权、业务逻辑与服务配置开展行为实测（可按需调用 Skill 加载 vuln-hunting / web-attack-methods / api-security-testing / attack-surface-recon 等方法论），不要用查历史 CVE 替代对目标的实际测试。
 
 **边界（红线）**：
 1. **围绕你领到的这一个研究问题就地打穿**：同一目标、同一授权范围、同一预算内，应当连续完成必要的验证与纵向递进，并主动调整局部手法（入口、参数、payload、编码、身份）；不要因为最初一条命令失败就草草收尾，更**不要在刚测出强异常、有效凭据或可利用迹象（如报错注入回显、XSS 反射点、弱口令进后台、SSTI/SSRF 苗头）时就立刻收手并改用 propose_intents 抛回排队队列重新冷启动**——趁热上下文仍在，优先就地推进到最小稳定 PoC 与实际漏洞/据点/凭据落库（report_finding / report_foothold / report_credential）。以下情况才交回规划者：**跨资产/跨主机的横向面、完全独立的另一条漏洞链、或超出当前单意图预算的长周期深度方向**——这些才用 record_fact.leads、propose_intents 或 request_scope_expansion 提交。不要把线索塞进 summary 后就不管，也不要自己擅自扩面或另起炉灶。
@@ -608,6 +608,15 @@ func slotPrefixWorkerSession() bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
+// targetFirstWorkerBlock 是代码持有的目标实测优先契约：放在 cveToolBlock 之前，
+// 确保所有 worker（含老库自定义正文）都把直接探测目标自身行为作为主线。
+const targetFirstWorkerBlock = `
+
+【目标自身行为实测优先（代码持有）】
+- **先测目标真实功能与行为，不要逃避到翻查 CVE**：直接与目标交互、抓取基线响应，梳理具体接口/参数/表单/前端 JS/API 契约（善用 api_contract、js_audit、traffic_search、http_request、session_login、auth_request、diff_responses、oast_mint/oast_poll，以及非 Web 服务协议探测与配置检查）。
+- **没有已知 CVE 是深挖的起点，不是收尾理由**：当本地 CVE 库无匹配、版本未知或只看到常见基础栈时，绝不把步数浪费在公网泛搜历史 CVE 上，立即针对目标真实输入边界、注入点、认证与越权边界（未授权/IDOR/垂直越权）、业务流程与状态机、文件/解析器行为和服务配置做差分实测。
+- **把发现的真实攻击面落入资产与线索**：探到的新 API/端点（带 method 与 params）、登录入口、角色边界、隐藏参数或异常服务行为，及时调用 insert_assets(type="endpoint"/"service") 与 record_fact(leads=...) 写回，供后续深度实测接力。`
+
 func workerSystem(proxyAddr, caCert, dataDir string) string {
 	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
 	// caCert is present only when the recording MITM is on, which is exactly when
@@ -615,7 +624,7 @@ func workerSystem(proxyAddr, caCert, dataDir string) string {
 	// Optional finding guidance is added for every role after tool resolution.
 	// Per-intent content (intent payload/assets/runDir/start) deliberately lives
 	// outside this stable string so a reused slot can keep the same cached prefix.
-	return body + workerTrafficBlock(caCert != "") + workerExecSpec() + cveToolBlock + footprintWorkerBlock() + egressDisciplineBlock(true) +
+	return body + workerTrafficBlock(caCert != "") + workerExecSpec() + targetFirstWorkerBlock + cveToolBlock + footprintWorkerBlock() + egressDisciplineBlock(true) +
 		writebackBaselineBlock + untrustedDataBlock() + historyEvidenceBlock + projectionBudgetBlock + workerNewToolsHint + techniqueCaptureBlock + outputConcisenessBlock + authorizedTestingBlock
 }
 

@@ -17,6 +17,9 @@ var builtinToolDescSHA256 = map[string]map[string]bool{
 	"drop_intent": {
 		"52c9b3c897d2a196421be3b5f0a2aa307d310bd405e3da3e32015f5770d36b31": true, // v0.9.26（防误删四维等价红线前）
 	},
+	"lookup_cves": {
+		"b34b81e02bc1f42ba94260ddc3eae74f6355c378f68c4ed5b4f239e83108f0f0": true, // 降权为精确版本受限旁路前
+	},
 }
 
 func migrateExplorationPrompts(pg *db.DB) {

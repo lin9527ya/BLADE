@@ -1065,9 +1065,12 @@ func capSorted(set map[string]bool, max int) []string {
 // 否则每个 IIS+ASP.NET 或 nginx+php 的站点都会命中所有同栈打法——那等于没有匹配。
 var genericTechnologies = map[string]bool{
 	"nginx": true, "apache": true, "httpd": true, "iis": true, "tomcat": true,
+	"openresty": true, "tengine": true, "envoy": true, "caddy": true,
 	"php": true, "mysql": true, "mariadb": true, "postgresql": true, "redis": true,
-	"http": true, "https": true, "openssl": true, "openssh": true, "cloudflare": true,
+	"http": true, "https": true, "tls": true, "ssl": true,
+	"openssl": true, "openssh": true, "cloudflare": true,
 	"jquery": true, "bootstrap": true, "react": true, "vue": true, "angular": true,
+	"webpack": true, "vite": true, "html5": true, "javascript": true, "css": true,
 	"node.js": true, "express": true, "hsts": true, "google analytics": true,
 	// 平台 / 运行时 / 泛 Web 基础设施：不能当作某个产品的身份标签。
 	"asp.net": true, "asp.net core": true, "windows": true, "httpapi": true,
@@ -1121,6 +1124,17 @@ func isTechVersionToken(tok string) bool {
 }
 
 func isGenericTechKey(key string) bool {
+	return genericTechnologies[key]
+}
+
+// IsGenericTechnology reports whether raw refers to a ubiquitous runtime,
+// proxy, frontend library, or web primitive that should not trigger standalone
+// CVE chasing without a specific product/version signal.
+func IsGenericTechnology(raw string) bool {
+	key := matchTechKey(raw)
+	if key == "" {
+		return false
+	}
 	return genericTechnologies[key]
 }
 

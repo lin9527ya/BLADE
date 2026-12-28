@@ -11,13 +11,25 @@ import (
 
 const (
 	ksCVEMatcherOrigin = "ks:cve_match"
-	ksCVEMatcherCap    = 5
+	ksCVEMatcherCap    = 3
 )
 
+// isHighConfidenceCVEMatch gates automatic 0-Token CVE indexing to concrete,
+// high-precision signals (exact version-range compatibility or a unique strong
+// fingerprint such as exact favicon_mmh3 scoring >= 100 without version conflict).
+// Generic or version_unknown guesses must not flood the blackboard.
+func isHighConfidenceCVEMatch(m db.CVEMatch) bool {
+	if m.VersionMatch == "compatible" {
+		return true
+	}
+	return m.VersionMatch != "mismatch" && m.Score >= 100
+}
+
 // cveMatcherKnowledgeSource subscribes to asset/fingerprint updates and indexes
-// up to 5 highest-scoring local CVE matches as lightweight inferred pointer
-// facts. It never auto-creates intents, never consumes Planner/Worker slots,
-// and never asserts a match as a confirmed vulnerability.
+// up to 3 high-confidence local CVE matches as lightweight inferred side-lane
+// pointer facts. It never emits high-priority SystemHints, never auto-creates
+// intents, never consumes Planner/Worker slots, and never asserts a match as a
+// confirmed vulnerability.
 type cveMatcherKnowledgeSource struct{}
 
 func (*cveMatcherKnowledgeSource) Name() string { return "cve_match" }
@@ -38,17 +50,17 @@ func (*cveMatcherKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv)
 		return res, err
 	}
 	remaining := ksCVEMatcherCap - existingCount
-	matches, err := env.Assets.MatchCVEsForTask(env.TaskID, ksCVEMatcherCap)
+	matches, err := env.Assets.MatchCVEsForTask(env.TaskID, ksCVEMatcherCap*3)
 	if err != nil || len(matches) == 0 {
 		return res, err
 	}
 
-	var newLines []string
-	var hintAssets []int64
-	seenAsset := map[int64]bool{}
 	for _, m := range matches {
 		if res.LeadsWritten >= remaining {
 			break
+		}
+		if !isHighConfidenceCVEMatch(m) {
+			continue
 		}
 		cveKey := strings.TrimSpace(m.CVEID)
 		if cveKey == "" {
@@ -62,16 +74,12 @@ func (*cveMatcherKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv)
 		if target == "" && m.AssetID > 0 {
 			target = fmt.Sprintf("资产#%d", m.AssetID)
 		}
-		summary := fmt.Sprintf("【CVE 指纹线索（待核实，非已确认漏洞）】%s (%s) 匹配 %s（product=%s, version_match=%s）；可调 lookup_cves(asset_id=%d) 查看详情",
+		summary := fmt.Sprintf("【CVE 精确版本旁路线索（待核实，仅作旁路参考，勿替代目标功能实测）】%s (%s) 匹配 %s（product=%s, version_match=%s）；可按需调 lookup_cves(asset_id=%d) 查看详情",
 			cveKey, strings.TrimSpace(m.Severity), target, strings.TrimSpace(m.MatchedProduct), m.VersionMatch, m.AssetID)
 
 		var anchors []int64
 		if m.AssetID > 0 {
 			anchors = []int64{m.AssetID}
-			if !seenAsset[m.AssetID] {
-				seenAsset[m.AssetID] = true
-				hintAssets = append(hintAssets, m.AssetID)
-			}
 		}
 		_, err := env.Store.AddFactGraph(map[string]any{
 			"summary":         summary,
@@ -90,20 +98,6 @@ func (*cveMatcherKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv)
 			continue
 		}
 		res.LeadsWritten++
-		newLines = append(newLines, fmt.Sprintf("%s@%s", cveKey, target))
-	}
-
-	if len(newLines) > 0 && env.Engine != nil {
-		hintText := fmt.Sprintf("【0-Token CVE 指纹线索（仅供参考，不强制派单）】本地 CVE 库按已确认指纹命中 %d 条候选：%s。仅作线索不代表漏洞存在，如需验证请调 lookup_cves 核对详情后自行决定是否派单。",
-			len(newLines), strings.Join(newLines, "、"))
-		_, _, _ = env.Engine.EmitSystemHint(env.Task, db.SystemHintSpec{
-			Source:   db.HintSourceKnowledge,
-			Text:     hintText,
-			Priority: 6,
-			DedupKey: "ks:cve:" + strings.Join(newLines, ","),
-			TTL:      45 * time.Minute,
-			AssetIDs: hintAssets,
-		}, false)
 	}
 	return res, nil
 }

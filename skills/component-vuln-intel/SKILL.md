@@ -7,7 +7,12 @@ tags:
   class: [vuln-intel, cve, fingerprint, exploit-selection]
 ---
 
-# 组件漏洞情报（用平台内置能力，不要靠记忆报 CVE）
+# 组件漏洞情报（受限旁路核验，不替代目标实测）
+
+## 适用边界（先看这条）
+
+- 本技能**仅作为快速旁路**：只有当你已经拿到**非通用组件的明确版本号**（如 `Grafana 8.3.0`、`Log4j 2.14.1`）或**强唯一指纹**时，才用它做已知 CVE 核验；
+- 面对定制业务系统、无版本号组件或通用 Web 栈（Nginx/Apache/PHP/jQuery/Vue/React 等），**不要**陷入翻查历史 CVE 或泛搜公网公告的循环——立即切到 `vuln-hunting` / `web-attack-methods` / `api-security-testing` 实测目标自身的接口、参数、鉴权、业务逻辑与配置漏洞。
 
 ## 为什么用工具而不用脑子
 

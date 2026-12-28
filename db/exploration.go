@@ -2975,6 +2975,47 @@ type RouteStat struct {
 	Done    int
 }
 
+// CVEIntentDistribution summarizes how many intents in the exploration focus on
+// known CVE / component-advisory checks vs. target-native behavioral testing.
+type CVEIntentDistribution struct {
+	Total      int
+	Live       int
+	CVETotal   int
+	CVELive    int
+	NonCVELive int
+}
+
+const cveIntentRegexSQL = `(?i)(^cve[-_:/ ]|\bcve-\d{4}-\d+|\blookup_cves\b|\bcve_exploit\b|已知漏洞|已知\s*cve|历史\s*cve|组件\s*cve|nuclei.*cve)`
+
+// CVEIntentStats counts total/live CVE-focused intents vs. non-CVE intents in
+// one indexed pass so Planner drift diagnostics can flag CVE-tunneling.
+func (s *ExplorationStore) CVEIntentStats() (CVEIntentDistribution, error) {
+	var out CVEIntentDistribution
+	if s == nil || s.db == nil {
+		return out, nil
+	}
+	err := s.db.QueryRow(`WITH intents AS (
+  SELECT n.state,
+         (
+           COALESCE(n.payload->>'route','') ~ $2
+           OR COALESCE(n.payload->>'mechanism','') ~ $2
+           OR COALESCE(n.payload->>'summary','') ~ $2
+         ) AS is_cve
+  FROM exploration_nodes n
+  WHERE n.exploration_id=$1
+    AND n.kind='intent'
+    AND n.state <> 'deleted'
+    AND COALESCE(n.payload->>'playbook_validation','') <> 'true'
+)
+SELECT COUNT(*)::int AS total,
+       COUNT(*) FILTER (WHERE state IN ('open','running','paused'))::int AS live,
+       COUNT(*) FILTER (WHERE is_cve)::int AS cve_total,
+       COUNT(*) FILTER (WHERE is_cve AND state IN ('open','running','paused'))::int AS cve_live,
+       COUNT(*) FILTER (WHERE NOT is_cve AND state IN ('open','running','paused'))::int AS non_cve_live
+FROM intents`, s.expID, cveIntentRegexSQL).Scan(&out.Total, &out.Live, &out.CVETotal, &out.CVELive, &out.NonCVELive)
+	return out, err
+}
+
 // RouteDistribution aggregates every non-deleted intent using the same route
 // key as dispatch (including asset and parent fallbacks). Counts come from the
 // full graph, even when open_intents/recent_done_intents are truncated.

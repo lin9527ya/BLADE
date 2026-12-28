@@ -1290,18 +1290,21 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 			out["matching_playbooks_note"] = "指纹匹配先验（非证据）；详情查 lookup_playbooks，验证后 record_playbook_feedback"
 		}
 	}
-	// CVE 库：按本任务范围内资产的指纹/产品/版本匹配。与打法库一样是**线索**，
-	// 不是漏洞证据；有脚本时可用 cve_exploit 实际触发（仍走 guard）。
+	// CVE 库：按本任务范围内资产的指纹/产品/版本匹配。只展示精确版本或强指纹的
+	// 高置信度旁路线索，不让无版本猜测抢占目标自身功能实测主航道。
 	if t.as != nil && t.taskID > 0 {
-		if matches, err := t.as.MatchCVEsForTask(t.taskID, 3); err == nil && len(matches) > 0 {
-			lines := make([]string, 0, len(matches))
-			for _, m := range matches {
-				lines = append(lines, renderCVEMatchLine(m))
+		if matches, err := t.as.MatchCVEsForTask(t.taskID, 6); err == nil {
+			if filtered := highConfidenceCVEMatches(matches, 2); len(filtered) > 0 {
+				lines := make([]string, 0, len(filtered))
+				for _, m := range filtered {
+					lines = append(lines, renderCVEMatchLine(m))
+				}
+				out["matching_cves"] = lines
+				out["matching_cves_note"] = "高置信度精确版本/强指纹 CVE 旁路线索（非证据，不替代目标自身功能/行为实测）；详情查 lookup_cves"
 			}
-			out["matching_cves"] = lines
-			out["matching_cves_note"] = "指纹匹配 CVE 线索（非证据）；详情查 lookup_cves，实际触发用 cve_exploit"
 		}
 	}
+	t.populateAttackSurfaceSummary(out)
 	// Edge total comes from COUNT(*), while parent/yield/fact/loot lineage for
 	// displayed windows uses scoped SQL edge queries instead of truncating at 5000 edges.
 	if total, eerr := t.ts.CountEdges(); eerr == nil {

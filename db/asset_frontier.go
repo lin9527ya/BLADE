@@ -1,6 +1,193 @@
 package db
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
+
+// AttackSurfaceServiceGap points to a live scoped HTTP service that does not
+// yet have any discovered endpoint assets in the task scope.
+type AttackSurfaceServiceGap struct {
+	AssetID int64  `json:"asset_id"`
+	Target  string `json:"target"`
+}
+
+// AttackSurfaceSummary is a compact 0-Token view of the target's real,
+// application-level attack surface (services, discovered endpoints, parameters,
+// tested endpoints, and auth-configured services) so Planner can balance actual
+// target testing against passive fingerprint/CVE checks.
+type AttackSurfaceSummary struct {
+	ServicesTotal            int                       `json:"services_total"`
+	HTTPServicesTotal        int                       `json:"http_services_total"`
+	ServicesWithEndpoints    int                       `json:"services_with_endpoints"`
+	ServicesWithoutEndpoints []AttackSurfaceServiceGap `json:"services_without_endpoints,omitempty"`
+	EndpointsTotal           int                       `json:"endpoints_total"`
+	EndpointsWithParams      int                       `json:"endpoints_with_params"`
+	EndpointsTested          int                       `json:"endpoints_tested"`
+	AuthConfiguredServices   int                       `json:"auth_configured_services,omitempty"`
+}
+
+func surfaceOriginKey(rawURL, domain, ip string, port int) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL != "" {
+		if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
+			host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+			p := u.Port()
+			if p == "" {
+				if strings.EqualFold(u.Scheme, "https") {
+					p = "443"
+				} else if strings.EqualFold(u.Scheme, "http") {
+					p = "80"
+				}
+			}
+			if host != "" {
+				if p != "" {
+					return host + ":" + p
+				}
+				return host
+			}
+		}
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	if host == "" {
+		host = strings.TrimSpace(ip)
+	}
+	if host == "" {
+		return ""
+	}
+	if port > 0 {
+		return host + ":" + itoaInt(port)
+	}
+	return host
+}
+
+func itoaInt(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	var buf [20]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
+
+// TaskAttackSurfaceSummary computes a lightweight summary of scoped services
+// and discovered/tested endpoints for the task (0-Token, single SQL pass).
+func (s *AssetStore) TaskAttackSurfaceSummary(taskID, expID int64) (*AttackSurfaceSummary, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`WITH `+scopeTargetCTE+`
+SELECT a.id, a.type, COALESCE(a.url,''), COALESCE(a.domain,''), COALESCE(a.ip,''),
+       COALESCE(a.port,0), COALESCE(a.service_type,''),
+       COALESCE(array_length(a.params, 1), 0)::int,
+       COALESCE(array_length(a.auth, 1), 0)::int,
+       EXISTS (
+         SELECT 1 FROM exploration_anchors ea
+         JOIN exploration_nodes en ON en.id=ea.node_id
+         WHERE ea.asset_id=a.id
+           AND ($2 <= 0 OR en.exploration_id=$2)
+           AND en.kind IN ('intent','fact','finding')
+           AND en.state <> 'deleted'
+       ) AS touched
+FROM assets a
+WHERE a.id IN (SELECT id FROM target)
+  AND a.type IN ('service','endpoint')
+  AND a.status <> 'archived'
+ORDER BY a.id ASC
+LIMIT 2000`, taskID, expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type svcRow struct {
+		id     int64
+		target string
+		origin string
+		host   string
+	}
+	var httpServices []svcRow
+	endpointOrigins := map[string]bool{}
+	endpointHosts := map[string]bool{}
+	sum := &AttackSurfaceSummary{}
+
+	for rows.Next() {
+		var id int64
+		var typ, rawURL, domain, ip, svcType string
+		var port, paramCount, authCount int
+		var touched bool
+		if err := rows.Scan(&id, &typ, &rawURL, &domain, &ip, &port, &svcType, &paramCount, &authCount, &touched); err != nil {
+			return nil, err
+		}
+		origin := surfaceOriginKey(rawURL, domain, ip, port)
+		hostOnly := origin
+		if idx := strings.LastIndex(hostOnly, ":"); idx > 0 {
+			hostOnly = hostOnly[:idx]
+		}
+		switch typ {
+		case "service":
+			sum.ServicesTotal++
+			if authCount > 0 {
+				sum.AuthConfiguredServices++
+			}
+			isHTTP := svcType == "http" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "http://") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "https://")
+			if isHTTP {
+				sum.HTTPServicesTotal++
+				target := strings.TrimSpace(rawURL)
+				if target == "" {
+					target = origin
+				}
+				httpServices = append(httpServices, svcRow{id: id, target: target, origin: origin, host: hostOnly})
+			}
+		case "endpoint":
+			sum.EndpointsTotal++
+			if paramCount > 0 {
+				sum.EndpointsWithParams++
+			}
+			if touched {
+				sum.EndpointsTested++
+			}
+			if origin != "" {
+				endpointOrigins[origin] = true
+			}
+			if hostOnly != "" {
+				endpointHosts[hostOnly] = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	const maxServiceGaps = 5
+	for _, svc := range httpServices {
+		hasEP := (svc.origin != "" && endpointOrigins[svc.origin]) || (svc.host != "" && endpointHosts[svc.host])
+		if hasEP {
+			sum.ServicesWithEndpoints++
+			continue
+		}
+		if len(sum.ServicesWithoutEndpoints) < maxServiceGaps {
+			sum.ServicesWithoutEndpoints = append(sum.ServicesWithoutEndpoints, AttackSurfaceServiceGap{
+				AssetID: svc.id,
+				Target:  svc.target,
+			})
+		}
+	}
+	return sum, nil
+}
 
 // AssetFrontierRow is a compact 0-Token per-asset strategic summary for the
 // Planner: it puts each active asset's acquired capabilities (footholds,
