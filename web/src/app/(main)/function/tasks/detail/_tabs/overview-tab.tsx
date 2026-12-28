@@ -138,6 +138,7 @@ function StatCard({
 }
 
 export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; sseConnected?: boolean }) {
+  const [showArtifacts, setShowArtifacts] = React.useState(false);
   const [showPlannerState, setShowPlannerState] = React.useState(false);
   const [showPolicies, setShowPolicies] = React.useState(false);
   const [showGoals, setShowGoals] = React.useState(true);
@@ -306,44 +307,70 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
 
   return (
     <div className="flex flex-col gap-4">
-      {/* 遗留物（P43）：我们留在目标上的东西。放在最前面——任务收尾前最该被看见的一条，
-          没清掉的 webshell 就是留在客户系统上的后门。
-          active 与 unknown 分开说：unknown 是"没去确认还在不在"，并进未清理会把
-          "我们不知道"说成"我们确认它还留着"（同检测三态的纪律）。 */}
+      {/* 遗留物（P43）：默认折叠为紧凑警示条，不挤占首屏驾驶舱；点击右侧展开明细与销账。 */}
       {((stats?.artifacts_uncleaned ?? 0) > 0 || (stats?.artifacts_unknown ?? 0) > 0) && (
-        <Card className="border-amber-500/40 bg-amber-500/5">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <AlertTriangleIcon className="size-4 text-amber-600 dark:text-amber-400" />
-              遗留物未清
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-1.5 text-sm">
-            {(stats?.artifacts_uncleaned ?? 0) > 0 && (
-              <p>
-                有 <strong className="tabular-nums">{stats?.artifacts_uncleaned}</strong> 件遗留物
-                <strong>仍留在目标上未清理</strong>——没清掉的 webshell 就是留在客户系统上的后门。
-              </p>
-            )}
-            {(stats?.artifacts_unknown ?? 0) > 0 && (
-              <p className="text-muted-foreground">
-                另有 <span className="tabular-nums">{stats?.artifacts_unknown}</span> 件<strong>未确认</strong>
-                还在不在（不是「已清理」，只是没去核）。
-              </p>
-            )}
-            <p className="text-muted-foreground text-xs">
-              清单与清理方式见导出的报告「遗留物与清理」一节，或在播报板/图里按「遗留物」筛选。
-            </p>
-            <div className="border-t pt-2">
-              <ArtifactPanel
-                artifacts={artifacts}
-                riskAccepted={artifactRiskAccepted}
-                onClear={clearArtifact}
-                onAcceptRisk={acceptArtifactRisk}
-              />
-            </div>
-          </CardContent>
-        </Card>
+        <Collapsible open={showArtifacts} onOpenChange={setShowArtifacts}>
+          <Card className="border-amber-500/40 bg-amber-500/5">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+                  <AlertTriangleIcon className="size-4 text-amber-600 dark:text-amber-400" />
+                  遗留物未清
+                  {(stats?.artifacts_uncleaned ?? 0) > 0 && (
+                    <Badge variant="destructive" className="h-5 px-1.5 text-[11px] tabular-nums">
+                      未清理 {stats?.artifacts_uncleaned}
+                    </Badge>
+                  )}
+                  {(stats?.artifacts_unknown ?? 0) > 0 && (
+                    <Badge
+                      variant="outline"
+                      className="h-5 border-amber-500/50 px-1.5 text-[11px] text-amber-700 tabular-nums dark:text-amber-300"
+                    >
+                      未确认 {stats?.artifacts_unknown}
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CollapsibleTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    {showArtifacts ? "收起遗留物" : "查看与处置"}
+                  </Button>
+                </CollapsibleTrigger>
+              </div>
+              {!showArtifacts && (
+                <CardDescription>
+                  存在留在目标上的未清/未确认遗留物，默认已收起以节省首屏空间，点击右侧「查看与处置」核对或销账。
+                </CardDescription>
+              )}
+            </CardHeader>
+            <CollapsibleContent>
+              <CardContent className="flex flex-col gap-1.5 text-sm">
+                {(stats?.artifacts_uncleaned ?? 0) > 0 && (
+                  <p>
+                    有 <strong className="tabular-nums">{stats?.artifacts_uncleaned}</strong> 件遗留物
+                    <strong>仍留在目标上未清理</strong>——没清掉的 webshell 就是留在客户系统上的后门。
+                  </p>
+                )}
+                {(stats?.artifacts_unknown ?? 0) > 0 && (
+                  <p className="text-muted-foreground">
+                    另有 <span className="tabular-nums">{stats?.artifacts_unknown}</span> 件<strong>未确认</strong>
+                    还在不在（不是「已清理」，只是没去核）。
+                  </p>
+                )}
+                <p className="text-muted-foreground text-xs">
+                  清单与清理方式见导出的报告「遗留物与清理」一节，或在播报板/图里按「遗留物」筛选。
+                </p>
+                <div className="border-t pt-2">
+                  <ArtifactPanel
+                    artifacts={artifacts}
+                    riskAccepted={artifactRiskAccepted}
+                    onClear={clearArtifact}
+                    onAcceptRisk={acceptArtifactRisk}
+                  />
+                </div>
+              </CardContent>
+            </CollapsibleContent>
+          </Card>
+        </Collapsible>
       )}
 
       {/* 运行驾驶舱：心跳 + 实时并发 Worker 槽位（点击直达会话） */}
@@ -569,6 +596,13 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
             />
           </CardContent>
         </Card>
+      </div>
+
+      {/* Stat cards：紧贴进行中意图下方展示核心规模指标 */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
+        <StatCard label="待领意图" value={totalOpen} icon={ShieldCheckIcon} sub="可领（前置已满足）" />
+        <StatCard label="确认发现" value={totalFindings} icon={BugIcon} sub="本任务" />
+        <StatCard label="意图总数" value={totalIntents} icon={AlertTriangleIcon} sub="不含已丢弃" />
       </div>
 
       {/* 依赖阻塞：open 但 strict 前置仍活跃 */}
@@ -1689,12 +1723,6 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
           <p className="text-muted-foreground text-sm">暂无测试范围，添加后可作为资产覆盖度的分母。</p>
         )}
       </CollapsibleOverviewCard>
-      {/* Stat cards */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
-        <StatCard label="待领意图" value={totalOpen} icon={ShieldCheckIcon} sub="可领（前置已满足）" />
-        <StatCard label="确认发现" value={totalFindings} icon={BugIcon} sub="本任务" />
-        <StatCard label="意图总数" value={totalIntents} icon={AlertTriangleIcon} sub="不含已丢弃" />
-      </div>
     </div>
   );
 }

@@ -74,3 +74,40 @@ func TestWorkerSlotsEndpoint(t *testing.T) {
 		t.Fatalf("history: %d %s", hist.Code, hist.Body)
 	}
 }
+
+func TestAssignIntentsToWorkerSlotsProjectsPerIntentWorkers(t *testing.T) {
+	base := []WorkerSlotDTO{
+		{Slot: 1, Name: "work#1", Session: "slot:1", State: "idle"},
+		{Slot: 2, Name: "work#2", Session: "slot:2", State: "idle"},
+		{Slot: 3, Name: "work#3", Session: "slot:3", State: "idle"},
+	}
+	legacy := []*db.Node{
+		{ID: 10, Owner: "work#2", State: "running", Payload: []byte(`{"summary":"legacy slot 2"}`)},
+	}
+	live := []*db.Node{
+		{ID: 10, Owner: "work#2", State: "running", Payload: []byte(`{"summary":"legacy slot 2"}`)},
+		{ID: 205, Owner: "worker#205", State: "running", Payload: []byte(`{"summary":"per-intent B"}`)},
+		{ID: 101, Owner: "worker#101", State: "running", Payload: []byte(`{"summary":"per-intent A"}`)},
+		{ID: 309, Owner: "worker#309", State: "running", Payload: []byte(`{"summary":"overflow validation"}`)},
+	}
+
+	got := assignIntentsToWorkerSlots(base, legacy, live)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 slots (3 base + 1 extra running), got %+v", got)
+	}
+	// Slot 2 keeps legacy work#2 intent #10.
+	if got[1].IntentID != "10" || got[1].Session != "slot:2" || got[1].State != "running" {
+		t.Fatalf("slot 2 should preserve legacy intent: %+v", got[1])
+	}
+	// Free slots 1 and 3 get per-intent running workers sorted by ID asc (101, 205).
+	if got[0].IntentID != "101" || got[0].Session != "intent:101" || got[0].State != "running" {
+		t.Fatalf("slot 1 should receive worker#101: %+v", got[0])
+	}
+	if got[2].IntentID != "205" || got[2].Session != "intent:205" || got[2].State != "running" {
+		t.Fatalf("slot 3 should receive worker#205: %+v", got[2])
+	}
+	// Overflow running intent #309 appends as Slot 4 instead of being dropped.
+	if got[3].Slot != 4 || got[3].IntentID != "309" || got[3].State != "running" {
+		t.Fatalf("slot 4 should capture overflow running worker#309: %+v", got[3])
+	}
+}
