@@ -886,7 +886,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	o.LootExecEnabled = lootExecEnabled
 	o.LootExecTaskEnabled = func(taskID int64) bool { return pg.TaskLootExecEnabled(taskID) }
 	o.PlaybookAutoValidationEnabled = func() bool {
-		return pg.GetBool(settingPlaybookAutoValidation, true)
+		return pg.GetBool(settingPlaybookAutoValidation, false)
 	}
 	o.OASTConfig = oastConfig
 	agent.NucleiOASTServer = func() string {

@@ -58,8 +58,8 @@ const (
 
 // Drift correction thresholds. vars so tests can shrink them.
 var (
-	driftWakeAfter   = 2 * time.Minute
-	driftRewakeAfter = 10 * time.Minute
+	driftWakeAfter   = 15 * time.Minute
+	driftRewakeAfter = 30 * time.Minute
 	// driftMinCheckInterval bounds event-driven assessments: worker settles can
 	// be frequent, and the assessment runs several read queries.
 	driftMinCheckInterval = 10 * time.Second
@@ -171,7 +171,7 @@ func (e *Engine) maybeWakeDriftCorrection(t *Task) {
 // (wakes >= 2). It never interrupts running workers or clears TodoWrite; the
 // reset takes effect cleanly at the start of the next autonomous planner round.
 func (e *Engine) maybeScheduleDriftAutoReset(t *Task, wakes int) bool {
-	if e == nil || t == nil || wakes < 2 {
+	if e == nil || t == nil || wakes < 3 {
 		return false
 	}
 	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlannerAutoContextReset, true) {
@@ -231,9 +231,9 @@ func formatDriftCorrectionDetail(a db.DriftCorrectionAssessment, wakes int) stri
 				a.OffGoalLiveIntents, int(a.UnlinkedYieldShare*float64(a.YieldedFacts)+0.5), a.YieldedFacts, a.UnlinkedYieldShare*100)
 		}
 	}
-	fmt.Fprintf(&b, "这是第 %d 次纠偏。", wakes)
-	if wakes >= 2 {
-		b.WriteString("连续纠偏仍未出现能力证据：不要重复同一审计路线，考虑 abandon_goal 或更换利用链，并在计划中说明当前路线为何无法产出 access/credential/foothold。")
+	fmt.Fprintf(&b, "这是第 %d 次客观节奏提醒（仅供参考）。", wakes)
+	if wakes >= 3 {
+		b.WriteString("该目标已连续多轮未出现能力级突破：由你自主评估是否继续沿当前深度链推进、切换全新思路或评估目标可达性。")
 	}
 	return b.String()
 }

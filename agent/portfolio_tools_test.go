@@ -76,7 +76,7 @@ func goalRow0(t *testing.T, ts *db.ExplorationStore) int64 {
 
 func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=6, hardCap=12
+	tools.SetWorkerConcurrency(2) // softCap=12, hardCap=24
 
 	// An open goal must exist: self-assigned priority only matters (and only may
 	// be distrusted) while there is a goal to serve. Link the seed intent so the
@@ -92,7 +92,7 @@ func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	// Fill up to hardCap directly via store (already includes 1 open intent from
 	// newToolWorker). Backlog rows are goal-linked so the shared unlinked quota
 	// does not intercept the request before the hardCap check.
-	for i := 0; i < 11; i++ {
+	for i := 0; i < 23; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goalRow0(t, ts)}, 5, nil, "planner", []db.IntentEdge{{From: goalRow0(t, ts), Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -170,8 +170,8 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 		}
 	}
 
-	// Overloaded queue (claimable >= softCap=6) suppresses idle/standby nudges and restores backpressure banner.
-	for i := 0; i < 6; i++ {
+	// Overloaded queue (claimable >= softCap=12) suppresses idle/standby nudges and restores backpressure banner.
+	for i := 0; i < 12; i++ {
 		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("queue %d", i)}, 5, nil, "planner"); err != nil {
 			t.Fatal(err)
 		}
@@ -230,10 +230,10 @@ func TestFrontierBudgetStandbyTargetPure(t *testing.T) {
 		wantSoft int
 		wantHard int
 	}{
-		{2, 6, 12},
-		{3, 6, 12},
-		{4, 8, 12},
-		{8, 16, 24},
+		{2, 12, 24},
+		{3, 12, 24},
+		{4, 12, 24},
+		{8, 24, 48},
 	} {
 		nilTools.SetWorkerConcurrency(tc.workers)
 		soft, hard := nilTools.frontierBudgetCaps()
@@ -486,5 +486,18 @@ func TestFrontierBudgetExposesGoalGap(t *testing.T) {
 	}
 	if ids, _ := m["goal_gap_ids"].([]int64); len(ids) != 2 {
 		t.Fatalf("ids=%v", m["goal_gap_ids"])
+	}
+}
+
+func TestSanitizeFreeRiskAreaPreservesOpenLabels(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"deserialization", "deserialization"},
+		{"  Cache Poisoning ", "cache-poisoning"},
+		{"prototype_pollution", "prototype_pollution"},
+		{"", ""},
+	} {
+		if got := sanitizeFreeRiskArea(tc.in); got != tc.want {
+			t.Fatalf("sanitizeFreeRiskArea(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

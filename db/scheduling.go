@@ -464,30 +464,21 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		c.Goal += 40
 	}
 	if signals.GoalDemand[n.ID] {
-		// A goal with no live branch (or only branches that produced nothing) is
-		// an actual gap, not a tie-breaker. This bonus enters the tier so
-		// FairWait/breadth promotion of an unrelated old branch cannot push it
-		// down.
-		c.GoalGap = 100
-	}
-	// Goal relevance is a score signal, not an unconditional tier shift: restore
-	// the 0.9.42/0.9.47 balance. A verified goal link gets the soft +40 (enough
-	// to break same-tier ties) and an actionable goal gap gets GoalGap=+100; a
-	// P8 explicitly-declared exploration branch must still be able to outrank a
-	// healthy P5 goal branch. Only silent drift while an actionable gap exists
-	// loses one tier.
-	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] {
-		c.GoalTier = -1
+		// Gentle same-tier preference for starving goals without overriding
+		// the model's explicit priority tier.
+		c.GoalGap = 40
 	}
 	if focus.HasTargets() {
+		// Gentle focus tilt (<100 pts) so focus breaks same-priority ties without
+		// creating a multi-tier cliff that overrides the model's explicit priority.
 		if focus.Matches(route, assetIDs) {
 			if focus.Mode == ExploreModeDeepen {
-				c.Focus = 200
+				c.Focus = 60
 			} else {
-				c.Focus = 100
+				c.Focus = 40
 			}
 		} else if focus.Mode == ExploreModeDeepen {
-			c.Focus = -80
+			c.Focus = -20
 		}
 	}
 	c.YieldMomentum = signals.AncestryBonus[n.ID] + signals.RouteMomentum[route]
@@ -519,25 +510,16 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		c.Retries = -attempts * 12
 	}
 	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.YieldMomentum + c.CostEfficiency + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
-	// Quantize structural value into 100-pt tiers so same-tier FairWait imposes a
-	// strict weak order without ever allowing stale low-priority items to preempt
-	// focused or high-priority deep-exploitation steps. Excess per-route running
-	// (>=2) applies tier damping, and long-waited healthy explore branches (>=30m,
-	// P>=4) earn +1 tier promotion so they do not starve indefinitely across tiers.
-	excessCongestion := 0.0
-	if running >= 2 {
-		excessCongestion = -float64(running-1) * 100
-	}
+	// Keep congestion strictly as a gentle same-tier score signal (c.Congestion = -25*running)
+	// without dropping an entire priority tier when the model intentionally parallels work.
 	fairPromotion := 0.0
-	// A 30-minute-old side branch used to earn the same +100 as a starving goal.
-	// While an actionable goal gap exists (a candidate that can actually fill a
-	// starving goal is on the table), age may not outbid it. Zero-branch or
-	// waiting-only goals are not actionable (ActionableGoalGap=false) and must
-	// not switch off fairness for the whole task.
 	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 && !signals.ActionableGoalGap {
 		fairPromotion = 100
 	}
-	tier := int(math.Floor((c.Priority + c.Focus + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + excessCongestion + fairPromotion + float64(c.GoalTier)*100) / 100.0))
+	// Quantize structural value into 100-pt tiers based strictly on the model's
+	// explicit Priority plus structural dependency/restart/fairness gates;
+	// Focus, GoalGap, Congestion, and YieldMomentum remain same-tier tie-breakers.
+	tier := int(math.Floor((c.Priority + c.Dependency + c.Restart + fairPromotion) / 100.0))
 
 	fair := frontierOverdue(n, now)
 	reason := "score_then_id"

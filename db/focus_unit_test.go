@@ -34,8 +34,8 @@ func TestScoreIntentWithSignalsTierAndBoundedAging(t *testing.T) {
 
 	focus := ExplorationFocus{Mode: ExploreModeDeepen, FocusRoutes: []string{"admin-rce"}, FocusAssetIDs: []int64{42}}
 	signals := IntentDispatchSignals{
-		AncestryBonus:  map[int64]float64{2: 140},
-		RouteMomentum:  map[string]float64{"admin-rce": 80, "recon": -40},
+		AncestryBonus:  map[int64]float64{2: 30},
+		RouteMomentum:  map[string]float64{"admin-rce": 15},
 		RunningByRoute: map[string]int{"admin-rce": 1},
 	}
 
@@ -52,8 +52,18 @@ func TestScoreIntentWithSignalsTierAndBoundedAging(t *testing.T) {
 	if scFocus.Components.Route != 0 {
 		t.Fatalf("deepen mode must not apply breadth Route penalty to focused route, got %.1f", scFocus.Components.Route)
 	}
-	if scFocus.Components.Focus != 200 || scFocus.Components.YieldMomentum != 220 || scFocus.Components.Congestion != -25 {
+	if scFocus.Components.Focus != 60 || scFocus.Components.YieldMomentum != 45 || scFocus.Components.Congestion != -25 {
 		t.Fatalf("unexpected focus/yield/congestion components: %+v", scFocus.Components)
+	}
+	// Verify explicit model priority always wins over focus/momentum tie-breakers:
+	// a priority=8 fresh direction outranks a priority=6 focused high-momentum chain.
+	freshP8 := &Node{ID: 3, Priority: 8, State: "open", CreatedAt: now, Payload: pLow}
+	focusP6 := &Node{ID: 2, Priority: 6, State: "open", CreatedAt: now, Payload: pFocus}
+	scFreshP8, tierFreshP8 := scoreIntentWithSignals(freshP8, now, "deserialization", 1, 5, false, focus, signals)
+	scFocusP6, tierFocusP6 := scoreIntentWithSignals(focusP6, now, "admin-rce", 5, 5, false, focus, signals)
+	if tierFreshP8 <= tierFocusP6 || scFreshP8.Score <= scFocusP6.Score {
+		t.Fatalf("explicit P8 fresh direction must outrank P6 focused momentum chain: fresh=(tier=%d score=%.1f) vs focus=(tier=%d score=%.1f)",
+			tierFreshP8, scFreshP8.Score, tierFocusP6, scFocusP6.Score)
 	}
 	sum := scFocus.Components.Priority + scFocus.Components.Focus + scFocus.Components.YieldMomentum +
 		scFocus.Components.Dependency + scFocus.Components.Restart + scFocus.Components.Congestion +
@@ -71,10 +81,10 @@ func TestFindingSeverityTiersAndBreakthrough(t *testing.T) {
 		breakFree  bool
 		breakBound bool
 	}{
-		{"critical", "high", 140, true, true},
-		{"HIGH", "high", 140, true, true},
-		{"", "high", 140, true, true},
-		{" medium ", "medium", 20, false, false},
+		{"critical", "high", 30, true, true},
+		{"HIGH", "high", 30, true, true},
+		{"", "high", 30, true, true},
+		{" medium ", "medium", 10, false, false},
 		{"low", "low", 0, false, false},
 		{"INFO", "low", 0, false, false},
 		{"informational", "low", 0, false, false},

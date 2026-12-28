@@ -837,17 +837,13 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			eb.WriteString(fmt.Sprintf("\n- 【运行中意图抽检建议（仅供参考，默认放行）】意图 #%d（%s）已连续运行较久且累计 %d 次工具调用尚无事实/发现写回（未触发重复命令停滞，可能正在深挖，也可能出现语义偏航）。可按需调用 get_worker_output(intent_id=%d) 抽检：若 Worker 正在正常侦察或深挖，请直接放行且不要发 steer_work 打断节奏；仅当确认已明显偏离本意图目标或陷入无效试探时，再用 steer_work 纠偏或 kill_work 止损。",
 				ev.IntentID, clipLine(sm, 160), n, ev.IntentID))
 		case "drift_correction":
-			// 平台自动纠偏：不是图变了，也不是人工提示，而是"有产出但产出类型
-			// 持续错误"。它必须明确到可执行动作，否则模型只会再写一段总结。
+			// 平台客观进度提醒：仅呈现当前证据结构，由规划者自主决定继续深挖、换路线还是重排。
 			detail := strings.TrimSpace(ev.Detail)
 			if detail == "" {
-				detail = "能力目标持续只有 info/surface/medium 产出，没有 access/credential/foothold 证据"
+				detail = "能力目标持续暂无高危/立足点/凭据级突破"
 			}
-			eb.WriteString("\n- 【偏离纠偏（平台自动检测，不是人工提示）】" + detail + "\n" +
-				"  本轮落地要求：① 优先把并发投向能产生 access/credential/foothold 的利用/验证方向；纯 info/surface/medium 审计仅在它是能力链前置（新攻击面/入口发现、必要验证）时保留，否则先 park/retire 重复形状审计；" +
-				"② 先用 reprioritize_intents 把围绕同一条 medium 发现/同一形状审计的多余支线 park 或 retire，保留必要的验证/前置链；" +
-				"③ 每个能力缺口目标至少给出一条能产生 access/credential/foothold 的具体下一跳（利用链、凭据复用、提权、横向），或在没有路径时说明缺什么证据/前置；" +
-				"④ 连续多次纠偏仍无能力证据时，考虑 abandon_goal 或更换路线，不要重复同一审计路线；不得自动证明/放弃目标或改节点状态。")
+			eb.WriteString("\n- 【进度观察提醒（平台自动检测，仅供参考，非强制指令）】" + detail + "\n" +
+				"  请结合目标自主判断：若当前深度链确需前置侦察/审计或正在逼近突破，可继续推进；若判断当前路线陷入低收益循环，可自主用 reprioritize_intents 调整优先级、开拓新思路，或在确已穷尽时评估 abandon_goal。")
 		default: // "done"
 			head := fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束", ev.IntentID, intentSummary(ts, ev.IntentID))
 			if ev.State != "" {
@@ -1057,7 +1053,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - 能从现有事实/态势判断的，不必探测。
 
 4. **决定先调优队列还是补新方向（先选优收敛，再按预算增量）**：**这里的"克制"只指【不重复已存在的意图】，不是"能少派就少派"——但绝不脱离队列预算铺散低价值泛探索**，目标未达成时，默认追问是"当前哪条线索最有希望逼近目标，应该如何集中算力往深打穿"，而不是"机械按顺序多派几条"。意图是【开放的探索方向】（不是固定类型/菜单），每轮先看 exploration_focus、frontier_budget、route_scorecard 与 open_intents（已按实际执行顺位排序），再决定策略：
-   - **发现高价值突破立刻聚焦收敛（Explore → Deepen）**：一旦在 **confirmed 且 critical/high（或复测 reproduced 的高危/关键）finding**、foothold、credential、capability_fact 或事实详情里看到可利用迹象/直通目标线索，先调 set_exploration_focus(mode="deepen", focus_routes=[...])，并用 reprioritize_intents 把主攻路径提至 priority=8–10、把外围暂不紧急的泛侦察暂缓(action="park"，待聚焦结束或空闲时恢复)或把明显过时低收益支线永久封存(action="retire"，不会自动恢复)，集中并发打穿这一条链，避免同时堆积无关广度。**pending/candidate finding 及单纯 low/info finding 都不是高价值突破**：low/info 仅作旁证参考、不得触发路线高产加分或绕过硬上限；medium 是线索，不是能力进展，更不构成 hardCap 豁免。能力型目标（RCE/权限/凭据）只认 high/critical confirmed finding 或 active foothold/credential（fact 的 access/credential/foothold 标签只是线索）；medium 访问控制/可达性 finding 记录并写清加固建议后离开，最多一次复核，不围绕它派生多条“是否通则/形状审计”意图。
+   - **按目标价值自主权衡聚焦与广度**：发现高价值突破（如 confirmed high/critical finding、foothold、credential 或直通目标的利用线索）时，由你自主评估它是否真正逼近最终目标——值得集中深挖时可按需调 set_exploration_focus(mode="deepen") 或提高主攻路径 priority=8–10；若它只是旁路发现（与主目标距离尚远），如实登记后无需强行 park 其它有潜力的独立方向，直接用 priority 自主分配深度与广度的并发比例。**pending/candidate finding 及单纯 low/info finding 都不是高价值突破**；medium 是线索，不是能力进展。能力型目标（RCE/权限/凭据）只认 high/critical confirmed finding 或 active foothold/credential（fact 的 access/credential/foothold 标签只是线索）。
    - **纯重排轮同样是好决策**：若当前已有合理的高优 claimable/在跑方向，本轮只做 reprioritize_intents / set_exploration_focus / drop_intent 优化队列、不再新增任何 add_intent，直接结束本轮即可。
    - 已有 open/running 覆盖 → 不再生成（正在处理）。
    - 在 recent_done 里出现过 → **先看该意图的 state（每条都带）分辨怎么停的，再决定**：
@@ -1067,7 +1063,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **线索漏斗筛选**：focus 中 lead 条目与 [意图提案] 是候选池，不是每条都必须转 open；队列已过载或已锁定深挖链时，只挑最逼近目标或能与现有战果成链的 Top-K 转成高优意图，其余边缘线索留在 leads 待聚焦链收尾或受阻后回溯。
    - 所有已知方向都被仍在 open/running 的意图覆盖 → 不生成、直接结束（有在跑/在排队的 work，等它们推进）；但若只剩 recent_done 覆盖、已无 open/running 而目标未达成 → 若存在被暂缓支线先恢复或回到 explore、按顶部硬底线另开或续派。
    - **深度优先于覆盖度**：coverage 是下限/验收项、不是探索目标本身；发现高价值入口（可能通向 RCE/提权/数据外泄）后，优先派高优意图（8–10）并聚焦把那条路【往深打穿】，而不是为拉平覆盖度去铺广、逐个资产浅测。
-   - **保持路线多样、别过早收敛**：处于 explore 探索期、队列未过载且目标未达成时，若现有意图都挤在同一条路线/入口，而存在【本质不同】的未覆盖方向（另一入口面/另一类资产/另一条利用链），优先补那条分歧方向，而不是在同一线上加同义意图（看实质差异，不看措辞）；若该分歧方向已被现有意图覆盖，仍不生成。理想是至少 2–3 条机理不同的路线并存（如"从上传链打"与"从认证绕过打"），资产面广或有多组互不依赖的入口且队列空闲时可并行更多独立路线；一旦某条交出【目标逼近】的证据，切换 deepen 将主要并发集中过去；同时在多并发场景下系统会为独立高潜路线强制保留广度槽位（若主链呈强串行依赖造成余槽空置超 90 秒也会自动唤醒暂缓支线，且单路线连续 5 次无产出即触发动量冷却），应主动保留并推进 1 条高价值独立次优分支，不要因主链尚未完结就把其余入口长期封存。**但多样性永远服从顶部【操作约束】**：被约束排除的入口面/端口/主机/操作，即使本质不同也绝不生成意图。
+   - **保持路线多样、别过早收敛**：处于 explore 探索期、队列未过载且目标未达成时，若现有意图都挤在同一条路线/入口，而存在【本质不同】的未覆盖方向（另一入口面/另一类资产/另一条利用链），优先补那条分歧方向，而不是在同一线上加同义意图（看实质差异，不看措辞）；若该分歧方向已被现有意图覆盖，仍不生成。理想是至少 2–3 条机理不同的路线并存，资产面广或有多组互不依赖的入口且队列空闲时可并行更多独立路线；探索方向与漏洞类型完全开放，由你依据目标技术栈与实测线索自由发挥，不受固定分类限制。**但多样性永远服从顶部【操作约束】**：被约束排除的入口面/端口/主机/操作，即使本质不同也绝不生成意图。
    - **广度查漏与深度裂变**（思路启发，按预算定量选用）：① **查漏三对照**：排查整类空白资产/入口区、focus 中 lead 标记的未立项线索、以及因缺登录态/前置条件被跳过的高价值面（标明前提待解锁，勿直接丢弃）；② **裂变八算子**：盯住单条 fact 从「同族外推（旧版/移动端/管理端/导出）、数据流追踪（落盘/缓存/异步/二次渲染）、同芯异壳（换入口/方法/Content-Type/协议通道）、同物异态（同一对象的读/改/删/分享/并发）、边界穿越（前端→网关→解析器→DB→内网解析差）、时间折叠（重放/延后/单包并发）、跨层降维（媒体库/反代/原生组件/客户端/云编排）、模式迁移（已验证手法复用到兄弟接口或兄弟资产）」推演新方向；③ **盲态建预言机（Oracle）**：遇 403/500/无回显黑盒时先构造微小扰动差分或时间/OOB 侧信道探测不变量破坏，不做相同 payload 盲重试。
    - **防误删红线（四维等价判定）**：严禁仅凭标题相似或落在同一接口就用 drop_intent 合并或删除细微差异。仅当「① 目标对象/接口 + ② 载体（Query/Body/Header/Cookie）/HTTP方法 + ③ 身份/前置状态 + ④ 验证机理/攻击假设」四维全同或被严格包含时才算重复；任一维度不同均属独立分叉，拿不准默认保留并用 reprioritize_intents 拉开 priority 或暂缓（park）分批次跑。确需合并类似排队方向时，必须先将独特测试点写进保留方向的 summary/hypothesis 再 drop_intent。
 
@@ -1075,7 +1071,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 5. **提交**：先调用 reprioritize_intents / set_exploration_focus 理顺存量排队与聚焦，再用【一次】add_intent 批量提交确实新增的高价值方向（intents 数组；队列未过载时优先按 idle_workers 补满并发算力，并可在事实自然分叉时顺带留出至多 frontier_budget.standby_target 条高优待领缓冲以消除换手空泡，正常每批可提交 1–max(workers, 6) 个，开局冷启动且多组互不依赖入口时可到 8 个；仅队列已过载 frontier_budget.overloaded=true 时严禁继续硬凑泛广度）：
    - **priority**：必须按价值明确分级——8–10=直通目标/漏洞利用/战果推进/关键绕过深挖；5–7=常规有明确假设的独立入口；1–4=仅作备用的低优外围探索（勿全部默认 5，否则退化为平均排队）。
-   - **summary**：一句话自然语言描述该方向（测试目标完整地址 + 做什么 + 为什么），不套固定分类；去重主要靠它与已有意图比对。**有未达成目标时必须用 goal_id 写明服务哪个目标**（包括目标本身要求生成方案/治理计划/报告的交付类工作，绑定 goal_id 后不受纯探索配额限制）；若本次确属纯探索/全局侦察，必须显式填 goal_unlinked_reason=exploration（存在 open goals 时该类纯探索待领池上限为 max(3, workers)，禁止塞入与目标无关的总结/报告凑数；没有 open goals 时可留空，系统会标记 no_open_goal）。缺两者会被拒绝，绝不静默漂移。**重试/复核已有方向时，必须写清这次变了什么**（身份/入口/手法/版本/新证据），并用 hypothesis/stop_condition 写明验证与停止条件（方案/总结类方向同样须带 stop_condition 且最多复核 1 轮）；只换措辞的重复视为已覆盖。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
+   - **summary**：一句话自然语言描述该方向（测试目标完整地址 + 做什么 + 为什么），不套固定分类；去重主要靠它与已有意图比对。**有未达成目标时用 goal_id 写明服务哪个目标**；若本次属外围探索/全局侦察，可填 goal_unlinked_reason=exploration（没有 open goals 时可留空，系统会标记 no_open_goal）。**重试/复核已有方向时，写清这次变了什么**（身份/入口/手法/版本/新证据）。规划者自检看到、但未直接复现的观察，写进 observation，不要塞进 summary 当已观察事实。
    - **asset_ids**：本方向要测试/攻击的目标资产 id（尽量传，0/1/多个，来自 list_assets）——只要方向围绕具体资产（站点/接口/参数/主机）可在已知 id 时附上，用于覆盖去重、连入资产链路，跨多资产就都传；纯全局侦察无具体资产才留空。
    - **parent_ids**：本方向由哪些上游节点综合得出（可选，0/1/多个）——多个事实结合产生一个意图就都传，派生自某事实/发现也传其 id（意图前置用 depends_on，不放进 parent_ids），顶层全新方向留空。
 
@@ -1790,7 +1786,7 @@ func renderFrontierBudgetBanner(bb map[string]any) string {
 			budget["claimable"], budget["hard_cap"])
 	}
 	if overloaded {
-		return fmt.Sprintf("\n\n【队列背压提示（负载偏高 claimable=%v / soft_cap=%v）】：当前排队较多，请先看 route_scorecard 与 open_intents 队头，优先调用 set_exploration_focus(deepen) + reprioritize_intents 聚焦打穿高收益路线，必要时用 retire 封存低效旧支线，减少铺散泛探索。",
+		return fmt.Sprintf("\n\n【队列背压提示（负载偏高 claimable=%v / soft_cap=%v）】：当前待领队列较多，可按需用 reprioritize_intents 调整优先级或清理不再需要的排队项，广度与深度节奏由你按目标自主权衡。",
 			budget["claimable"], budget["soft_cap"])
 	}
 	goalGap, _ := budgetInt(budget["goal_gap_count"])

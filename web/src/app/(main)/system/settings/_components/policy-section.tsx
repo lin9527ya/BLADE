@@ -603,8 +603,8 @@ export function PolicySection({ s }: { s: ReturnType<typeof useSettingsState> })
           describedBy="playbook-auto-validation-description"
           label={
             playbookAutoValidation
-              ? "已开启（默认）· 指纹严格命中后自动建验证意图，验证结果回流打法库"
-              : "已关闭 · 不自动创建/派发验证意图；手动 lookup_playbooks 与反馈仍可用"
+              ? "已开启 · 指纹严格命中后自动建验证意图，验证结果回流打法库"
+              : "已关闭（默认）· 不自动创建/派发验证意图；手动 lookup_playbooks 与反馈仍可用"
           }
           checked={playbookAutoValidation}
           disabled={!loaded || savingPlaybookAutoValidation}

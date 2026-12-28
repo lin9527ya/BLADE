@@ -209,7 +209,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"opsec_noise_level":                noiseLevel(s.m.pg),
 		"finding_evidence_verify":          evidenceVerifySetting(s.m.pg).String(),
 		"agent_auto_retest":                s.m.pg.GetBool(settingAutoRetest, false),
-		"playbook_auto_validation_enabled": s.m.pg.GetBool(settingPlaybookAutoValidation, true),
+		"playbook_auto_validation_enabled": s.m.pg.GetBool(settingPlaybookAutoValidation, false),
 		"task_token_budget":                s.taskTokenBudget(),
 		"task_token_budget_pause":          s.m.pg.GetBool(settingTokenBudgetPause, false),
 		"llm_monthly_budget_usd":           func() float64 { b, _ := llmBudgetSettings(s.m.pg); return b }(),

@@ -601,9 +601,11 @@ func confirmedFindingAncestryBonus(severity string) float64 {
 	case "low":
 		return 0
 	case "medium":
-		return 20
+		return 10
 	default:
-		return 140
+		// Keep ancestry boost strictly within same-priority tie-breaking (<100)
+		// so side findings never override the Planner's explicit priority tier.
+		return 30
 	}
 }
 
@@ -876,14 +878,12 @@ WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids); qerr == nil {
 			if !ok || !st.Starving {
 				continue
 			}
-			// A capability goal's gap bonus only goes to candidates that can
-			// actually produce capability evidence; an offline audit carrying
-			// goal_id stays queued but does not drain the gap bonus.
-			if st.RequiresCapability && !producesCap[intentID] {
-				continue
-			}
+			// Any intent explicitly linked to a starving goal gets the gentle
+			// same-tier GoalGap preference without requiring a fixed produces enum.
 			sig.GoalDemand[intentID] = true
 		}
+		_ = needCapability
+		_ = producesCap
 	}
 	// Candidates with neither a goal edge nor a declared reason are silent drift.
 	// Declared reasons (exploration/seed/human_direct/cleanup) keep their upside:
@@ -1058,34 +1058,16 @@ GROUP BY r.route`, s.expID)
 			sig.RunningByRoute[route] = running
 		}
 		switch {
-		case recentTotal >= 5 && recentEmpty == recentTotal:
-			// Consecutive 5 empty outcomes cool down even routes that yielded early wins.
-			sig.RouteMomentum[route] = -40
 		case breakthroughs >= 2:
-			sig.RouteMomentum[route] = 100
+			// Gentle same-tier tie-breaker only; never overrides explicit priority
+			// or automatically cools down hard exploration paths after empty probes.
+			sig.RouteMomentum[route] = 25
 		case breakthroughs == 1:
-			sig.RouteMomentum[route] = 80
+			sig.RouteMomentum[route] = 15
 		}
+		_ = recentTotal
+		_ = recentEmpty
 		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
-	}
-	// Cost-aware information-gain damping (InfoGain / Cost): routes that have
-	// already spent >= 100k tokens without producing any breakthrough or positive
-	// momentum receive a gentle, capped score penalty (max -30).
-	if costs, cerr := s.RouteCostStats(20); cerr == nil && len(costs) > 0 {
-		for _, c := range costs {
-			if c.Route == "" || sig.RouteMomentum[c.Route] > 0 {
-				continue
-			}
-			totalTokens := c.InputTokens + c.OutputTokens + c.CacheRead + c.CacheWrite
-			if totalTokens < 100_000 {
-				continue
-			}
-			penalty := -float64(totalTokens/50_000) * 5.0
-			if penalty < -30 {
-				penalty = -30
-			}
-			sig.RouteCostPenalty[c.Route] = penalty
-		}
 	}
 	return sig, rrows.Err()
 }

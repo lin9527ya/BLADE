@@ -12,11 +12,22 @@ func TestGoalGapBonusEntersTierAndOutranksFairBreadth(t *testing.T) {
 	demand := IntentDispatchSignals{GoalOpen: map[int64]bool{1: true, 2: true}, GoalDemand: map[int64]bool{1: true}, GoalStale: map[int64]bool{}}
 	scGoal, tierGoal := scoreIntentWithSignals(goalIntent, now, "r1", 1, 1, false, ExplorationFocus{}, demand)
 	scPlain, tierPlain := scoreIntentWithSignals(plainIntent, now, "r1", 1, 1, false, ExplorationFocus{}, demand)
-	if scGoal.Components.GoalGap != 100 || tierGoal <= tierPlain || scGoal.Score <= scPlain.Score {
-		t.Fatalf("goal gap not effective: goal(tier=%d score=%.1f) plain(tier=%d score=%.1f)", tierGoal, scGoal.Score, tierPlain, scPlain.Score)
+	// GoalGap is a same-tier tie-breaker (+40) that breaks ties cleanly without
+	// overriding the model's explicit priority tier.
+	if scGoal.Components.GoalGap != 40 || tierGoal != tierPlain || scGoal.Score <= scPlain.Score {
+		t.Fatalf("goal gap tie-break mismatch: goal(tier=%d score=%.1f) plain(tier=%d score=%.1f)", tierGoal, scGoal.Score, tierPlain, scPlain.Score)
 	}
 	if scGoal.SelectionReason != "goal_gap" {
 		t.Fatalf("reason=%q", scGoal.SelectionReason)
+	}
+	// Running >=2 on the same route must NOT drop an explicit Priority tier (no excessCongestion tier drop).
+	parallelSig := IntentDispatchSignals{RunningByRoute: map[string]int{"r1": 3}}
+	p9 := &Node{ID: 3, Priority: 9, State: "open"}
+	p7 := &Node{ID: 4, Priority: 7, State: "open"}
+	_, tierP9 := scoreIntentWithSignals(p9, now, "r1", 1, 1, false, ExplorationFocus{}, parallelSig)
+	_, tierP7 := scoreIntentWithSignals(p7, now, "r2", 1, 1, false, ExplorationFocus{}, parallelSig)
+	if tierP9 <= tierP7 {
+		t.Fatalf("parallel running on same route must not drop P9 below P7: tierP9=%d tierP7=%d", tierP9, tierP7)
 	}
 }
 
@@ -74,14 +85,15 @@ func TestGoalRelevanceIsScoreOnlyAndActionableDriftLosesTier(t *testing.T) {
 		t.Fatalf("goal score components: linked=%v unlinked=%v", scLinked.Components.Goal, scUnlinked.Components.Goal)
 	}
 	sig.ActionableGoalGap = true
-	sig.AncestryBonus[2] = 140
+	sig.AncestryBonus[2] = 30
 	scDrift, _ := scoreIntentWithSignals(unlinked, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if scDrift.Components.GoalTier != -1 || scDrift.Components.YieldMomentum != 70 {
+	// Unlinked exploration is no longer penalized across priority tiers (GoalTier=0).
+	if scDrift.Components.GoalTier != 0 || scDrift.Components.YieldMomentum != 15 {
 		t.Fatalf("actionable gap drift components: %+v", scDrift.Components)
 	}
 	sig.DriftedUnlinked = map[int64]bool{}
 	scDeclared, _ := scoreIntentWithSignals(unlinked, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if scDeclared.Components.YieldMomentum != 140 || scDeclared.Components.GoalTier != 0 {
+	if scDeclared.Components.YieldMomentum != 30 || scDeclared.Components.GoalTier != 0 {
 		t.Fatalf("declared branch must keep momentum: %+v", scDeclared.Components)
 	}
 }

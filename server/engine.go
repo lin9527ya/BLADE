@@ -3231,7 +3231,7 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	validationCap := db.PlaybookValidationConcurrencyCap(limit)
 	validationRunning := 0
 	validationCapKnown := false
-	autoValidationOn := e.m == nil || e.m.pg == nil || e.m.pg.GetBool(settingPlaybookAutoValidation, true)
+	autoValidationOn := e.m != nil && e.m.pg != nil && e.m.pg.GetBool(settingPlaybookAutoValidation, false)
 	if !autoValidationOn {
 		// 全局开关关闭：不再派发任何自动验证意图（cap=0 会让候选窗口排除验证并跳过
 		// 领取）；手动 lookup/反馈和历史结果仍保留。

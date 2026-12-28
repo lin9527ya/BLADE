@@ -112,7 +112,7 @@ export function useSettingsState(initialSection?: SectionId) {
     drafts,
     "playbookAutoValidation",
     ["playbook_auto_validation_enabled"],
-    true,
+    false,
   );
   const [savingPlaybookAutoValidation, setSavingPlaybookAutoValidation] = React.useState(false);
   const [emptyReportPatrol, setEmptyReportPatrol] = useSettingsField(
@@ -467,7 +467,7 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("agentLootExec", !!s.agent_loot_exec, ticket);
       drafts.applyField("agentAutoRetest", !!s.agent_auto_retest, ticket);
       drafts.applyField("attackChainContinuation", s.attack_chain_continuation !== false, ticket);
-      drafts.applyField("playbookAutoValidation", s.playbook_auto_validation_enabled !== false, ticket);
+      drafts.applyField("playbookAutoValidation", !!s.playbook_auto_validation_enabled, ticket);
       drafts.applyField("emptyReportPatrol", !!s.empty_report_patrol, ticket);
       drafts.applyField("credentialPlaintext", s.credential_plaintext_fidelity !== false, ticket);
       drafts.applyField("compactorProfileID", String(s.compactor_llm_profile_id ?? 0), ticket);

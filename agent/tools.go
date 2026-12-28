@@ -2736,12 +2736,34 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, []string, error) {
 	return id, warnings, err
 }
 
+// sanitizeFreeRiskArea normalizes an optional planner-supplied risk label into a
+// compact lowercase token without restricting it to a closed vulnerability enum.
+func sanitizeFreeRiskArea(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range v {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		case r == ' ' || r == '/':
+			b.WriteByte('-')
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-_")
+}
+
 func resolveIntentRouteKey(it intentItem, anchors, parents []int64) string {
 	if r := db.NormalizeRouteKey(it.Route); r != "" {
 		return r
 	}
-	if ra := strings.TrimSpace(it.RiskArea); ra != "" {
-		return db.NormalizeRiskArea(ra)
+	if ra := sanitizeFreeRiskArea(it.RiskArea); ra != "" {
+		return ra
 	}
 	if len(anchors) > 0 && anchors[0] > 0 {
 		return fmt.Sprintf("asset:%d", anchors[0])
@@ -2825,28 +2847,8 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
 		case reason == "":
 			reason = "no_open_goal"
-		case reason != "cleanup" && len(openIDs) > 0:
-			// 除 cleanup（清理遗留物，人/系统显式派发）之外，所有"无目标"声明共用
-			// 同一活态配额。此前只有 exploration 受限，seed / human_direct 是免费
-			// 出口：drift 可以无限增长且从不占用探索预算。
-			exploreClaimable := exploreClaimableOverride
-			if exploreClaimable < 0 {
-				if cnt, cerr := t.ts.CountLiveUnlinkedDeclared(); cerr == nil {
-					exploreClaimable = cnt
-				}
-			}
-			exploreCap := max(3, t.effectiveWorkerConcurrency())
-			if exploreClaimable >= exploreCap {
-				if reason != "exploration" {
-					return 0, warnings, false, false, "", fmt.Errorf(
-						"当前存在未达成目标 %v，无目标意图(goal_unlinked_reason=%q)活跃数量已达上限 (%d >= %d)：seed/human_direct 不再免配额；请优先绑定服务的 goal_id",
-						openIDs, reason, exploreClaimable, exploreCap)
-				}
-				return 0, warnings, false, false, "", fmt.Errorf(
-					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason='exploration')活跃数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id（若目标本身要求生成方案/报告也请填其 goal_id），或待现有探测返回后再拓展；若技术路径确已穷尽可评估 abandon_goal",
-					openIDs, exploreClaimable, exploreCap)
-			}
 		}
+		_ = exploreClaimableOverride
 	} else if !goalPresent && reason == "" {
 		reason = "no_open_goal"
 	}
@@ -2937,7 +2939,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				_ = json.Unmarshal(n.Payload, &fp)
 				polarity, _ := fp["polarity"].(string)
 				if polarity == factPolarityNeg || n.State == "dismissed" {
-					return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是否定/已忽略的事实（polarity=%q state=%q）：否定结论不能作为新方向的父节点；如需在旧结论上复核，请设 verification=true 并写清本次要验证的条件变化", parent, polarity, n.State)
+					warnings = append(warnings, fmt.Sprintf("提示：parent_id %d 曾为否定/已忽略结论（polarity=%q state=%q），已按新衍生方向放行；请确认本次变更了手法或前置条件", parent, polarity, n.State))
 				}
 			}
 		default:
@@ -3028,16 +3030,8 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("目标关联校验失败：%w", rerr)
 		}
 		goalLinkVerified = reachable || !hasBranches
-		if hasBranches && !reachable {
-			warnings = append(warnings, fmt.Sprintf(
-				"意图与目标 %d 无结构关联（parent_ids/asset_ids 均不在该目标分支上）：已创建，但不计入目标优先级加分、也不享受 hard_cap 豁免。若确属目标外探索请改用 goal_unlinked_reason=exploration",
-				goalID))
-		}
 		if goalRequiresCapability && !db.ProducesCapability(it.Produces) {
 			capabilityProducesMissing = true
-			warnings = append(warnings, fmt.Sprintf(
-				"目标 %d 需要能力证据（RCE/权限/凭据/立足点），但本意图 contract.produces 未声明能力类产出（如 capability/rce/foothold/credential/access）：纯信息/离线审计不计入能力进展，也不会获得目标缺口加成；请确认它服务能力链并补 produces",
-				goalID))
 		}
 	}
 	if t.ts != nil {
@@ -3086,8 +3080,8 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	if stop := strings.TrimSpace(it.StopCondition); stop != "" {
 		payload["stop_condition"] = stop
 	}
-	if ra := strings.TrimSpace(it.RiskArea); ra != "" {
-		payload["risk_area"] = db.NormalizeRiskArea(ra)
+	if ra := sanitizeFreeRiskArea(it.RiskArea); ra != "" {
+		payload["risk_area"] = ra
 	}
 	if tech := db.NormalizeTechniques(it.Techniques); len(tech) > 0 {
 		payload["techniques"] = tech
@@ -3235,7 +3229,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				routeKey, claimable, hardCap))
 		case claimable >= softCap && !isHighPriorityBreakthrough:
 			warnings = append(warnings, fmt.Sprintf(
-				"活跃队列偏高 (%d >= soft_cap %d)：建议先用 set_exploration_focus(deepen) + reprioritize_intents 集中打穿高价值路线并暂缓/封存边缘分支，避免无休止发散",
+				"当前待领队列较多 (%d >= soft_cap %d)：可按需用 reprioritize_intents 调整优先级，保持高价值方向优先执行",
 				claimable, softCap))
 		}
 	}
@@ -3336,7 +3330,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"route":                str("可选：路线/链路名（如 auth-bypass->shiro-rce），用于态势聚合与并行调度。"),
 		"produces":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：约定产物（rce/foothold/credential/...）。"},
 		"acceptance":           str("可选：产物验收条件（有命令回显/可重复/可读取等）。"),
-		"risk_area":            str("可选：漏洞类别（sqli/xss/rce/ssrf/idor/authz/auth/logic/upload/traversal/disclosure/other）。"),
+		"risk_area":            str("可选：任意简短风险归类标签（自由填写，不限制探索方向与漏洞类型，也可留空）。"),
 		"techniques":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：ATT&CK 技术 ID（T1190 等）。"},
 		"priority":             intp("优先级 0-10，默认 5（8-10=高危突破/战果利用/直通目标深挖，5-7=常规探索，1-4=低优外围备份）"),
 		"requires":             map[string]any{"type": "array", "description": "可选：本方向执行前必须已具备的前提（HoloCell 休眠）。列出的 fact/capability/credential 全部满足前，意图以 waiting 落库、不占槽位、不进 frontier；新事实/战果满足后系统自动唤醒并转回待领。元素：{type: fact|capability|credential, node_id 或 key, polarity?, max_age_seconds?, verification?, target?}。用于：需要先拿到某条凭据/某台机器会话才能继续的方向。", "items": map[string]any{"type": "object"}},
