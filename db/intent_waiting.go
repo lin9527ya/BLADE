@@ -140,15 +140,6 @@ WHERE n.id IN (
 	return int(n1 + n2), err
 }
 
-// cascadeInvalidatedIntentsTx immediately parks open intents and identifies running
-// intents whose premise was superseded, contradicted, or vetoed inside the same
-// transaction as the invalidating write. Delegates to propagateTaintTx for
-// deterministic ORDER BY id FOR UPDATE locking and multi-hop TMS propagation.
-func (s *ExplorationStore) cascadeInvalidatedIntentsTx(tx *sql.Tx, invalidatedIDs []int64, reason string) (parked []int64, impactedRunning []int64, err error) {
-	_, parked, impactedRunning, err = s.propagateTaintTx(tx, invalidatedIDs, reason, 8)
-	return parked, impactedRunning, err
-}
-
 // propagateTaintTx is the single TMS invalidation & taint-propagation routine
 // (Batch 5A). Inside the caller's transaction it:
 //  1. Walks forward from rootIDs along derived_from/yields edges up to maxDepth

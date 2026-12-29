@@ -782,11 +782,6 @@ func selfGuardPortsSnapshot() []string {
 	return append([]string(nil), selfGuardPorts...)
 }
 
-// checkLocalSecretText 只对非 URL 文本做本地密钥/配置文件路径判定。
-func checkLocalSecretText(text string) (string, bool) {
-	return checkLocalSecretTextWithRoot(text, "")
-}
-
 // checkLocalSecretTextWithRoot checks local secret/config references. When
 // taskRoot is set, config.json paths that resolve strictly inside taskRoot
 // (e.g. target app source code downloaded into the task workspace) are allowed,
