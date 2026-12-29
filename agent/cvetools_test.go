@@ -266,10 +266,9 @@ func TestCVEContextAndPromptDiscipline(t *testing.T) {
 	for name, body := range map[string]string{
 		"worker":  workerSystem("", "", ""),
 		"planner": plannerSystem("goal", "/data", "/data"),
-		"main":    mainAgentSystem("goal", "/data", "/data"),
 	} {
-		if !strings.Contains(body, "CVE") || !strings.Contains(body, "不是证据") {
-			t.Fatalf("%s prompt missing CVE discipline: %s", name, body)
+		if !strings.Contains(body, "CVE") || !strings.Contains(body, "可选参考") {
+			t.Fatalf("%s prompt missing CVE-as-reference discipline: %s", name, body)
 		}
 		if strings.Contains(body, "别因为本地库没条目就跳过已知版本面") {
 			t.Fatalf("%s prompt still carries aggressive public CVE chase wording", name)
@@ -303,10 +302,10 @@ func TestHighConfidenceCVEMatchFiltering(t *testing.T) {
 
 func TestTargetFirstPromptContracts(t *testing.T) {
 	pSys := plannerSystem("发现目标真实漏洞", "/data", "/data")
-	if !strings.Contains(pSys, "目标自身攻击面与行为实测优先") {
-		t.Fatalf("plannerSystem missing targetFirstPlannerBlock")
+	if !strings.Contains(pSys, "目标自身真实攻击面") || !strings.Contains(pSys, "已知 CVE") {
+		t.Fatalf("plannerSystem missing target-first discovery guidance")
 	}
-	// Verify custom DB PromptOverride still receives the code-owned target-first contract.
+	// Verify custom DB PromptOverride still receives the code-owned blackboard contract.
 	prev := PromptOverride
 	PromptOverride = func(key string) (string, bool) {
 		if key == "planner" {
@@ -316,16 +315,13 @@ func TestTargetFirstPromptContracts(t *testing.T) {
 	}
 	defer func() { PromptOverride = prev }()
 	staticPart, _ := plannerSystemParts("发现目标真实漏洞", "/data", "/data")
-	if !strings.Contains(staticPart, "目标自身攻击面与行为实测优先") {
-		t.Fatalf("plannerSystemParts with PromptOverride missing targetFirstPlannerBlock")
+	if !strings.Contains(staticPart, "规划黑板契约（代码持有）") {
+		t.Fatalf("plannerSystemParts with PromptOverride missing plannerKernelContractBlock")
 	}
 
 	wSys := workerSystem("", "", "/data")
-	if !strings.Contains(wSys, "目标自身行为实测优先") {
-		t.Fatalf("workerSystem missing targetFirstWorkerBlock")
-	}
-	if strings.Index(wSys, "目标自身行为实测优先") > strings.Index(wSys, "已知 CVE 核验（受限旁路") {
-		t.Fatalf("targetFirstWorkerBlock should precede cveToolBlock in workerSystem")
+	if !strings.Contains(wSys, "目标自身真实入口") || !strings.Contains(wSys, "已知 CVE") {
+		t.Fatalf("workerSystem missing target-first discovery guidance")
 	}
 	if !strings.Contains(pentestDefaultTmpl, "以目标真实行为面为主轴") {
 		t.Fatalf("pentestDefaultTmpl missing target-first discovery guidance")
@@ -361,13 +357,9 @@ func TestDriftDetectsCVETunnelingAndZeroEndpointWebGap(t *testing.T) {
 	if drift["cve_intents_total"] != 2 {
 		t.Fatalf("expected cve_intents_total=2, got %+v", drift["cve_intents_total"])
 	}
-	reviews, _ := drift["review_suggested"].([]string)
-	joined := strings.Join(reviews, "\n")
-	if !strings.Contains(joined, "已知 CVE") {
-		t.Fatalf("expected CVE-tunneling review suggestion, got %+v", reviews)
-	}
-	if !strings.Contains(joined, "endpoints=0") {
-		t.Fatalf("expected zero-endpoint web surface suggestion, got %+v", reviews)
+	// Lean Autonomy Kernel: drift exposes objective counts without prescriptive scolding strings.
+	if reviews, ok := drift["review_suggested"]; ok {
+		t.Fatalf("expected no prescriptive review_suggested in drift, got %+v", reviews)
 	}
 }
 
@@ -398,13 +390,13 @@ func TestAddIntentSoftWarnsOnCVESkewAndBannerHighlightsImbalance(t *testing.T) {
 	if !strings.HasPrefix(out1, "intent created:") {
 		t.Fatalf("first CVE intent failed: %s", out1)
 	}
-	// Second CMS CVE intent is still accepted (never hard-rejected), with soft consolidation/balance warning.
+	// Second CMS CVE intent is also accepted cleanly without prescriptive scolding warnings.
 	out2 := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"验证 WordPress 6.4.2 CVE-2024-22222","route":"cve-2024-22222"}`)
-	if !strings.HasPrefix(out2, "intent created:") || !strings.Contains(out2, "合并为 1–2 条集中核验") {
-		t.Fatalf("expected 2nd CVE intent to succeed with consolidation warning, got: %s", out2)
+	if !strings.HasPrefix(out2, "intent created:") {
+		t.Fatalf("expected 2nd CVE intent to succeed cleanly, got: %s", out2)
 	}
 
-	// Budget banner surfaces CVE imbalance prominently when cve_live dominates.
+	// Budget banner reports objective worker state without prescriptive CVE scolding.
 	banner := renderFrontierBudgetBanner(map[string]any{
 		"frontier_budget": map[string]any{
 			"workers":        5,
@@ -416,8 +408,8 @@ func TestAddIntentSoftWarnsOnCVESkewAndBannerHighlightsImbalance(t *testing.T) {
 			"non_cve_live":   0,
 		},
 	})
-	if !strings.Contains(banner, "CVE 占比失衡提醒") || !strings.Contains(banner, "不依赖 CMS 核心版本") {
-		t.Fatalf("expected CVE skew banner, got:\n%s", banner)
+	if !strings.Contains(banner, "空闲 Worker=2 / 总=5") || strings.Contains(banner, "CVE 占比失衡提醒") {
+		t.Fatalf("expected concise objective banner without CVE scolding, got:\n%s", banner)
 	}
 	_ = ts
 }

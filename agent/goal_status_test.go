@@ -82,8 +82,8 @@ func TestAddIntentUnlinkedReasonSharedQuota(t *testing.T) {
 		}
 	}
 	overOut := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"第7条无目标方向","goal_unlinked_reason":"seed"}`)
-	if !strings.HasPrefix(overOut, "intent created:") || !strings.Contains(overOut, "已放行入队") {
-		t.Fatalf("7th unlinked intent should be accepted with soft advisory warning, got: %s", overOut)
+	if !strings.HasPrefix(overOut, "intent created:") {
+		t.Fatalf("7th unlinked intent should be accepted cleanly, got: %s", overOut)
 	}
 	// cleanup stays exempt from unlinked tracking and shared quota.
 	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"清理遗留 webshell","goal_unlinked_reason":"cleanup"}`)

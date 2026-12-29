@@ -173,7 +173,7 @@ func TestRecordPlaybookTechniqueCardAndLookupByBarrier(t *testing.T) {
 
 func TestPromptsMentionTechniqueCaptureAndPartialDistill(t *testing.T) {
 	ws := workerSystem("", "/tmp/ca.crt", "/tmp/data")
-	for _, want := range []string{"过程技巧沉淀（代码持有）", "record_technique", "barriers", "前后对照", "不改变目标证明"} {
+	for _, want := range []string{"同伴实时共享（代码持有）", "record_technique", "barriers", "前后对照", "share_with_peers=true"} {
 		if !strings.Contains(ws, want) {
 			t.Fatalf("worker system prompt missing %q", want)
 		}
@@ -181,7 +181,7 @@ func TestPromptsMentionTechniqueCaptureAndPartialDistill(t *testing.T) {
 	prompt := PlaybookDefaultPrompt
 	for _, want := range []string{
 		"record_technique", "abandon_goal", "收尾补扫", "card_kind", "technique",
-		"barriers", "不要求打穿目标", "不要求拿到 shell", "已有 exploit 卡",
+		"barriers", "不要求打穿目标", "拿到 shell", "exploit",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("PlaybookDefaultPrompt missing %q", want)

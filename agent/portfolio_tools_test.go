@@ -159,18 +159,17 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 		t.Fatalf("unexpected budget snapshot: %+v", budget)
 	}
 	budgetMap := budget.toMap()
-	rec, _ := budgetMap["recommendation"].(string)
-	if !strings.Contains(rec, "2 个空闲 Worker") {
-		t.Fatalf("expected idle worker recommendation, got %q", rec)
+	if budgetMap["idle_workers"] != 2 || budgetMap["paused_deferred"] != 1 {
+		t.Fatalf("expected objective idle/paused metrics in frontier_budget, got %+v", budgetMap)
 	}
 	banner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": budgetMap})
-	for _, want := range []string{"算力空闲提醒", "空闲 Worker=2 / 总=3", "paused_deferred=1", "reprioritize_intents", "standby_target=3"} {
+	for _, want := range []string{"空闲 Worker=2 / 总=3", "running=1"} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("banner missing %q:\n%s", want, banner)
 		}
 	}
 
-	// Overloaded queue (claimable >= softCap=16) suppresses idle/standby nudges and shows load hint banner.
+	// Overloaded queue (claimable >= softCap) suppresses idle/standby nudges; objective fields carry the state without scolding banners.
 	for i := 0; i < 16; i++ {
 		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("queue %d", i)}, 5, nil, "planner"); err != nil {
 			t.Fatal(err)
@@ -184,8 +183,8 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 		t.Fatalf("expected overloaded with 0 idle/standby deficit, got %+v", overBudget)
 	}
 	overBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": overBudget.toMap()})
-	if !strings.Contains(overBanner, "队列负载提示") {
-		t.Fatalf("expected overload banner, got %q", overBanner)
+	if strings.Contains(overBanner, "CVE 占比失衡提醒") || strings.Contains(overBanner, "队列背压警示") {
+		t.Fatalf("expected objective state without prescriptive scolding banner, got %q", overBanner)
 	}
 }
 
@@ -249,21 +248,18 @@ func TestFrontierBudgetStandbyTargetPure(t *testing.T) {
 		}
 	}
 
-	// Banner & recommendation transitions across thin-standby, satisfied-standby, idle, and overload.
+	// Banner stays concise & objective across thin-standby, satisfied-standby, and idle states.
 	thinInfo := frontierBudgetInfo{
 		Workers: 4, Running: 4, Claimable: 0, IdleWorkers: 0,
 		FocusMode: db.ExploreModeDeepen, StandbyTarget: 2, StandbyDeficit: 2,
 		SoftCap: 8, HardCap: 12,
 	}
 	thinMap := thinInfo.toMap()
-	if rec, _ := thinMap["recommendation"].(string); !strings.Contains(rec, "待领缓冲偏薄") || !strings.Contains(rec, "standby_target=2") {
-		t.Fatalf("unexpected thin standby recommendation: %q", rec)
+	if thinMap["standby_target"] != 2 || thinMap["standby_deficit"] != 2 {
+		t.Fatalf("expected objective standby metrics, got %+v", thinMap)
 	}
-	thinBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": thinMap})
-	for _, want := range []string{"队列缓冲提示", "standby_target=2", "待领缺口=2", "0 新增"} {
-		if !strings.Contains(thinBanner, want) {
-			t.Fatalf("thin standby banner missing %q:\n%s", want, thinBanner)
-		}
+	if _, hasRec := thinMap["recommendation"]; hasRec {
+		t.Fatalf("expected no prescriptive recommendation field, got %+v", thinMap)
 	}
 
 	healthyInfo := frontierBudgetInfo{
@@ -284,7 +280,7 @@ func TestFrontierBudgetStandbyTargetPure(t *testing.T) {
 		SoftCap: 6, HardCap: 12,
 	}
 	idleBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": idleInfo.toMap()})
-	for _, want := range []string{"算力空闲提醒", "空闲 Worker=2 / 总=3", "paused_deferred=1", "standby_target=3"} {
+	for _, want := range []string{"空闲 Worker=2 / 总=3", "running=1"} {
 		if !strings.Contains(idleBanner, want) {
 			t.Fatalf("idle banner missing %q:\n%s", want, idleBanner)
 		}
@@ -319,14 +315,8 @@ func TestFrontierBudgetStandbyTargetIntegration(t *testing.T) {
 		t.Fatalf("expected 4/4 deepen thin standby snapshot, got %+v", thinBudget)
 	}
 	thinMap := thinBudget.toMap()
-	if rec, _ := thinMap["recommendation"].(string); !strings.Contains(rec, "待领缓冲偏薄") || !strings.Contains(rec, "standby_target=2") {
-		t.Fatalf("unexpected thin standby recommendation: %q", rec)
-	}
-	thinBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": thinMap})
-	for _, want := range []string{"队列缓冲提示", "standby_target=2", "待领缺口=2", "0 新增"} {
-		if !strings.Contains(thinBanner, want) {
-			t.Fatalf("thin standby banner missing %q:\n%s", want, thinBanner)
-		}
+	if thinMap["standby_target"] != 2 || thinMap["standby_deficit"] != 2 {
+		t.Fatalf("unexpected thin standby metrics: %+v", thinMap)
 	}
 
 	// Topping up 2 high-value standby intents satisfies the buffer cleanly with no banner noise.
@@ -420,7 +410,7 @@ func TestFrontierBudgetBreadthState(t *testing.T) {
 
 func TestPlannerPromptHasAdaptiveBreadthFloor(t *testing.T) {
 	body := plannerSystem("goal", "/d", "/w")
-	for _, want := range []string{"探索期广度下限", "breadth_deficit", "至少 1 条", "不同 route", "操作约束"} {
+	for _, want := range []string{"自主发散与聚焦", "并发填满原则", "独立广度", "操作约束"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("planner prompt missing %q", want)
 		}

@@ -12,8 +12,8 @@ import (
 // not in code-held constraint blocks.
 func TestPlannerPromptARTEXParity(t *testing.T) {
 	p := plannerSystem("g", "/d", "/w")
-	for _, want := range []string{"硬底线（最高优先）", "产出 0 个意图是正常结果", "深度优先于覆盖度", "保持路线多样", "TodoWrite",
-		"add_task_scope", "add_company_scope", "扩面即授权", "可到 8 个", "至少 2–3 条"} {
+	for _, want := range []string{"硬底线", "合法 0 新增", "并发填满原则", "自主发散", "TodoWrite",
+		"范围", "归属证据", "prove_goal", "add_intent"} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("planner prompt missing ARTEX guidance %q", want)
 		}
@@ -176,7 +176,7 @@ func TestOverviewDoesNotExposeLegacyBlockingSignals(t *testing.T) {
 
 func TestPlannerBuiltinBodyKeepsARTEX(t *testing.T) {
 	p := plannerSystem("g", "/d", "/w")
-	if !strings.Contains(p, "硬底线（最高优先）") {
+	if !strings.Contains(p, "硬底线（防停摆）") {
 		t.Fatal("ARTEX built-in body missing")
 	}
 }

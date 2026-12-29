@@ -19,21 +19,15 @@ func TestPlannerPromptDivergenceContract(t *testing.T) {
 	})
 
 	for _, want := range []struct{ needle, why string }{
-		{`不是"能少派就少派"`, "「不重复」必须被限定为不重复，而不是少派"},
-		{"深度优先于覆盖度", "目标未达成时优先深挖"},
-		{"不要只换措辞重复已经验证的同一个问题", "不重复已有验证，但允许补验证缺口"},
-		{"所有已知方向都被仍在 open/running 的意图覆盖", "收敛必须有证据门槛"},
-		{"多样性永远服从顶部【操作约束】", "授权边界是硬约束，不能被发散冲掉"},
+		{"并发填满原则", "存在空闲并发时主动发散补单，不无故空转"},
+		{"自主发散与聚焦", "目标未达成时自主权衡广度与深度"},
+		{"不换措辞重复同一已验问题", "不重复已有验证，但允许补验证缺口"},
+		{"当前所有可执行独立方向已被", "收敛必须有明确前提"},
+		{"操作约束", "授权边界是硬约束，不能被发散冲掉"},
 	} {
 		if !strings.Contains(p, want.needle) {
 			t.Fatalf("提示词缺少关键语义 %q（%s）", want.needle, want.why)
 		}
-	}
-
-	div := strings.Index(p, "深度优先于覆盖度")
-	con := strings.Index(p, "多样性永远服从顶部【操作约束】")
-	if div < 0 || con < 0 || con < div {
-		t.Fatalf("操作约束应排在发散段之后（divergence@%d constraint@%d）", div, con)
 	}
 }
 
@@ -43,10 +37,10 @@ func TestPlannerPromptDivergenceContract(t *testing.T) {
 func TestPlannerPromptHintLifecycleContract(t *testing.T) {
 	p := plannerSystem("g", "/d", "/w")
 	for _, want := range []struct{ needle, why string }{
-		{"战略提示（hints）的采纳纪律", "生命周期规则必须是代码持有块"},
+		{"战略提示生命周期", "生命周期规则必须是代码持有块"},
 		{"consume_hint", "采纳后必须当轮标记已采纳"},
-		{"低于操作约束与授权范围", "提示不能覆盖授权边界"},
-		{"不要无理由让一条提示跨多轮一直 active", "未处理的提示不能无限期挂着"},
+		{"低于授权与操作约束", "提示不能覆盖授权边界"},
+		{"当轮调用", "未处理的提示不能无限期挂着"},
 	} {
 		if !strings.Contains(p, want.needle) {
 			t.Fatalf("提示词缺少 %q（%s）", want.needle, want.why)

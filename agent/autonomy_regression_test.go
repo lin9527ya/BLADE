@@ -38,7 +38,7 @@ func TestWorkerPromptMentionsTruncationTransparencyAndNewTools(t *testing.T) {
 	sys := workerSystem("", "/tmp/ca.crt", "/tmp/data")
 	for _, want := range []string{
 		"窗口裁剪不是数据丢失", "truncated_sections", "budget_trimmed",
-		"save_checkpoint", "conclude_intent", "add_hypothesis", "read_artifact", "不强制",
+		"list_execution_events", "read_artifact",
 	} {
 		if !strings.Contains(sys, want) {
 			t.Fatalf("worker system prompt missing %q", want)

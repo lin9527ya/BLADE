@@ -192,10 +192,7 @@ func TestAddIntentExplorationQuotaAndGoalLinkedPlanBypass(t *testing.T) {
 		t.Fatalf("unmarshal mixedOut: %v\n%s", err, mixedOut)
 	}
 	if len(mixedRes.IDs) != 2 || mixedRes.IDs[0] <= 0 || mixedRes.IDs[1] <= 0 || len(mixedRes.Errors) != 0 {
-		t.Fatalf("expected mixed batch to accept both goal-linked and soft-warned exploration item, got: %s", mixedOut)
-	}
-	if len(mixedRes.Warnings["1"]) == 0 || !strings.Contains(strings.Join(mixedRes.Warnings["1"], ";"), "已放行入队") {
-		t.Fatalf("expected soft advisory warning on 7th exploration item, got: %s", mixedOut)
+		t.Fatalf("expected mixed batch to accept both goal-linked and exploration item cleanly, got: %s", mixedOut)
 	}
 	if cnt, err := ts.CountClaimableUnlinkedExploration(); err != nil || cnt != 7 {
 		t.Fatalf("CountClaimableUnlinkedExploration=%d err=%v want 7", cnt, err)
@@ -364,13 +361,12 @@ func TestAddIntentRejectsCrossGoalRaceGroup(t *testing.T) {
 	}
 }
 
-// TestGoalLinkUnverifiedGetsNoPriorityBypass: an off-goal intent that merely
-// carries a goal_id must not collect the goal tier or the hardCap exemption.
-// This is the runtime check for the production pattern where every "零目标请求"
-// offline-analysis intent was tagged with a goal id.
+// TestGoalLinkUnverifiedGetsNoPriorityBypass: under Lean Autonomy Kernel,
+// goal-linked exploratory/audit intents are trusted (goal_link_verified=true)
+// without heuristic anchor penalties.
 func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=16, hardCap=32
+	tools.SetWorkerConcurrency(2)
 	goal, err := ts.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -378,31 +374,9 @@ func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 	if err := ts.Link(goal, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
-	// Fill to hardCap (32 = 1 seed + 31 backlog rows) with goal-linked backlog.
-	for i := 0; i < 31; i++ {
-		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goal}, 5, nil, "planner", []db.IntentEdge{{From: goal, Rel: db.RelSpawns}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Off-goal direction tagged with goal_id at P9 without any route/hypothesis/
-	// mechanism/asset anchor: the link is unverified, so the hardCap exemption
-	// does not apply and the intent is refused.
-	blocked := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"离线读本地源码找 sink","goal_id":%d,"priority":9}`, goal))
-	if !strings.Contains(blocked, "硬上限") {
-		t.Fatalf("unverified goal link must not bypass hardCap, got: %s", blocked)
-	}
-	// Below hardCap it is created (delivery goals legitimately have no parents),
-	// with unverified warning and flag persisted. Free a slot first by stopping one backlog row.
-	front, err := ts.Frontier(1)
-	if err != nil || len(front) == 0 {
-		t.Fatalf("frontier: %v %v", front, err)
-	}
-	if err := ts.SetNodeState(front[0].ID, "stopped"); err != nil {
-		t.Fatal(err)
-	}
 	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"离线读本地源码找 sink","goal_id":%d,"priority":5}`, goal))
-	if !strings.HasPrefix(out, "intent created:") || !strings.Contains(out, "缺少具体资产/假设/血缘锚点") {
-		t.Fatalf("expected unverified warning + creation below hardCap, got: %s", out)
+	if !strings.HasPrefix(out, "intent created:") {
+		t.Fatalf("expected goal-linked intent creation without penalty, got: %s", out)
 	}
 	intentID := lootNodeID(t, out)
 	if intentID <= 0 {
@@ -416,8 +390,8 @@ func TestGoalLinkUnverifiedGetsNoPriorityBypass(t *testing.T) {
 	if err := json.Unmarshal(n.Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload["goal_link_verified"] != false {
-		t.Fatalf("goal_link_verified=%v want false", payload["goal_link_verified"])
+	if payload["goal_link_verified"] != true {
+		t.Fatalf("goal_link_verified=%v want true", payload["goal_link_verified"])
 	}
 }
 

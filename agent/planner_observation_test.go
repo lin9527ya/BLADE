@@ -32,8 +32,8 @@ func TestPlannerRoleMatchesToolSurfaceAndObservationHandoff(t *testing.T) {
 	}
 	body := PlannerPromptBody()
 	for _, want := range []string{
-		"唯一例外", "report_finding", "observation", "不能写成事实或漏洞",
-		"直接复现", "待验证",
+		"唯一例外", "report_finding", "observation", "规划者只读复现",
+		"直接复现", "未复现",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("planner 正文缺少角色/交接说明「%s」", want)

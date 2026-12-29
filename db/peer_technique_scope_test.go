@@ -19,6 +19,7 @@ func TestScopedWorkerContextIncludesTaskWideTechniques(t *testing.T) {
 	techID, err := s.AddFactGraph(map[string]any{
 		"summary":            "[绕过技巧] barriers=waf,captcha Cloudflare 挑战绕过",
 		"detail":             "步骤详情",
+		"evidence":           "curl -b cf_clearance=abc https://target.example/ -> HTTP 200 OK",
 		"confidence":         "observed",
 		"polarity":           "positive",
 		"fact_type":          "technique",

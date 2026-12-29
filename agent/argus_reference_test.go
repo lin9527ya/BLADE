@@ -10,9 +10,9 @@ import (
 func TestArgusInspiredPromptContracts(t *testing.T) {
 	planner := plannerSystem("目标", "/data", "/work")
 	for _, want := range []string{
-		"广度查漏与深度裂变",
-		"盲态建预言机（Oracle）",
-		"防误删红线（四维等价判定）",
+		"四维等价",
+		"TodoWrite",
+		"add_intent",
 	} {
 		if !strings.Contains(planner, want) {
 			t.Fatalf("planner system missing %q", want)
@@ -22,9 +22,9 @@ func TestArgusInspiredPromptContracts(t *testing.T) {
 	worker := workerSystem("", "", "/work")
 	for _, want := range []string{
 		"基线指纹",
-		"捕获六维弱信号",
-		"签名聚合统计",
-		"summary 仅写客观观测与基线差分",
+		"异常差分",
+		"summary",
+		"evidence",
 	} {
 		if !strings.Contains(worker, want) {
 			t.Fatalf("worker system missing %q", want)

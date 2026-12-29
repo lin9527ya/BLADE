@@ -50,10 +50,6 @@ const (
 	// woken, and the per-goal re-wake period afterwards (throttle, not a
 	// heartbeat). var for tests, which cannot wait ten minutes.
 	defaultGoalGapWakeAfter = 10 * time.Minute
-	// driftSweepInterval is the fallback cadence of the goal-drift corrector.
-	// Unlike goal_gap it watches goals that *are* producing work, just the wrong
-	// kind (info/surface/medium instead of access/credential/foothold).
-	driftSweepInterval = 30 * time.Second
 )
 
 // Drift correction thresholds. vars so tests can shrink them.
@@ -446,7 +442,6 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	var lastBlockedSweep time.Time // 零值 → 首轮立即扫一次；签名变化才唤醒 planner
 	var lastRaceSweep time.Time    // 同上，赛马崩溃窗口修复
 	var lastGoalGapSweep time.Time // 同上，目标断粮检查
-	var lastDriftSweep time.Time   // 同上，能力目标偏离检查
 	for {
 		select {
 		case <-ctx.Done():
@@ -514,9 +509,6 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			lastGoalGapSweep = time.Now()
 			e.sweepStarvingGoals(t)
 		}
-		// Lean Autonomy Kernel：不再由后台定时按 info/surface vs high 机械分类并催促 Planner，
-		// 方向收敛与发散由 Planner 依据客观黑板自主判断（保留 lastDriftSweep 以免未用变量）。
-		_ = lastDriftSweep
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；
 		// 预算值被改过则重新生效（budgetAck 存的是当时的预算值）。

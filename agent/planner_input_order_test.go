@@ -52,8 +52,8 @@ func TestPlannerSystemPromptsIncludeIdleWorkerFillAndAntiEchoRules(t *testing.T)
 		"并发填满原则",
 		"idle_workers > 0",
 		"standby_target",
-		"deepen 只是优先级聚焦",
-		"禁止回答「常驻上下文注入/无新变更事件」",
+		"set_exploration_focus",
+		"平台锚点备忘",
 	} {
 		if !strings.Contains(full, want) {
 			t.Fatalf("planner prompt missing %q", want)

@@ -8,41 +8,36 @@ import (
 )
 
 // When workers are idle AND a goal gap / capability bottleneck is active,
-// idle-worker fan-out MUST take priority so Planner diverges across parallel
-// hypotheses instead of sitting idle with 0 new intents.
+// frontier_budget exposes objective worker/gap state without prescribing 0-intent idling.
 func TestCapabilityBottleneckDoesNotSuppressIdleWorkerFanOut(t *testing.T) {
 	info := frontierBudgetInfo{
 		Workers: 4, IdleWorkers: 2, StandbyDeficit: 2, StandbyTarget: 4,
 		GoalGapCount: 1, CapabilityBottleneck: true,
 	}
 	mapv := info.toMap()
-	rec, _ := mapv["recommendation"].(string)
-	if !strings.Contains(rec, "2 个空闲 Worker") || !strings.Contains(rec, "发散") {
-		t.Fatalf("idle workers with goal gap/bottleneck must encourage parallel divergent fan-out, got %q", rec)
+	if mapv["idle_workers"] != 2 || mapv["goal_gap_count"] != 1 || mapv["capability_bottleneck"] != true {
+		t.Fatalf("expected objective idle/gap fields in frontier_budget, got %+v", mapv)
 	}
-	if strings.Contains(rec, "本轮 0 新增是允许的") {
-		t.Fatalf("recommendation must not encourage 0-new-intent idling, got %q", rec)
+	if _, hasRec := mapv["recommendation"]; hasRec {
+		t.Fatalf("frontier_budget must not inject prescriptive recommendation, got %+v", mapv["recommendation"])
 	}
 	banner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": mapv})
-	if !strings.Contains(banner, "并行发散突破") || strings.Contains(banner, "本轮 0 新增是允许的") {
-		t.Fatalf("banner must encourage parallel divergent breakthrough when workers are idle, got %q", banner)
+	if !strings.Contains(banner, "空闲 Worker=2 / 总=4") || strings.Contains(banner, "本轮 0 新增是允许的") {
+		t.Fatalf("banner must expose concise idle worker state without encouraging idling, got %q", banner)
 	}
 
-	// When all workers are busy (IdleWorkers == 0), goal-gap/bottleneck banner
-	// still guides prioritization without encouraging 0-intent idling.
 	busy := frontierBudgetInfo{
 		Workers: 4, Running: 4, IdleWorkers: 0,
 		GoalGapCount: 1, CapabilityBottleneck: true,
 	}
 	busyBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": busy.toMap()})
-	if !strings.Contains(busyBanner, "目标缺口优先") || strings.Contains(busyBanner, "本轮 0 新增是允许的") {
-		t.Fatalf("busy goal-gap banner mismatch: %q", busyBanner)
+	if strings.Contains(busyBanner, "本轮 0 新增是允许的") {
+		t.Fatalf("busy banner must not encourage idling: %q", busyBanner)
 	}
 }
 
-// A capability goal persists capability_produces_missing on an intent whose
-// produces contract declares no capability-class output (for drift diagnostics),
-// while keeping intent creation unblocked.
+// Under Lean Autonomy Kernel, capability goals do not block or penalize
+// exploratory/recon/audit intents with capability_produces_missing flags.
 func TestAddIntentWarnsWhenCapabilityGoalGetsInfoOnlyIntent(t *testing.T) {
 	tools, ts, _ := newToolWorker(t)
 	goal, err := ts.AddGoal(map[string]any{"text": "获取服务器权限并执行 id/whoami"}, "planner")
@@ -51,7 +46,7 @@ func TestAddIntentWarnsWhenCapabilityGoalGetsInfoOnlyIntent(t *testing.T) {
 	}
 	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"离线源码审计","goal_id":%d}`, goal))
 	if !strings.HasPrefix(out, "intent created:") {
-		t.Fatalf("info-only intent under capability goal should still be created, got: %s", out)
+		t.Fatalf("info-only intent under capability goal should be created cleanly, got: %s", out)
 	}
 	infoID := lootNodeID(t, out)
 	n, err := ts.GetNode(infoID)
@@ -62,8 +57,8 @@ func TestAddIntentWarnsWhenCapabilityGoalGetsInfoOnlyIntent(t *testing.T) {
 	if err := json.Unmarshal(n.Payload, &p); err != nil {
 		t.Fatal(err)
 	}
-	if p["capability_produces_missing"] != true {
-		t.Fatalf("info-only intent under capability goal must persist capability_produces_missing=true, got %+v", p)
+	if p["goal_link_verified"] != true {
+		t.Fatalf("goal-linked intent should stay verified without penalty, got %+v", p)
 	}
 
 	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"利用链验证","goal_id":%d,"produces":["rce"]}`, goal))

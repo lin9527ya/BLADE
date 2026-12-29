@@ -23,19 +23,14 @@ func TestDriftCorrectionTriggerRendersActionableDirective(t *testing.T) {
 		Kind:   "drift_correction",
 		Detail: "goal-7「获取服务器权限」info/surface=11，medium finding=2，access/credential/foothold 事实=0",
 	}})
-	for _, want := range []string{
-		"破局发散提醒", "横向发散", "reprioritize_intents", "set_exploration_focus", "abandon_goal",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("drift trigger missing %q:\n%s", want, text)
-		}
-	}
 	if !strings.Contains(text, "goal-7") {
 		t.Fatalf("drift trigger must carry the assessment detail:\n%s", text)
 	}
 }
 
 func TestGoalGapNoteContrastsInfoWithCapability(t *testing.T) {
+	// Lean Autonomy Kernel: renderGoalGapNote intentionally returns "" to avoid
+	// prescriptive scolding; objective goal/evidence state lives in the blackboard.
 	note := renderGoalGapNote(map[string]any{
 		"frontier_budget": map[string]any{
 			"capability_bottleneck": true,
@@ -45,9 +40,7 @@ func TestGoalGapNoteContrastsInfoWithCapability(t *testing.T) {
 			"capability_foothold":   0,
 		},
 	})
-	for _, want := range []string{"已有 9 条 info/surface", "合计 0 条", "信息量不是进展"} {
-		if !strings.Contains(note, want) {
-			t.Fatalf("goal-gap note missing %q:\n%s", want, note)
-		}
+	if note != "" {
+		t.Fatalf("expected empty goal-gap note under Lean Autonomy Kernel, got:\n%s", note)
 	}
 }

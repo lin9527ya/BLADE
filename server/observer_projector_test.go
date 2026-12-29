@@ -79,11 +79,13 @@ VALUES ($1,$2,'work#1','run_execution','curl https://obs.example.test','complete
 		t.Fatal(err)
 	}
 
-	// Add a verified credential anchored to the same asset (produced by loopIntent).
+	// Add an out-of-band / operator credential anchored to the same asset (ProducerID=0).
+	// Worker-produced credentials (ProducerID>0) are already broadcast in real time
+	// by BroadcastPeerTechnique and intentionally skipped by Pass 2 to avoid duplicates.
 	credID, err := task.Store.AddLinkedNode(db.KindCredential, map[string]any{
 		"summary":  "admin cookie obtained",
 		"username": "admin",
-	}, 8, db.StateLootActive, "worker", []int64{assetID}, loopIntent, db.RelYields)
+	}, 8, db.StateLootActive, "operator", []int64{assetID}, 0, db.RelYields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +108,7 @@ VALUES ($1,$2,'work#1','run_execution','curl https://obs.example.test','complete
 	e.workMu.Lock()
 	e.work[stagnantIntent] = &workExecution{taskID: tid, cancel: func(error) {}, done: make(chan error)}
 	e.workMu.Unlock()
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		if _, err := m.pg.Exec(`INSERT INTO tool_executions(task_id, intent_id, worker, tool, command, status, output_sha256, output_bytes)
 VALUES ($1,$2,'work#2','run_execution','curl https://obs.example.test/decoy','completed',$3,128)`,
 			task.ID, stagnantIntent, sameHash); err != nil {
@@ -125,7 +127,7 @@ VALUES ($1,$2,'work#2','run_execution','curl https://obs.example.test/decoy','co
 
 	// 1. Stagnant intent must have received an auto-stagnation steer message.
 	msg1, ok1 := e.drainSteer(stagnantIntent)
-	if !ok1 || !strings.Contains(msg1.text, "自动停滞提醒") {
+	if !ok1 || !strings.Contains(msg1.text, "重复循环提示") {
 		t.Fatalf("expected stagnation steer on stagnantIntent #%d, got ok=%v msg=%+v", stagnantIntent, ok1, msg1)
 	}
 
