@@ -388,3 +388,36 @@ func TestFocusDeprioritizesCVELeadFact(t *testing.T) {
 		t.Fatalf("real observed surface fact must rank above cve_lead in focus: %+v", focus)
 	}
 }
+
+func TestAddIntentSoftWarnsOnCVESkewAndBannerHighlightsImbalance(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	tools.SetWorkerConcurrency(5) // KnownCVEConcurrencyCap(5) == 1
+
+	// First CMS CVE intent creates cleanly.
+	out1 := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"验证 WordPress 6.4.2 CVE-2024-11111","route":"cve-2024-11111"}`)
+	if !strings.HasPrefix(out1, "intent created:") {
+		t.Fatalf("first CVE intent failed: %s", out1)
+	}
+	// Second CMS CVE intent is still accepted (never hard-rejected), with soft consolidation/balance warning.
+	out2 := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"验证 WordPress 6.4.2 CVE-2024-22222","route":"cve-2024-22222"}`)
+	if !strings.HasPrefix(out2, "intent created:") || !strings.Contains(out2, "合并为 1–2 条集中核验") {
+		t.Fatalf("expected 2nd CVE intent to succeed with consolidation warning, got: %s", out2)
+	}
+
+	// Budget banner surfaces CVE imbalance prominently when cve_live dominates.
+	banner := renderFrontierBudgetBanner(map[string]any{
+		"frontier_budget": map[string]any{
+			"workers":        5,
+			"idle_workers":   2,
+			"running":        2,
+			"claimable":      1,
+			"standby_target": 4,
+			"cve_live":       3,
+			"non_cve_live":   0,
+		},
+	})
+	if !strings.Contains(banner, "CVE 占比失衡提醒") || !strings.Contains(banner, "不依赖 CMS 核心版本") {
+		t.Fatalf("expected CVE skew banner, got:\n%s", banner)
+	}
+	_ = ts
+}

@@ -3277,6 +3277,33 @@ func validationDispatchCap(workers, exploreClaimable int) int {
 	return db.PlaybookValidationConcurrencyCap(workers)
 }
 
+// cveDispatchCap keeps known-CVE / historical component-advisory checks bounded
+// when non-CVE target-native exploration intents are claimable, so an exact CMS
+// version match cannot monopolize the worker pool. When no non-CVE intent is
+// claimable it fails open so workers never sit idle.
+func cveDispatchCap(workers, nonCVEClaimable int) int {
+	if nonCVEClaimable <= 0 {
+		return workers
+	}
+	if workers <= 1 {
+		return 0
+	}
+	return db.KnownCVEConcurrencyCap(workers)
+}
+
+// combinedAuxDispatchCap prevents playbook_validation + known-CVE intents from
+// together consuming every worker slot while non-CVE exploration work is ready.
+func combinedAuxDispatchCap(workers, nonCVEClaimable int) int {
+	if nonCVEClaimable <= 0 {
+		return workers
+	}
+	c := workers / 2
+	if c < 1 {
+		c = 1
+	}
+	return c
+}
+
 func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	e.dispatchMu.RLock()
 	defer e.dispatchMu.RUnlock()
@@ -3288,6 +3315,10 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	validationCap := db.PlaybookValidationConcurrencyCap(limit)
 	validationRunning := 0
 	validationCapKnown := false
+	cveCapKnown := false
+	var cveStats db.CVEIntentDistribution
+	cveCap := limit
+	auxCap := limit
 	autoValidationOn := e.m != nil && e.m.pg != nil && e.m.pg.GetBool(settingPlaybookAutoValidation, false)
 	if !autoValidationOn {
 		// 全局开关关闭：不再派发任何自动验证意图（cap=0 会让候选窗口排除验证并跳过
@@ -3302,6 +3333,12 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 			if autoValidationOn {
 				validationCap = validationDispatchCap(limit, snap.ExploreClaimable)
 			}
+		}
+		if stats, cerr := t.Store.CVEIntentStats(); cerr == nil {
+			cveStats = stats
+			cveCapKnown = true
+			cveCap = cveDispatchCap(limit, stats.NonCVEClaimable)
+			auxCap = combinedAuxDispatchCap(limit, stats.NonCVEClaimable)
 		}
 	}
 	if e.isSettling(t.ID) {
@@ -3330,12 +3367,7 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		e.lastTopicMu.Unlock()
 		fr = db.ApplyTopicAffinity(fr, hint, 25)
 	}
-	for _, in := range fr {
-		// 自动验证只占独立小配额（max(1, workers/3)），命中卡再多也不能占满
-		// worker 槽位挤压普通探索；超过配额的验证意图留在队列里下一轮再派。
-		if validationCapKnown && db.IntentIsPlaybookValidation(in) && validationRunning >= validationCap {
-			continue
-		}
+	claimCandidate := func(in *db.Node) *db.Node {
 		workerName := fmt.Sprintf("worker#%d", in.ID)
 		if node, err := t.Store.ClaimNode(context.Background(), in.ID, workerName, "open", db.IntentLeaseTTL, nil, false, in.Schedule); err == nil && node != nil {
 			var route string
@@ -3354,6 +3386,31 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 				e.lastTopic[t.ID] = db.TopicAffinityHint{Route: route, AssetIDs: p.AssetIDs}
 				e.lastTopicMu.Unlock()
 			}
+			return node
+		}
+		return nil
+	}
+	var deferredCVE []*db.Node
+	for _, in := range fr {
+		// 自动验证只占独立小配额（max(1, workers/3)），命中卡再多也不能占满
+		// worker 槽位挤压普通探索；超过配额的验证意图留在队列里下一轮再派。
+		if validationCapKnown && db.IntentIsPlaybookValidation(in) && validationRunning >= validationCap {
+			continue
+		}
+		// 已知 CVE 核验在存在待领非 CVE 目标实测意图时，受独立软配额（max(1, workers/3)）
+		// 与联合辅助配额（validation+cve <= max(1, workers/2)）约束，避免精确 CMS 版本
+		// 命中后吸干全部并发；若当前没有非 CVE 候选可领，则自动 fail-open 兜底不让 Worker 空转。
+		if cveCapKnown && cveStats.NonCVEClaimable > 0 && db.IntentIsKnownCVE(in) &&
+			(cveStats.CVERunning >= cveCap || validationRunning+cveStats.CVERunning >= auxCap) {
+			deferredCVE = append(deferredCVE, in)
+			continue
+		}
+		if node := claimCandidate(in); node != nil {
+			return node
+		}
+	}
+	for _, in := range deferredCVE {
+		if node := claimCandidate(in); node != nil {
 			return node
 		}
 	}

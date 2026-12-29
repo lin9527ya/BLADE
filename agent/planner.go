@@ -1022,7 +1022,7 @@ const targetFirstPlannerBlock = `
 - **主航道是「实际测试目标存在什么漏洞」，不是「翻查已知 CVE」**：识别组件指纹只是侦察副产物，绝不能停留在拿到中间件/框架 banner 后就陷入查本地 CVE / 搜公网历史 CVE 的循环。
 - **按目标所需测绘真实攻击面**：在尚未找到突破口、需要打开目标入口面时，先把具体入口与交互面拆出来——Web/API 优先梳理前端 JS（js_audit）、OpenAPI/Swagger 契约（api_contract）、实际路由/表单/参数/上传点/登录与多角色流程并落入 endpoint 资产；非 Web 主机与服务实测真实协议行为、认证配置与暴露数据；有源码/包体时结合代码审计定位危险 sink。根据 attack_surface.services_without_endpoints 主动补齐必要功能面测绘。
 - **主力并发投入服务目标的行为实测**：围绕与当前目标相关的真实接口、参数、业务流程、身份角色与配置边界，按优先级开展机理不同的实测（输入边界与注入 SQLi/CMDi/SSTI/XXE/SSRF/LFI/上传/反序列化；访问控制与认证 未授权/IDOR/垂直越权/JWT/会话缺陷；业务逻辑与状态机；服务与配置缺陷）。可在意图中提示 worker 按需调用 vuln-hunting、web-attack-methods、api-security-testing、attack-surface-recon 等技能。
-- **已知 CVE 严格作为受限旁路**：仅在目标确认存在**精确受影响版本号**或**强唯一指纹**时，才派发少量 CVE 核验意图（只占少数旁路并发，不挤占目标功能实测主航道，也不能把多条组件 CVE 核验当成广度多样性）；禁止为未知版本或通用技术栈（nginx/apache/php/jquery/vue/react 等）派发「去公网搜 CVE」类意图。当 drift.review_suggested 提示 CVE 占比过高时，立即把新增并发切回服务目标的真实行为测试。`
+- **已知 CVE 严格作为受限旁路（精确版本命中 ≠ 停止目标实测）**：仅在目标确认存在**精确受影响版本号**或**强唯一指纹**时，才派发少量 CVE 核验意图；**即使已识别出精确 CMS/框架版本号（如 WordPress/Drupal/Magento/ThinkPHP/Discuz X.Y.Z），历史 CVE 核验也永远只占少数旁路并发（≤1/3 并发），且同一资产命中的多个版本 CVE 应合并为 1–2 条集中核验意图，严禁按 CVE 逐条拆单把并发池占满或把多条组件 CVE 核验当成广度多样性**。目标的真正高危洞常位于不依赖 CMS 核心版本的层面——多数并发必须持续覆盖自定义插件/主题/二开路由与 JS/API、认证越权（未授权/IDOR/垂直越权/JWT/会话）、文件上传/SSRF/反序列化/业务逻辑、同主机伴生端口服务，以及反代/Nginx/云存储/敏感文件与配置缺陷。禁止为未知版本或通用技术栈（nginx/apache/php/jquery/vue/react 等）派发「去公网搜 CVE」类意图。当 frontier_budget 或 drift 提示 CVE 占比偏高时，立即把新增并发切回不依赖 CMS 的目标自身行为测试。`
 
 const plannerCoreContractBlock = `
 【规划契约（代码持有，优先于可编辑正文）】
@@ -1770,43 +1770,54 @@ func renderFrontierBudgetBanner(bb map[string]any) string {
 	}
 	atHard, _ := budget["at_hard_cap"].(bool)
 	overloaded, _ := budget["overloaded"].(bool)
-	if atHard {
-		return fmt.Sprintf("\n\n【队列背压警示（已达硬上限 claimable=%v / hard_cap=%v）】：禁止继续追加常规泛广度意图（priority<=6 将被拦截，confirmed low/info 战果也不放行）。请立即用 reprioritize_intents（提权最优链、park 暂缓无关支线、retire 封存过时旧支线）或 drop_intent 收敛队列，仅提交直通目标的高价值突破（priority>=8 或高危/绑定目标战果派生）。",
-			budget["claimable"], budget["hard_cap"])
+	cveLive, _ := budgetInt(budget["cve_live"])
+	nonCVELive, _ := budgetInt(budget["non_cve_live"])
+	workersForCVE, _ := budgetInt(budget["workers"])
+	cveSkewBanner := ""
+	if cveLive > 0 && (nonCVELive == 0 || cveLive >= max(2, workersForCVE/2)) {
+		cveSkewBanner = fmt.Sprintf(
+			"\n\n【CVE 占比失衡提醒（cve_live=%d，non_cve_live=%d）】：当前活跃队列偏重已知 CVE/历史组件漏洞核验。即使已识别出精确 CMS 版本，历史 CVE 也只应作为 ≤1/3 并发的合并旁路（调度器会优先保护非 CVE 目标实测槽位）；请立即将主力并发投向不依赖 CMS 核心版本的攻击面（自定义插件/二开路由与 JS/API、鉴权越权/IDOR、上传/SSRF/业务逻辑、同主机其他端口服务与反代/云配置缺陷）。",
+			cveLive, nonCVELive,
+		)
 	}
-	goalGap, _ := budgetInt(budget["goal_gap_count"])
-	capBottleneck, _ := budget["capability_bottleneck"].(bool)
-	if idle, ok := budgetInt(budget["idle_workers"]); ok && idle > 0 {
-		workers, _ := budgetInt(budget["workers"])
-		standbyTarget, _ := budgetInt(budget["standby_target"])
-		if goalGap > 0 || capBottleneck {
-			return fmt.Sprintf(
-				"\n\n【并行发散突破（空闲 Worker=%d / 总=%d，goal_gap=%d，capability_bottleneck=%v，running=%v，claimable=%v，standby_target=%d）】：目标尚未达成且仍有 %d 个并发 Worker 闲置。请充分利用全部 %d 个并发槽位围绕缺口目标展开多路独立探索：既可以并行测试多条不同机理的利用/绕过假设，也可以同步派发能打开新突破口的攻击面测绘、前端 JS/源码/API 契约审计或认证边界探测等能力链前置方向（补满空闲后可顺带预留 1–%d 条待领缓冲以消除换手空泡）；切勿以「仍在等待突破」为由空置并发或重复派发同类试探。",
-				idle, workers, goalGap, capBottleneck, budget["running"], budget["claimable"], standbyTarget, idle, workers, standbyTarget,
+	var baseBanner string
+	switch {
+	case atHard:
+		baseBanner = fmt.Sprintf("\n\n【队列背压警示（已达硬上限 claimable=%v / hard_cap=%v）】：禁止继续追加常规泛广度意图（priority<=6 将被拦截，confirmed low/info 战果也不放行）。请立即用 reprioritize_intents（提权最优链、park 暂缓无关支线、retire 封存过时旧支线）或 drop_intent 收敛队列，仅提交直通目标的高价值突破（priority>=8 或高危/绑定目标战果派生）。",
+			budget["claimable"], budget["hard_cap"])
+	default:
+		goalGap, _ := budgetInt(budget["goal_gap_count"])
+		capBottleneck, _ := budget["capability_bottleneck"].(bool)
+		if idle, ok := budgetInt(budget["idle_workers"]); ok && idle > 0 {
+			workers, _ := budgetInt(budget["workers"])
+			standbyTarget, _ := budgetInt(budget["standby_target"])
+			if goalGap > 0 || capBottleneck {
+				baseBanner = fmt.Sprintf(
+					"\n\n【并行发散突破（空闲 Worker=%d / 总=%d，goal_gap=%d，capability_bottleneck=%v，running=%v，claimable=%v，standby_target=%d）】：目标尚未达成且仍有 %d 个并发 Worker 闲置。请充分利用全部 %d 个并发槽位围绕缺口目标展开多路独立探索：既可以并行测试多条不同机理的利用/绕过假设，也可以同步派发能打开新突破口的攻击面测绘、前端 JS/源码/API 契约审计或认证边界探测等能力链前置方向（补满空闲后可顺带预留 1–%d 条待领缓冲以消除换手空泡）；切勿以「仍在等待突破」为由空置并发或重复派发同类试探。",
+					idle, workers, goalGap, capBottleneck, budget["running"], budget["claimable"], standbyTarget, idle, workers, standbyTarget,
+				)
+			} else {
+				baseBanner = fmt.Sprintf(
+					"\n\n【算力空闲提醒（空闲 Worker=%d / 总=%d，running=%v，claimable=%v，paused_deferred=%v，standby_target=%d）】：目标尚未达成且仍有 %d 个并发 Worker 闲置。请勿以「仍有在跑意图 / 硬底线未触发」为由直接输出 0 意图：若仍有不重叠的独立攻击面、可并行的分支假设/预言机、未充分检验线索/未测资产，或可恢复的 paused_deferred 备选支线，请在本轮补足足够的可并行意图或通过 reprioritize_intents(action='resume') 恢复支线，尽量用满全部 %d 个 Worker；若已有事实自然分叉出更多高信号独立下一跳，补满空闲后可顺带预留 1–%d 条待领缓冲以消除换手空泡（切勿硬凑低质重复意图，严禁虚构无 goal_id 的报告整理/复核清单凑数）；若技术路径确已穷尽且无目标要求交付方案/总结，请直接用 abandon_goal 或如实说明阻塞/等待依据，仅在确认其余可执行方向均已被在跑前置依赖或外部授权/可用性边界封死时，才可 0 新增。",
+					idle, workers, budget["running"], budget["claimable"], budget["paused_deferred"], standbyTarget, idle, workers, standbyTarget,
+				)
+			}
+		} else if overloaded {
+			baseBanner = fmt.Sprintf("\n\n【队列负载提示（claimable=%v / soft_cap=%v）】：当前排队较多，建议优先围绕高收益主攻路线与未覆盖差异化方向排优，必要时按需用 reprioritize_intents 调整顺位。",
+				budget["claimable"], budget["soft_cap"])
+		} else if goalGap > 0 || capBottleneck {
+			baseBanner = fmt.Sprintf("\n\n【目标缺口优先（goal_gap=%d，capability_bottleneck=%v）】：全部 Worker 均在忙，后续新增或重排请优先倾斜给缺口目标与能推进能力突破的独立假设（含新攻击面探测与能力链前置审计），避免重复同类外围试探。",
+				goalGap, capBottleneck)
+		} else if standbyDeficit, ok := budgetInt(budget["standby_deficit"]); ok && standbyDeficit > 0 {
+			workers, _ := budgetInt(budget["workers"])
+			standbyTarget, _ := budgetInt(budget["standby_target"])
+			baseBanner = fmt.Sprintf(
+				"\n\n【队列缓冲提示（全部 %d Worker 运行中，claimable=%v，focus_mode=%v，standby_target=%d，待领缺口=%d）】：当前全部 Worker 均在忙，但待领缓冲偏薄，任意在跑结束后会因无预备单而空等约 1–2 分钟规划耗时。若已验证事实/未检线索或 paused_deferred 已自然支持互不重叠、前置已备的高信号下一跳，建议顺带预留 1–%d 条高优待领缓冲实现无缝交接并触发事件合批；若当前确无值得提前预置的独立方向则保持等待（0 新增仍是完全合法选择，严禁为凑缓冲硬派低质量或重复测试）。",
+				workers, budget["claimable"], budget["focus_mode"], standbyTarget, standbyDeficit, standbyDeficit,
 			)
 		}
-		return fmt.Sprintf(
-			"\n\n【算力空闲提醒（空闲 Worker=%d / 总=%d，running=%v，claimable=%v，paused_deferred=%v，standby_target=%d）】：目标尚未达成且仍有 %d 个并发 Worker 闲置。请勿以「仍有在跑意图 / 硬底线未触发」为由直接输出 0 意图：若仍有不重叠的独立攻击面、可并行的分支假设/预言机、未充分检验线索/未测资产，或可恢复的 paused_deferred 备选支线，请在本轮补足足够的可并行意图或通过 reprioritize_intents(action='resume') 恢复支线，尽量用满全部 %d 个 Worker；若已有事实自然分叉出更多高信号独立下一跳，补满空闲后可顺带预留 1–%d 条待领缓冲以消除换手空泡（切勿硬凑低质重复意图，严禁虚构无 goal_id 的报告整理/复核清单凑数）；若技术路径确已穷尽且无目标要求交付方案/总结，请直接用 abandon_goal 或如实说明阻塞/等待依据，仅在确认其余可执行方向均已被在跑前置依赖或外部授权/可用性边界封死时，才可 0 新增。",
-			idle, workers, budget["running"], budget["claimable"], budget["paused_deferred"], standbyTarget, idle, workers, standbyTarget,
-		)
 	}
-	if overloaded {
-		return fmt.Sprintf("\n\n【队列负载提示（claimable=%v / soft_cap=%v）】：当前排队较多，建议优先围绕高收益主攻路线与未覆盖差异化方向排优，必要时按需用 reprioritize_intents 调整顺位。",
-			budget["claimable"], budget["soft_cap"])
-	}
-	if goalGap > 0 || capBottleneck {
-		return fmt.Sprintf("\n\n【目标缺口优先（goal_gap=%d，capability_bottleneck=%v）】：全部 Worker 均在忙，后续新增或重排请优先倾斜给缺口目标与能推进能力突破的独立假设（含新攻击面探测与能力链前置审计），避免重复同类外围试探。",
-			goalGap, capBottleneck)
-	}
-	if standbyDeficit, ok := budgetInt(budget["standby_deficit"]); ok && standbyDeficit > 0 {
-		workers, _ := budgetInt(budget["workers"])
-		standbyTarget, _ := budgetInt(budget["standby_target"])
-		return fmt.Sprintf(
-			"\n\n【队列缓冲提示（全部 %d Worker 运行中，claimable=%v，focus_mode=%v，standby_target=%d，待领缺口=%d）】：当前全部 Worker 均在忙，但待领缓冲偏薄，任意在跑结束后会因无预备单而空等约 1–2 分钟规划耗时。若已验证事实/未检线索或 paused_deferred 已自然支持互不重叠、前置已备的高信号下一跳，建议顺带预留 1–%d 条高优待领缓冲实现无缝交接并触发事件合批；若当前确无值得提前预置的独立方向则保持等待（0 新增仍是完全合法选择，严禁为凑缓冲硬派低质量或重复测试）。",
-			workers, budget["claimable"], budget["focus_mode"], standbyTarget, standbyDeficit, standbyDeficit,
-		)
-	}
-	return ""
+	return baseBanner + cveSkewBanner
 }
 
 // 规划热会话的保留策略。缓存前缀（system + 工具 schema）不随轮数变化，所以复用同一个

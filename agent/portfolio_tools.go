@@ -60,6 +60,11 @@ type frontierBudgetInfo struct {
 	// 自动打法验证单独计数：不占探索 soft/hard cap，但确实占用 worker 槽位。
 	ValidationRunning   int `json:"validation_running"`
 	ValidationClaimable int `json:"validation_claimable"`
+	// 已知 CVE / 历史组件漏洞意图分布：防止精确 CMS 版本命中后挤占目标自身实测主航道。
+	CVERunning   int `json:"cve_running"`
+	CVEClaimable int `json:"cve_claimable"`
+	CVELive      int `json:"cve_live"`
+	NonCVELive   int `json:"non_cve_live"`
 	// 广度状态：reserve 来自调度器同一常量；deficit=1 表示有并发容量但只有
 	// 一条活跃路线，Planner 应补一条本质不同的 route/mechanism 方向。
 	BreadthReserve       int    `json:"breadth_reserve"`
@@ -196,6 +201,12 @@ func (t *ToolSet) frontierBudgetSnapshot() (frontierBudgetInfo, error) {
 	info.Running = snap.Running
 	info.ValidationRunning = snap.ValidationRunning
 	info.ValidationClaimable = snap.ValidationClaimable
+	if cveStats, cerr := t.ts.CVEIntentStats(); cerr == nil {
+		info.CVERunning = cveStats.CVERunning
+		info.CVEClaimable = cveStats.CVEClaimable
+		info.CVELive = cveStats.CVELive
+		info.NonCVELive = cveStats.NonCVELive
+	}
 	info.IdleWorkers = computeIdleWorkers(info.Workers, snap.Running, exploreClaimable)
 	info.StandbyDeficit = computeStandbyDeficit(info.Workers, snap.Running, exploreClaimable, info.StandbyTarget)
 	info.Overloaded = exploreClaimable >= softCap
@@ -283,6 +294,10 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 		"at_hard_cap":             b.AtHardCap,
 		"validation_running":      b.ValidationRunning,
 		"validation_claimable":    b.ValidationClaimable,
+		"cve_running":             b.CVERunning,
+		"cve_claimable":           b.CVEClaimable,
+		"cve_live":                b.CVELive,
+		"non_cve_live":            b.NonCVELive,
 		"breadth_reserve":         b.BreadthReserve,
 		"breadth_live_routes":     b.BreadthLiveRoutes,
 		"breadth_dominant_route":  b.BreadthDominantRoute,
@@ -306,19 +321,28 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 	if b.BreadthReason != "" {
 		m["breadth_reason"] = b.BreadthReason
 	}
+	cveSkew := b.CVELive > 0 && (b.NonCVELive == 0 || b.CVELive >= max(2, b.Workers/2))
 	switch {
 	case b.AtHardCap:
 		m["recommendation"] = "队列已达硬上限：请先用 reprioritize_intents 调整优先级或清理不再推进的旧分支，再补充新的高价值方向。"
 	case b.IdleWorkers > 0 && (b.CapabilityBottleneck || b.GoalGapCount > 0):
-		m["recommendation"] = fmt.Sprintf(
+		rec := fmt.Sprintf(
 			"当前尚有 %d 个空闲 Worker 槽位且目标尚未破局（running=%d, claimable=%d, workers=%d, goal_gap=%d）：请用满并发，围绕目标同时铺开多条机理完全不同的发散攻击假设（覆盖不同入口/协议/认证越权/业务逻辑/注入解析/配置缺陷），切忌只盯着单一浅层方向或 0 新增空转。",
 			b.IdleWorkers, b.Running, b.Claimable, b.Workers, b.GoalGapCount,
 		)
+		if cveSkew {
+			rec += fmt.Sprintf("（注意：当前活跃队列偏重已知 CVE cve_live=%d / non_cve_live=%d，即使已识别精确 CMS 版本，也请把空闲并发优先投向不依赖 CMS 核心版本的自定义接口、鉴权越权、业务逻辑、伴生服务与配置实测。）", b.CVELive, b.NonCVELive)
+		}
+		m["recommendation"] = rec
 	case b.IdleWorkers > 0:
-		m["recommendation"] = fmt.Sprintf(
+		rec := fmt.Sprintf(
 			"当前尚有 %d 个空闲 Worker 槽位（running=%d, claimable=%d, workers=%d, paused_deferred=%d, standby_target=%d）：目标未达成时请积极用满并发，围绕目标铺开多条本质不同的独立攻击假设、未测入口或恢复 paused_deferred 支线；若已有线索自然分叉出高信号下一跳，补满空闲后可顺带预留 1–%d 条高优待领缓冲。",
 			b.IdleWorkers, b.Running, b.Claimable, b.Workers, b.PausedDeferred, b.StandbyTarget, b.StandbyTarget,
 		)
+		if cveSkew {
+			rec += fmt.Sprintf("（注意：当前活跃队列偏重已知 CVE cve_live=%d / non_cve_live=%d，请把空闲并发优先投向不依赖 CMS 核心版本的自定义功能面、接口鉴权、业务逻辑、其他端口服务与配置缺陷。）", b.CVELive, b.NonCVELive)
+		}
+		m["recommendation"] = rec
 	case b.Overloaded:
 		m["recommendation"] = fmt.Sprintf(
 			"当前待领队列较充裕（claimable=%d, soft_cap=%d）：可按需用 reprioritize_intents 把最有突破潜力的方向排到队头；若发现新的独立高价值攻击思路仍可高优补充。",

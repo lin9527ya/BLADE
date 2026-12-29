@@ -756,6 +756,7 @@ type IntentDispatchSignals struct {
 	RouteMomentum    map[string]float64
 	RouteCostPenalty map[string]float64
 	RunningByRoute   map[string]int
+	KnownCVERunning  int
 	// GoalOpen marks intents with a host-verified link (goal --spawns--> intent
 	// and goal_link_verified != false) to a goal that is still open. Unverified
 	// goal labels are excluded from all goal-derived signals.
@@ -1103,6 +1104,9 @@ GROUP BY r.route`, s.expID)
 			sig.RouteMomentum[route] = 40
 		}
 		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
+	}
+	if cveStats, cerr := s.CVEIntentStats(); cerr == nil && cveStats.CVERunning > 0 {
+		sig.KnownCVERunning = cveStats.CVERunning
 	}
 	return sig, rrows.Err()
 }

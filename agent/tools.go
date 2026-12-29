@@ -3299,6 +3299,16 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				claimable, softCap))
 		}
 	}
+	if db.IsKnownCVEText(it.Route, it.Mechanism, it.Summary) {
+		if cveStats, cerr := t.ts.CVEIntentStats(); cerr == nil {
+			cveSoftCap := db.KnownCVEConcurrencyCap(t.effectiveWorkerConcurrency())
+			if cveStats.CVELive >= cveSoftCap {
+				warnings = append(warnings, fmt.Sprintf(
+					"提示：当前已有 %d 条已知 CVE/历史漏洞核验意图在队列中（非 CVE 目标实测 %d 条），已放行入队；即使已识别精确 CMS/组件版本，也建议将同一资产的多个版本 CVE 合并为 1–2 条集中核验，其余并发优先投入不依赖 CMS 核心版本的自定义接口、鉴权越权、业务逻辑、其他端口服务与配置缺陷实测",
+					cveStats.CVELive, cveStats.NonCVELive))
+			}
+		}
+	}
 	if it.AllowDuplicate {
 		payload["allow_duplicate"] = true
 	}

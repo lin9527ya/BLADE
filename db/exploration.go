@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -2978,17 +2979,63 @@ type RouteStat struct {
 // CVEIntentDistribution summarizes how many intents in the exploration focus on
 // known CVE / component-advisory checks vs. target-native behavioral testing.
 type CVEIntentDistribution struct {
-	Total      int
-	Live       int
-	CVETotal   int
-	CVELive    int
-	NonCVELive int
+	Total           int
+	Live            int
+	CVETotal        int
+	CVELive         int
+	CVERunning      int
+	CVEClaimable    int
+	NonCVELive      int
+	NonCVERunning   int
+	NonCVEClaimable int
 }
 
-const cveIntentRegexSQL = `(?i)(^cve[-_:/ ]|\bcve-\d{4}-\d+|\blookup_cves\b|\bcve_exploit\b|已知漏洞|已知\s*cve|历史\s*cve|组件\s*cve|nuclei.*cve)`
+const cveIntentRegexSQL = `(?i)(^cve[-_:/ ]|\bcve-\d{4}-\d+|\b(cnvd|cnnvd)-\d{4}-\d+|\bghsa-[0-9a-z-]{8,}|\blookup_cves\b|\bcve_exploit\b|known[-_ ]?cve|cms[-_ ]?cve|已知漏洞|已知\s*cve|历史\s*(cve|漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
 
-// CVEIntentStats counts total/live CVE-focused intents vs. non-CVE intents in
-// one indexed pass so Planner drift diagnostics can flag CVE-tunneling.
+var knownCVEIntentRe = regexp.MustCompile(cveIntentRegexSQL)
+
+// IsKnownCVEText reports whether an intent's route/mechanism/summary describes
+// a known-CVE / historical public component-advisory verification task rather
+// than target-native behavioral testing (custom routes, authz/IDOR, business
+// logic, companion services, misconfigurations).
+func IsKnownCVEText(route, mechanism, summary string) bool {
+	return knownCVEIntentRe.MatchString(route) ||
+		knownCVEIntentRe.MatchString(mechanism) ||
+		knownCVEIntentRe.MatchString(summary)
+}
+
+// IntentIsKnownCVE reports whether a non-validation intent node is primarily a
+// known-CVE / historical component-advisory verification intent.
+func IntentIsKnownCVE(n *Node) bool {
+	if n == nil || len(n.Payload) == 0 || IntentIsPlaybookValidation(n) {
+		return false
+	}
+	var p struct {
+		Route     string `json:"route"`
+		Mechanism string `json:"mechanism"`
+		Summary   string `json:"summary"`
+		Contract  struct {
+			Route     string `json:"route"`
+			Mechanism string `json:"mechanism"`
+		} `json:"contract"`
+	}
+	if json.Unmarshal(n.Payload, &p) != nil {
+		return false
+	}
+	route := strings.TrimSpace(p.Route)
+	if route == "" {
+		route = strings.TrimSpace(p.Contract.Route)
+	}
+	mech := strings.TrimSpace(p.Mechanism)
+	if mech == "" {
+		mech = strings.TrimSpace(p.Contract.Mechanism)
+	}
+	return IsKnownCVEText(route, mech, p.Summary)
+}
+
+// CVEIntentStats counts total/live/running/claimable CVE-focused intents vs.
+// non-CVE intents in one indexed pass so both the scheduler and Planner budget
+// diagnostics can prevent exact-version CMS CVE tunneling.
 func (s *ExplorationStore) CVEIntentStats() (CVEIntentDistribution, error) {
 	var out CVEIntentDistribution
 	if s == nil || s.db == nil {
@@ -2996,23 +3043,33 @@ func (s *ExplorationStore) CVEIntentStats() (CVEIntentDistribution, error) {
 	}
 	err := s.db.QueryRow(`WITH intents AS (
   SELECT n.state,
+         (n.state='open' AND `+intentClaimableSQL+`) AS is_claimable,
          (
-           COALESCE(n.payload->>'route','') ~ $2
-           OR COALESCE(n.payload->>'mechanism','') ~ $2
+           COALESCE(NULLIF(n.payload->>'route',''), NULLIF(n.payload->'contract'->>'route',''), '') ~ $2
+           OR COALESCE(NULLIF(n.payload->>'mechanism',''), NULLIF(n.payload->'contract'->>'mechanism',''), '') ~ $2
            OR COALESCE(n.payload->>'summary','') ~ $2
          ) AS is_cve
   FROM exploration_nodes n
   WHERE n.exploration_id=$1
     AND n.kind='intent'
     AND n.state <> 'deleted'
+    AND COALESCE(n.payload->>'intent_kind','') <> '`+IntentKindPlaybookValidation+`'
     AND COALESCE(n.payload->>'playbook_validation','') <> 'true'
 )
 SELECT COUNT(*)::int AS total,
        COUNT(*) FILTER (WHERE state IN ('open','running','paused'))::int AS live,
        COUNT(*) FILTER (WHERE is_cve)::int AS cve_total,
        COUNT(*) FILTER (WHERE is_cve AND state IN ('open','running','paused'))::int AS cve_live,
-       COUNT(*) FILTER (WHERE NOT is_cve AND state IN ('open','running','paused'))::int AS non_cve_live
-FROM intents`, s.expID, cveIntentRegexSQL).Scan(&out.Total, &out.Live, &out.CVETotal, &out.CVELive, &out.NonCVELive)
+       COUNT(*) FILTER (WHERE is_cve AND state='running')::int AS cve_running,
+       COUNT(*) FILTER (WHERE is_cve AND is_claimable)::int AS cve_claimable,
+       COUNT(*) FILTER (WHERE NOT is_cve AND state IN ('open','running','paused'))::int AS non_cve_live,
+       COUNT(*) FILTER (WHERE NOT is_cve AND state='running')::int AS non_cve_running,
+       COUNT(*) FILTER (WHERE NOT is_cve AND is_claimable)::int AS non_cve_claimable
+FROM intents`, s.expID, cveIntentRegexSQL).Scan(
+		&out.Total, &out.Live,
+		&out.CVETotal, &out.CVELive, &out.CVERunning, &out.CVEClaimable,
+		&out.NonCVELive, &out.NonCVERunning, &out.NonCVEClaimable,
+	)
 	return out, err
 }
 

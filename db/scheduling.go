@@ -241,7 +241,41 @@ func BreadthReserveSlots(workers int) int {
 	return reserve
 }
 
-// applyBreadthSlotReservation prevents one dominant route from occupying every
+// KnownCVEConcurrencyCap returns the soft concurrency cap for simultaneous
+// known-CVE / historical component-advisory checks when non-CVE target-native
+// intents are claimable. Keeps >=2/3 of workers on target-own attack surfaces
+// (custom code, APIs, authz/IDOR, business logic, other ports/services,
+// misconfigurations) even after an exact CMS version is identified.
+func KnownCVEConcurrencyCap(workers int) int {
+	if workers <= 1 {
+		return 1
+	}
+	c := workers / 3
+	if c < 1 {
+		c = 1
+	}
+	return c
+}
+
+const knownCVEBreadthBucket = "__known_cve__"
+
+func breadthBucketFor(n *Node, routes map[int64]string) string {
+	if IntentIsKnownCVE(n) {
+		return knownCVEBreadthBucket
+	}
+	return routes[n.ID]
+}
+
+func breadthRunningFor(bucket string, signals IntentDispatchSignals) int {
+	rc := signals.RunningByRoute[bucket]
+	if bucket == knownCVEBreadthBucket && signals.KnownCVERunning > rc {
+		return signals.KnownCVERunning
+	}
+	return rc
+}
+
+// applyBreadthSlotReservation prevents one dominant route (or a cluster of
+// known-CVE intents disguised under distinct CVE IDs) from occupying every
 // concurrent worker when qualifying alternative routes (Priority >= 4, not
 // cooled by 5 consecutive empty runs, no active dependency wait) are queued.
 // Falls back cleanly to the unmodified ranked slice if no alternative qualifies.
@@ -260,8 +294,14 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 	if maxPerRoute < 1 {
 		maxPerRoute = 1
 	}
-	headRoute := routes[ranked[0].ID]
-	if signals.RunningByRoute[headRoute] < maxPerRoute {
+	headBucket := breadthBucketFor(ranked[0], routes)
+	headLimit := maxPerRoute
+	if headBucket == knownCVEBreadthBucket {
+		if cveCap := KnownCVEConcurrencyCap(workers); cveCap < headLimit {
+			headLimit = cveCap
+		}
+	}
+	if breadthRunningFor(headBucket, signals) < headLimit {
 		return ranked
 	}
 	bestIdleIdx := -1
@@ -278,10 +318,11 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 			continue
 		}
 		r := routes[cand.ID]
-		if r == headRoute || signals.RouteMomentum[r] <= -40 {
+		b := breadthBucketFor(cand, routes)
+		if b == headBucket || signals.RouteMomentum[r] <= -40 {
 			continue
 		}
-		rc := signals.RunningByRoute[r]
+		rc := breadthRunningFor(b, signals)
 		if rc >= maxPerRoute {
 			continue
 		}
@@ -289,7 +330,7 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 			bestIdleIdx = i
 			break
 		}
-		if bestActiveIdx < 0 || rc < signals.RunningByRoute[routes[ranked[bestActiveIdx].ID]] {
+		if bestActiveIdx < 0 || rc < breadthRunningFor(breadthBucketFor(ranked[bestActiveIdx], routes), signals) {
 			bestActiveIdx = i
 		}
 	}
