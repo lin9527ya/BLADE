@@ -92,7 +92,7 @@ WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[]) ORDER BY id FOR
 		var goalText string
 		_ = tx.QueryRow(`SELECT COALESCE(payload->>'text','') FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, goalID, explorationID).Scan(&goalText)
 		proofs := []proof{}
-		rows, err := tx.Query(`SELECT p.src_id,n.kind,n.state,COALESCE(f.status,''),COALESCE(f.severity,''),COALESCE(n.payload->>'confidence',''),n.payload,COALESCE((p.attrs->>'external')::boolean,false)
+		rows, err := tx.Query(`SELECT p.src_id,n.kind,n.state,COALESCE(f.status,''),COALESCE(f.severity,''),COALESCE(n.payload->>'confidence',''),n.payload,COALESCE(p.attrs->'external' = 'true'::jsonb, false)
 FROM exploration_edges p
 JOIN exploration_nodes n ON n.id=p.src_id AND n.exploration_id=p.exploration_id
 LEFT JOIN LATERAL (

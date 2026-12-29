@@ -69,7 +69,8 @@ func (t *Traffic) PassiveHoneypotSignals(limit int) ([]PassiveHoneypotSignal, er
 	}
 	const scanCap = 1200
 	rows, err := t.db.Query(`SELECT e.id, COALESCE(e.host,''), COALESCE(e.url_template,''), COALESCE(e.status,0),
-       COALESCE(e.content_type,''), COALESCE(e.resp_len,0), COALESCE(b.resp_head,''), COALESCE(b.resp_body, x'')
+       COALESCE(e.content_type,''), COALESCE(e.resp_len,0), COALESCE(b.resp_head,''),
+       CASE WHEN COALESCE(e.resp_len,0) BETWEEN 32 AND 65536 THEN COALESCE(b.resp_body, x'') ELSE x'' END
 FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id
 WHERE COALESCE(e.is_noise,0)=0
 ORDER BY e.ts DESC LIMIT ?`, scanCap)
@@ -84,13 +85,17 @@ ORDER BY e.ts DESC LIMIT ?`, scanCap)
 		server, title         string
 		bodyHash              string
 	}
+	type hostBodyKey struct {
+		host     string
+		bodyHash string
+	}
 	var list []ex
 	hostServers := map[string]map[string]bool{}
 	hostEmpty200 := map[string][]string{}
 	bodyHosts := map[string]map[string]bool{}
 	bodyIDs := map[string][]string{}
-	hostTmpls := map[string]map[string]bool{}
-	hostTmplIDs := map[string][]string{}
+	hostBodyTmpls := map[hostBodyKey]map[string]bool{}
+	hostBodyIDs := map[hostBodyKey][]string{}
 	for rows.Next() {
 		var e ex
 		var head string
@@ -119,12 +124,15 @@ ORDER BY e.ts DESC LIMIT ?`, scanCap)
 			if len(bodyIDs[e.bodyHash]) < 8 {
 				bodyIDs[e.bodyHash] = append(bodyIDs[e.bodyHash], e.id)
 			}
-			if hostTmpls[e.host] == nil {
-				hostTmpls[e.host] = map[string]bool{}
-			}
-			hostTmpls[e.host][e.tmpl] = true
-			if len(hostTmplIDs[e.host]) < 8 {
-				hostTmplIDs[e.host] = append(hostTmplIDs[e.host], e.id)
+			if e.tmpl != "" {
+				hbk := hostBodyKey{host: e.host, bodyHash: e.bodyHash}
+				if hostBodyTmpls[hbk] == nil {
+					hostBodyTmpls[hbk] = map[string]bool{}
+				}
+				hostBodyTmpls[hbk][e.tmpl] = true
+				if len(hostBodyIDs[hbk]) < 8 {
+					hostBodyIDs[hbk] = append(hostBodyIDs[hbk], e.id)
+				}
 			}
 		}
 		if e.server != "" {
@@ -207,19 +215,33 @@ ORDER BY e.ts DESC LIMIT ?`, scanCap)
 			Summary: "多个不同主机返回完全相同的响应正文模板（" + strings.Join(hs, ", ") + "），可能存在批量仿真/诱饵页面；仅建议复核",
 		})
 	}
-	// 4) Same host many distinct URLs collapsing to one static body.
-	hostList := make([]string, 0, len(hostTmpls))
-	for h := range hostTmpls {
+	// 4) Same host many distinct URLs collapsing to the SAME static body hash.
+	bestHostTmpl := map[string]struct {
+		count int
+		ids   []string
+	}{}
+	for hbk, tmpls := range hostBodyTmpls {
+		if len(tmpls) < 3 {
+			continue
+		}
+		if cur, ok := bestHostTmpl[hbk.host]; !ok || len(tmpls) > cur.count {
+			bestHostTmpl[hbk.host] = struct {
+				count int
+				ids   []string
+			}{count: len(tmpls), ids: hostBodyIDs[hbk]}
+		}
+	}
+	hostList := make([]string, 0, len(bestHostTmpl))
+	for h := range bestHostTmpl {
 		hostList = append(hostList, h)
 	}
 	sort.Strings(hostList)
 	for _, h := range hostList {
-		if len(hostTmpls[h]) >= 3 {
-			add(PassiveHoneypotSignal{
-				Kind: "static_template_repeat", Host: h, Count: len(hostTmpls[h]), ExchangeIDs: hostTmplIDs[h],
-				Summary: "同一主机多个不同 URL 返回相同正文模板（至少 3 个路径），业务数据可能未真实变化；仅建议复核",
-			})
-		}
+		hit := bestHostTmpl[h]
+		add(PassiveHoneypotSignal{
+			Kind: "static_template_repeat", Host: h, Count: hit.count, ExchangeIDs: hit.ids,
+			Summary: "同一主机多个不同 URL 返回相同正文模板（至少 3 个路径），业务数据可能未真实变化；仅建议复核",
+		})
 	}
 	// 5) Repeated empty 200 pages.
 	hosts = hostEmpty200Keys(hostEmpty200)

@@ -3184,8 +3184,8 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		edges = append(edges, db.IntentEdge{From: 0, To: depID, Rel: db.RelDependsOn})
 	}
 	routeKey := resolveIntentRouteKey(it, anchors, parents)
-	// 方案 A（队列分级软/硬背压 + 按路线均衡防淹没）：
-	//   - 高优突破方向（priority >= 8、直接派生自 finding/foothold/credential/hint、或响应用户 hint）允许豁免常规 hardCap，但受单路线积压上限限制，防止单一热链无限膨胀；
+	// 方案 A（队列分级软/硬背压 + 全新路线广度喘息）：
+	//   - 高优突破方向（priority >= 8、直接派生自高危 finding/foothold/credential/hint）允许豁免高水位 hardCap，不再设单路线硬拒绝，避免深挖热链被强行掐断；
 	//   - 全新独立路线（explicit route/risk_area/asset_ids 且当前尚无存活意图、priority >= 5、非非突破类低/中危 finding）在 hardCap 之上享有小额广度喘息窗口，避免被存量热链彻底堵死；
 	//   - 其余常规排队方向超 softCap 提醒收敛，达 hardCap 拒收。
 	// priority 是 planner 自评的：若无条件认可它，hardCap 对任何自称"直通目标"
@@ -3225,17 +3225,12 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			}
 		}
 		workers := t.effectiveWorkerConcurrency()
-		routeBacklogCap := max(6, workers*2)
 		freshRouteSlack := max(2, workers/2)
 		hasExplicitSurface := strings.TrimSpace(it.Route) != "" || strings.TrimSpace(it.RiskArea) != "" || len(anchors) > 0
 		freshBreadthBypass := !isHighPriorityBreakthrough && !hasNonBreakthroughFindingParent &&
 			priority >= 5 && hasExplicitSurface && routeLive == 0 && claimable < hardCap+freshRouteSlack
 
 		switch {
-		case claimable >= hardCap && isHighPriorityBreakthrough && routeKey != "unrouted" && routeLive >= routeBacklogCap:
-			return 0, warnings, false, false, routeKey, fmt.Errorf(
-				"单路线 %q 活跃积压已达上限 (%d >= %d 且全队列 %d >= hard_cap %d)：即使为高优突破链也不得在同路线继续无限堆积，请先消化/重排现有腿或开辟独立新路线",
-				routeKey, routeLive, routeBacklogCap, claimable, hardCap)
 		case claimable >= hardCap && !isHighPriorityBreakthrough && !freshBreadthBypass:
 			return 0, warnings, false, false, routeKey, fmt.Errorf(
 				"活跃队列已达硬上限 (%d >= %d)：请先用 reprioritize_intents / drop_intent 清理旧分支后再追加新方向",
@@ -3329,7 +3324,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"asset_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
 		"lead_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
 		"goal_id":              idp("有未达成目标时必填：本方向服务的 open 目标 id，写入 goal --spawns--> intent；与 goal_unlinked_reason 二选一。"),
-		"goal_unlinked_reason": str("可选：当没有可服务目标或确属纯外围探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一（有未达成目标时 exploration 受配额限制）。"),
+		"goal_unlinked_reason": str("可选：当没有可服务目标或确属纯外围探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一。"),
 		"goal_unlinked_note":   str("可选：说明该方向为什么暂不服务目标（审计用）。"),
 		"parent_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
 		"verification":         boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
@@ -3374,11 +3369,6 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			exploreClaimable := -1
 			var routeCounts map[string]int
 			if t.ts != nil {
-				// 无目标意图共用一个活态配额：统计所有非 cleanup 声明的活态意图，
-				// 而不是只看 exploration（seed/human_direct 曾绕过预算）。
-				if cnt, err := t.ts.CountLiveUnlinkedDeclared(); err == nil {
-					exploreClaimable = cnt
-				}
 				if counts, err := t.ts.LiveRouteIntentCounts(); err == nil {
 					routeCounts = make(map[string]int, len(counts))
 					for rk, c := range counts {
@@ -4017,7 +4007,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		t.writes.Findings++
 		t.writes.noteValidationAssets(input.AssetIDs)
-		if t.notifyPeerTechnique != nil && (severity == "critical" || severity == "high" || severity == "medium") {
+		if confirmed && t.notifyPeerTechnique != nil && (severity == "critical" || severity == "high" || severity == "medium") {
 			title := strings.TrimSpace(a.Name)
 			if title == "" {
 				title = strings.TrimSpace(a.Summary)
@@ -5102,7 +5092,7 @@ func (t *ToolSet) reportFoothold() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			t.notifyLoot("foothold", a.IntentID, id, a.Summary, a.AssetIDs)
-			if t.notifyPeerTechnique != nil {
+			if t.notifyPeerTechnique != nil && !strings.EqualFold(strings.TrimSpace(a.Confidence), db.ConfidenceLow) {
 				srcIntent := t.ownerNode
 				if parsed := pid(a.IntentID); parsed > 0 {
 					srcIntent = parsed
@@ -5460,7 +5450,7 @@ func (t *ToolSet) reportCredential() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			t.notifyLoot("credential", a.IntentID, id, a.Summary, a.AssetIDs)
-			if t.notifyPeerTechnique != nil {
+			if t.notifyPeerTechnique != nil && !strings.EqualFold(strings.TrimSpace(a.Confidence), db.ConfidenceLow) {
 				srcIntent := t.ownerNode
 				if parsed := pid(a.IntentID); parsed > 0 {
 					srcIntent = parsed
@@ -5540,26 +5530,67 @@ func (t *ToolSet) dedupActiveCredential(a credentialItem, targets []db.Credentia
 			}
 		}
 		mergedAny := false
-		if len(targets) > 0 {
-			var payload map[string]any
-			if json.Unmarshal(n.Payload, &payload) == nil && payload != nil {
-				merged := cur.Targets
-				before := len(merged)
+		var payload map[string]any
+		if json.Unmarshal(n.Payload, &payload) == nil && payload != nil {
+			changed := false
+			if len(targets) > 0 {
+				beforeCopy := append([]db.CredentialTarget(nil), cur.Targets...)
+				merged := append([]db.CredentialTarget(nil), cur.Targets...)
 				for _, tg := range targets {
 					merged = db.MergeCredentialTarget(merged, tg)
 				}
 				db.SortCredentialTargets(merged)
-				if len(merged) != before || len(targets) > 0 {
+				if !credentialTargetsEqual(beforeCopy, merged) {
 					payload["targets"] = merged
-					if t.ts.SetNodePayload(n.ID, db.KindCredential, payload) == nil {
-						mergedAny = true
-					}
+					changed = true
 				}
+			}
+			// Upgrade confidence/evidence/detail when a subsequent verification
+			// supplies stronger confidence or newly verified evidence.
+			if confidenceRank(a.Confidence) > confidenceRank(cur.Confidence) {
+				payload["confidence"] = strings.ToLower(strings.TrimSpace(a.Confidence))
+				changed = true
+			}
+			if ev := strings.TrimSpace(a.Evidence); ev != "" && strings.TrimSpace(cur.Evidence) == "" {
+				payload["evidence"] = ev
+				changed = true
+			}
+			if det := strings.TrimSpace(a.Detail); det != "" && strings.TrimSpace(cur.Detail) == "" {
+				payload["detail"] = det
+				changed = true
+			}
+			if changed && t.ts.SetNodePayload(n.ID, db.KindCredential, payload) == nil {
+				mergedAny = true
 			}
 		}
 		return n.ID, mergedAny
 	}
 	return 0, false
+}
+
+func credentialTargetsEqual(a, b []db.CredentialTarget) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func confidenceRank(c string) int {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case db.ConfidenceHigh:
+		return 3
+	case db.ConfidenceMedium:
+		return 2
+	case db.ConfidenceLow:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // detectionItem 是一次检测验证的记录。

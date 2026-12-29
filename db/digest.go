@@ -51,7 +51,7 @@ func (s *ExplorationStore) LoadColdTopology() ([]ColdTopologyNode, []ColdTopolog
 	if s == nil || s.db == nil {
 		return nil, nil, nil
 	}
-	nRows, err := s.db.Query(`SELECT id, kind, state, COALESCE((payload->>'pinned')::boolean, false)
+	nRows, err := s.db.Query(`SELECT id, kind, state, COALESCE(payload->'pinned' = 'true'::jsonb, false)
 FROM exploration_nodes
 WHERE exploration_id=$1`, s.expID)
 	if err != nil {

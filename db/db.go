@@ -320,6 +320,8 @@ func openDatabase(dsn string, runtime bool) (*DB, error) {
 	// 用 DSN 的 options 而不是启动时 SET 一次：后者只作用于当时那条连接，池里后来
 	// 新建的连接不受影响，等于没有兜底。DSN 自己写了 statement_timeout 时以 DSN 为准。
 	dsn = withStatementTimeout(dsn, defaultStatementTimeout)
+	dsn = withSessionOption(dsn, "idle_in_transaction_session_timeout", defaultIdleInTxTimeout)
+	dsn = withSessionOption(dsn, "lock_timeout", defaultLockTimeout)
 	dsn = writerProtocolDSN(dsn)
 	sqlDB, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -435,7 +437,7 @@ var builtinAgents = []builtinAgent{
 	{"worker", "执行", "worker", "领取一条意图执行，把发现的事实/漏洞写回知识图谱后停止。", []promptVar{
 		{"ProxyAddr", "记录代理地址(驱动 if 双文案)", "127.0.0.1:8080", "runtime"},
 		{"WorkerName", "worker 自我标识(可选)", "worker-1", "runtime"},
-	}, false, nil},
+	}, false, intp(0)},
 	// Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
 	{"auto", "Auto", "assistant", "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。", nil, false, nil},
 	// 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
@@ -559,6 +561,17 @@ WHERE name = 'browser'
 	}
 	if err := d.seedCNHolidayCalendar(); err != nil {
 		return fmt.Errorf("seed cn holiday calendar: %w", err)
+	}
+	// 一次性迁移：将存量未人工修改过的 worker 默认 run_seconds (1200) 收敛为 0（不限时），
+	// 由 IntentLeaseTTL (15m 无活动回收) + 流静默看门狗 (180s) + 任务级 TimeoutSeconds 兜底，
+	// 避免深挖利用链跑满 20 分钟被硬截断成 exhausted。若用户手工改过其他值则完全保留。
+	if _, err := d.Exec(`DO $$ BEGIN
+		INSERT INTO settings(key, value) VALUES ('worker_run_seconds_unlimited_v1', 'true') ON CONFLICT DO NOTHING;
+		IF FOUND THEN
+			UPDATE agents SET run_seconds = 0 WHERE key = 'worker' AND run_seconds = 1200;
+		END IF;
+	END $$`); err != nil {
+		return fmt.Errorf("migrate worker run_seconds unlimited: %w", err)
 	}
 	// 升级前 activity 没有槽位列：一次性按 worker/owner 回填；失败不阻断启动。
 	if err := d.backfillActivitySlots(); err != nil {
@@ -1125,27 +1138,41 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 	return d.SetSetting("intercept_default_rules_v3", "done")
 }
 
-// defaultStatementTimeout 是连接池的语句级兜底上限（见 Open 的说明）。
-const defaultStatementTimeout = "60s"
+// defaultStatementTimeout / defaultIdleInTxTimeout / defaultLockTimeout 是连接池
+// 的连接级超时兜底上限（见 Open 的说明）。
+const (
+	defaultStatementTimeout = "60s"
+	defaultIdleInTxTimeout  = "60000"
+	defaultLockTimeout      = "15000"
+)
 
 // withStatementTimeout 在 DSN 上注入 `options=-c statement_timeout=<v>`。
-//
-// 幂等且尊重调用方：DSN 里已经出现 statement_timeout（无论来自 options 还是
-// `statement_timeout=` 参数）时原样返回。解析不了也原样返回——宁可没有兜底，
-// 也不要因为拼串把一条合法的 DSN 弄坏。
 func withStatementTimeout(dsn, timeout string) string {
-	if timeout == "" || strings.Contains(dsn, "statement_timeout") {
+	return withSessionOption(dsn, "statement_timeout", timeout)
+}
+
+// withSessionOption 在 DSN 上幂等注入 `options=-c <key>=<value>`。
+// DSN 里已经出现该 key 时原样返回，尊重调用方显式配置。
+func withSessionOption(dsn, key, value string) string {
+	if key == "" || value == "" || strings.Contains(dsn, key) {
 		return dsn
 	}
-	opt := "-c statement_timeout=" + timeout
+	opt := "-c " + key + "=" + value
 	if !strings.Contains(dsn, "://") {
-		// libpq keyword DSN: appending ?options=... changes its grammar. Do not
-		// guess-merge an existing options value; skip the timeout rather than
-		// corrupting the connection string.
+		// libpq keyword DSN: merge inside existing single-quoted options='...'
+		// when present, otherwise append a new options clause.
+		if idx := strings.Index(dsn, "options='"); idx >= 0 {
+			start := idx + len("options='")
+			if endRel := strings.IndexByte(dsn[start:], '\''); endRel >= 0 {
+				end := start + endRel
+				return dsn[:end] + " " + opt + dsn[end:]
+			}
+			return dsn
+		}
 		if strings.Contains(dsn, "options=") {
 			return dsn
 		}
-		return dsn + " options='-c statement_timeout=" + timeout + "'"
+		return dsn + " options='" + opt + "'"
 	}
 	if i := strings.Index(dsn, "options="); i >= 0 {
 		// 已有 options：把新参数并进去（值需要 URL 编码，空格编码成 %20）。

@@ -1,12 +1,13 @@
 package traffic
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,9 +42,10 @@ type ArchiveExchange struct {
 	RespBlob    string `json:"resp_blob,omitempty"`
 }
 
-// ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
-// lock while reading SQLite and blobs, so each body and its index row come from
-// one consistent point in time.
+// ExportHosts writes an exact-host snapshot to dir. It takes t.wmu only long
+// enough to read the consistent LEFT JOIN snapshot from SQLite and pin the
+// referenced content-addressed blobs, then releases t.wmu before performing
+// streaming disk copies so live MITM recording never stalls during archive I/O.
 func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	if t == nil || len(hosts) == 0 {
 		return 0, nil
@@ -51,8 +53,6 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
 		return 0, err
 	}
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
 	unique := uniqueArchiveHosts(hosts)
 	placeholders := make([]string, len(unique))
 	args := make([]any, len(unique))
@@ -60,35 +60,36 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 		placeholders[i] = "?"
 		args[i] = host
 	}
-	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path
-FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,id`, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
+
 	snapshot := ArchiveSnapshot{Version: 1}
 	blobs := map[string]struct{}{}
+	type legacyEntry struct {
+		idx  int
+		path string
+	}
+	var legacyEntries []legacyEntry
+
+	t.wmu.Lock()
+	rows, err := t.db.Query(`SELECT e.id, e.ts, e.host, e.method, e.url_template, e.url,
+       e.status, e.content_type, e.req_len, e.resp_len, e.path,
+       b.id, COALESCE(b.req_head,''), b.req_body, b.req_blob, COALESCE(b.resp_head,''), b.resp_body, b.resp_blob
+FROM exchanges e
+LEFT JOIN exchange_bodies b ON b.id = e.id
+WHERE e.host IN (`+strings.Join(placeholders, ",")+`)
+ORDER BY e.ts, e.id`, args...)
+	if err != nil {
+		t.wmu.Unlock()
+		return 0, err
+	}
 	for rows.Next() {
 		var item ArchiveExchange
 		var legacyPath string
+		var bodyID, reqBlob, respBlob sql.NullString
 		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
-			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath); err != nil {
-			return 0, err
-		}
-		var reqBlob, respBlob sql.NullString
-		err := t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
-FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &reqBlob, &item.RespHead, &item.RespBody, &respBlob)
-		if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
-			req, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
-			if readErr != nil && !os.IsNotExist(readErr) {
-				return 0, readErr
-			}
-			resp, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "response.http"))
-			if readErr != nil && !os.IsNotExist(readErr) {
-				return 0, readErr
-			}
-			item.ReqHead, item.RespHead = string(req), string(resp)
-		} else if err != nil {
+			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath,
+			&bodyID, &item.ReqHead, &item.ReqBody, &reqBlob, &item.RespHead, &item.RespBody, &respBlob); err != nil {
+			rows.Close()
+			t.wmu.Unlock()
 			return 0, err
 		}
 		item.ReqBlob, item.RespBlob = reqBlob.String, respBlob.String
@@ -97,34 +98,88 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 				blobs[hash] = struct{}{}
 			}
 		}
+		if !bodyID.Valid && strings.TrimSpace(legacyPath) != "" {
+			legacyEntries = append(legacyEntries, legacyEntry{idx: len(snapshot.Exchanges), path: legacyPath})
+		}
 		snapshot.Exchanges = append(snapshot.Exchanges, item)
 	}
-	if err := rows.Err(); err != nil {
-		return 0, err
+	rowErr := rows.Err()
+	rows.Close()
+	if rowErr != nil {
+		t.wmu.Unlock()
+		return 0, rowErr
 	}
+	pinned := make([]string, 0, len(blobs))
 	for hash := range blobs {
+		t.retainInflightBlob(hash, 1)
+		pinned = append(pinned, hash)
+	}
+	t.wmu.Unlock()
+	defer func() {
+		for _, hash := range pinned {
+			t.retainInflightBlob(hash, -1)
+		}
+	}()
+
+	for _, le := range legacyEntries {
+		req, readErr := os.ReadFile(filepath.Join(t.dir, le.path, "request.http"))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return 0, readErr
+		}
+		resp, readErr := os.ReadFile(filepath.Join(t.dir, le.path, "response.http"))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return 0, readErr
+		}
+		snapshot.Exchanges[le.idx].ReqHead = string(req)
+		snapshot.Exchanges[le.idx].RespHead = string(resp)
+	}
+	sort.Strings(pinned)
+	for _, hash := range pinned {
 		source, err := t.blobPath(hash)
 		if err != nil {
 			return 0, err
 		}
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return 0, err
-		}
-		if err := os.WriteFile(filepath.Join(dir, "blobs", hash+".bin"), data, 0o600); err != nil {
+		if err := copyFileStream(source, filepath.Join(dir, "blobs", hash+".bin"), 0o600); err != nil {
 			return 0, err
 		}
 		snapshot.Blobs = append(snapshot.Blobs, hash)
 	}
-	sort.Strings(snapshot.Blobs)
-	raw, err := json.Marshal(snapshot)
+	f, err := os.OpenFile(filepath.Join(dir, "traffic.json"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "traffic.json"), raw, 0o600); err != nil {
-		return 0, err
+	bw := bufio.NewWriterSize(f, 64<<10)
+	encErr := json.NewEncoder(bw).Encode(snapshot)
+	flushErr := bw.Flush()
+	closeErr := f.Close()
+	if encErr != nil {
+		return 0, encErr
+	}
+	if flushErr != nil {
+		return 0, flushErr
+	}
+	if closeErr != nil {
+		return 0, closeErr
 	}
 	return int64(len(snapshot.Exchanges)), nil
+}
+
+func copyFileStream(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
 
 // ImportArchive imports only missing exchange IDs. Current hot rows always win,

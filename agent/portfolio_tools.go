@@ -39,7 +39,8 @@ func clampInt(v, lo, hi int) int {
 func (t *ToolSet) frontierBudgetCaps() (softCap, hardCap int) {
 	workers := t.effectiveWorkerConcurrency()
 	softCap = max(16, workers*4)
-	hardCap = max(32, workers*8)
+	// High runaway safety valve only (not a tight planning throttle).
+	hardCap = max(128, workers*24)
 	return softCap, hardCap
 }
 

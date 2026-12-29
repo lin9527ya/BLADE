@@ -96,11 +96,11 @@ WHERE n.exploration_id = $1
 			out.KSLeadAdoptionRate = float64(out.KSLeadsAdopted) / float64(out.KSLeadsTotal)
 		}
 
-		// 4. Active human vs system hints, plus open hypotheses.
+		// 4. Active human vs unexpired system hints, plus open hypotheses.
 		if err := view.db.QueryRowContext(ctx, `
 SELECT
-  COUNT(*) FILTER (WHERE kind = 'hint' AND state = 'active' AND COALESCE(NULLIF(payload->>'source',''),'human') = 'human')::int,
-  COUNT(*) FILTER (WHERE kind = 'hint' AND state = 'active' AND COALESCE(NULLIF(payload->>'source',''),'human') <> 'human')::int,
+  COUNT(*) FILTER (WHERE kind = 'hint' AND state = 'active' AND `+HumanHintPredicateSQL+`)::int,
+  COUNT(*) FILTER (WHERE kind = 'hint' AND state = 'active' AND `+UnexpiredSystemHintPredicateSQL+`)::int,
   COUNT(*) FILTER (WHERE kind = 'hypothesis' AND state = 'open')::int
 FROM exploration_nodes
 WHERE exploration_id = $1 AND kind IN ('hint','hypothesis')`, view.expID).Scan(

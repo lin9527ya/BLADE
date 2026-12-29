@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -578,6 +579,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.coordStarted.Delete(taskID)
 	e.clearTaskSessions(taskID)
 	e.clearPlannerState(taskID)
+	e.cleanupTaskRuntimeState(taskID)
 	if e.m != nil {
 		if task := e.m.TaskByID(taskID); task != nil {
 			task.StopTimers()
@@ -586,6 +588,35 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
+}
+
+// cleanupTaskRuntimeState is the single teardown hook releasing all per-task
+// in-memory maps/caches so stopped/deleted tasks never leak memory.
+func (e *Engine) cleanupTaskRuntimeState(taskID string) {
+	if e == nil || taskID == "" {
+		return
+	}
+	e.goalGapSeen.Delete(taskID)
+	e.lastTopicMu.Lock()
+	delete(e.lastTopic, taskID)
+	e.lastTopicMu.Unlock()
+	egressPrefix := taskID + "|"
+	e.egressMu.Lock()
+	for k := range e.egressHits {
+		if strings.HasPrefix(k, egressPrefix) {
+			delete(e.egressHits, k)
+		}
+	}
+	e.egressMu.Unlock()
+	e.ForgetEgress(taskID)
+	if e.ksRunner != nil {
+		e.ksRunner.ForgetTask(taskID)
+	}
+	forgetPeerTechniqueDedupForTask(taskID)
+	forgetHostileAlertDedupForTask(taskID)
+	if e.m != nil && strings.TrimSpace(e.m.dir) != "" {
+		agent.ForgetJarLocksForDir(filepath.Join(e.m.dir, "tasks", taskID))
+	}
 }
 
 func (e *Engine) trackTaskSession(taskID, sessionID string) {
@@ -1126,10 +1157,12 @@ func (e *Engine) SendPlannerMessage(t *Task, planner *agent.Planner, rawMsg, age
 	// Planner turn inside planExecMu so concurrent sends queue onto steerBox cleanly.
 	baseCtx := e.runtimeCtx(t.ID)
 	runCtx, cancel := context.WithCancelCause(baseCtx)
+	e.ensurePlannerMapsLocked()
 	seq := e.plannerRunSeq[t.ID] + 1
 	e.plannerRunSeq[t.ID] = seq
 	e.plannerRunning[t.ID] = true
 	e.plannerCancel[t.ID] = cancel
+	e.plannerDone[t.ID] = make(chan struct{})
 	keepInflight = true
 	e.planExecMu.Unlock()
 
@@ -1438,11 +1471,8 @@ func (e *Engine) SteerWorkAdvisory(intentID int64, source, msg string) (bool, er
 	if e.advisorySteerAt == nil {
 		e.advisorySteerAt = map[int64]time.Time{}
 	}
-	if e.steerBox == nil {
-		e.steerBox = map[int64][]steerMsg{}
-	}
 	e.advisorySteerAt[intentID] = now
-	e.steerBox[intentID] = append(e.steerBox[intentID], steerMsg{from: steerFromSystemAdvisory, text: msg})
+	e.appendNonBlockingAdvisoryLocked(intentID, steerMsg{from: steerFromSystemAdvisory, text: msg})
 	e.steerMu.Unlock()
 	e.workMu.Unlock()
 	return true, nil
@@ -3274,6 +3304,38 @@ func validationDispatchCap(workers, exploreClaimable int) int {
 	return db.PlaybookValidationConcurrencyCap(workers)
 }
 
+// cveDispatchCap returns the scheduler-layer concurrency cap for known-CVE
+// intents (Option 2A). Fail-open: when no non-CVE work is claimable, all
+// workers may run known-CVE intents so slots never sit idle.
+func cveDispatchCap(workers, nonCVEClaimable int) int {
+	if workers <= 0 {
+		return 0
+	}
+	if nonCVEClaimable <= 0 {
+		return workers
+	}
+	if workers <= 1 {
+		return 0
+	}
+	return db.KnownCVEConcurrencyCap(workers)
+}
+
+// combinedAuxDispatchCap bounds the combined concurrency of playbook
+// validation + known-CVE verification when target-native work is claimable,
+// preserving at least half the worker pool for target-native exploration.
+func combinedAuxDispatchCap(workers, nonCVEClaimable int) int {
+	if workers <= 0 {
+		return 0
+	}
+	if nonCVEClaimable <= 0 {
+		return workers
+	}
+	if workers <= 1 {
+		return 0
+	}
+	return max(1, workers/2)
+}
+
 func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	e.dispatchMu.RLock()
 	defer e.dispatchMu.RUnlock()
@@ -3292,6 +3354,10 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		validationCap = 0
 		validationCapKnown = true
 	}
+	var cveStats db.CVEIntentDistribution
+	cveCap := limit
+	auxCap := limit
+	cveCapKnown := false
 	if !e.isSettling(t.ID) {
 		if snap, serr := t.Store.IntentDispatchSnapshot(); serr == nil {
 			validationRunning = snap.ValidationRunning
@@ -3299,6 +3365,12 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 			if autoValidationOn {
 				validationCap = validationDispatchCap(limit, snap.ExploreClaimable)
 			}
+		}
+		if cs, cerr := t.Store.CVEIntentStats(); cerr == nil {
+			cveStats = cs
+			cveCap = cveDispatchCap(limit, cs.NonCVEClaimable)
+			auxCap = combinedAuxDispatchCap(limit, cs.NonCVEClaimable)
+			cveCapKnown = true
 		}
 	}
 	if e.isSettling(t.ID) {
@@ -3327,30 +3399,50 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		e.lastTopicMu.Unlock()
 		fr = db.ApplyTopicAffinity(fr, hint, 25)
 	}
+	claimOne := func(in *db.Node) *db.Node {
+		workerName := fmt.Sprintf("worker#%d", in.ID)
+		node, err := t.Store.ClaimNode(context.Background(), in.ID, workerName, "open", db.IntentLeaseTTL, nil, false, in.Schedule)
+		if err != nil || node == nil {
+			return nil
+		}
+		var route string
+		if in.Schedule != nil {
+			route = in.Schedule.Route
+		}
+		var p struct {
+			AssetIDs []int64 `json:"asset_ids"`
+		}
+		_ = json.Unmarshal(node.Payload, &p)
+		if route != "" || len(p.AssetIDs) > 0 {
+			e.lastTopicMu.Lock()
+			if e.lastTopic == nil {
+				e.lastTopic = map[string]db.TopicAffinityHint{}
+			}
+			e.lastTopic[t.ID] = db.TopicAffinityHint{Route: route, AssetIDs: p.AssetIDs}
+			e.lastTopicMu.Unlock()
+		}
+		return node
+	}
+	var deferredCVE []*db.Node
 	for _, in := range fr {
 		// 自动验证只占独立小配额（max(1, workers/3)），命中卡再多也不能占满
 		// worker 槽位挤压普通探索；超过配额的验证意图留在队列里下一轮再派。
 		if validationCapKnown && db.IntentIsPlaybookValidation(in) && validationRunning >= validationCap {
 			continue
 		}
-		workerName := fmt.Sprintf("worker#%d", in.ID)
-		if node, err := t.Store.ClaimNode(context.Background(), in.ID, workerName, "open", db.IntentLeaseTTL, nil, false, in.Schedule); err == nil && node != nil {
-			var route string
-			if in.Schedule != nil {
-				route = in.Schedule.Route
-			}
-			var p struct {
-				AssetIDs []int64 `json:"asset_ids"`
-			}
-			_ = json.Unmarshal(node.Payload, &p)
-			if route != "" || len(p.AssetIDs) > 0 {
-				e.lastTopicMu.Lock()
-				if e.lastTopic == nil {
-					e.lastTopic = map[string]db.TopicAffinityHint{}
-				}
-				e.lastTopic[t.ID] = db.TopicAffinityHint{Route: route, AssetIDs: p.AssetIDs}
-				e.lastTopicMu.Unlock()
-			}
+		// 已知 CVE 纯调度层 fail-open 并发上限：有非 CVE 候选时避免 CVE 隧道
+		// 效应挤占目标原生探索；若本轮无其他可领候选则立即 fail-open 放行。
+		if cveCapKnown && cveStats.NonCVEClaimable > 0 && db.IntentIsKnownCVE(in) &&
+			(cveStats.CVERunning >= cveCap || validationRunning+cveStats.CVERunning >= auxCap) {
+			deferredCVE = append(deferredCVE, in)
+			continue
+		}
+		if node := claimOne(in); node != nil {
+			return node
+		}
+	}
+	for _, in := range deferredCVE {
+		if node := claimOne(in); node != nil {
 			return node
 		}
 	}

@@ -495,6 +495,16 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	defer ping.Stop()
 	resync := time.NewTicker(1 * time.Second)
 	defer resync.Stop()
+	// Coalesce burst wakeups within 25ms into a single DB drain() so high-frequency
+	// worker output doesn't fan out into one SQL query per activity row.
+	const coalesceWindow = 25 * time.Millisecond
+	var coalesceTimer *time.Timer
+	var coalesceC <-chan time.Time
+	defer func() {
+		if coalesceTimer != nil {
+			coalesceTimer.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -517,6 +527,16 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			if intentPtr != nil && (a.NodeID == nil || *a.NodeID != *intentPtr) {
 				continue // scoped session: only this intent's steps
 			}
+			if coalesceC == nil {
+				if coalesceTimer == nil {
+					coalesceTimer = time.NewTimer(coalesceWindow)
+				} else {
+					coalesceTimer.Reset(coalesceWindow)
+				}
+				coalesceC = coalesceTimer.C
+			}
+		case <-coalesceC:
+			coalesceC = nil
 			if !drain() {
 				return
 			}

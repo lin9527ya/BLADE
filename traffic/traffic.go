@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
   path            TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ex_host ON exchanges(host);
+CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
 CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
 CREATE INDEX IF NOT EXISTS idx_ex_status ON exchanges(status);
@@ -310,7 +311,13 @@ func (t *Traffic) initIndex() error {
 	// Re-applied rather than left to the DSN so the bare-DSN fallback in Open is
 	// still correct: journal_mode persists in the file header, which is what every
 	// later connection reads.
-	for _, p := range []string{`PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=5000`} {
+	for _, p := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`PRAGMA synchronous=NORMAL`,
+		`PRAGMA busy_timeout=5000`,
+		`PRAGMA temp_store=MEMORY`,
+		`PRAGMA cache_size=-32000`,
+	} {
 		if _, err := conn.ExecContext(ctx, p); err != nil {
 			return err
 		}
@@ -392,6 +399,9 @@ func ensureExchangeStateColumns(ctx context.Context, conn *sql.Conn) error {
 	}
 	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_source ON exchanges(source)`); err != nil {
 		return fmt.Errorf("create idx_ex_source: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts DESC)`); err != nil {
+		return fmt.Errorf("create idx_ex_host_ts: %w", err)
 	}
 	return nil
 }
@@ -1074,11 +1084,29 @@ func (t *Traffic) spill(body []byte, contentType string) storedBody {
 		return partial(err)
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
+	makePreview := func() []byte {
+		if text {
+			return []byte(truncateUTF8(body, blobPreview))
+		}
+		return []byte(binaryTag(contentType, body))
+	}
+	// Pin inflight BEFORE stat/dedup check so concurrent GC cannot unlink the
+	// blob between our stat hit and the subsequent DB insert.
+	t.retainInflightBlob(h, 1)
+	if fi, err := os.Stat(blobPath); err == nil && fi.Size() == int64(len(body)) {
+		return storedBody{
+			inline:    makePreview(),
+			hash:      h,
+			index:     indexText(),
+			state:     "complete",
+			storedLen: len(body),
+		}
+	}
 	// Write through a staging file so a crash/failed write cannot leave a
-	// truncated blob under the content-addressed name. If the final file already
-	// exists with the right size, skip; a mismatched/partial file is replaced.
+	// truncated blob under the content-addressed name.
 	tmp, err := os.CreateTemp(blobDir, ".stage-"+h+"-")
 	if err != nil {
+		t.retainInflightBlob(h, -1)
 		return partial(err)
 	}
 	tmpName := tmp.Name()
@@ -1090,41 +1118,50 @@ func (t *Traffic) spill(body []byte, contentType string) storedBody {
 	}()
 	if _, err := tmp.Write(body); err != nil {
 		tmp.Close()
+		t.retainInflightBlob(h, -1)
 		return partial(err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
+		t.retainInflightBlob(h, -1)
 		return partial(err)
 	}
 	if err := tmp.Close(); err != nil {
+		t.retainInflightBlob(h, -1)
 		return partial(err)
 	}
 	if fi, err := os.Stat(blobPath); err == nil {
 		if fi.Size() == int64(len(body)) {
-			t.retainInflightBlob(h, 1)
-			return storedBody{hash: h, index: indexText(), state: "complete", storedLen: len(body)}
+			return storedBody{
+				inline:    makePreview(),
+				hash:      h,
+				index:     indexText(),
+				state:     "complete",
+				storedLen: len(body),
+			}
 		}
 		// A damaged/partial blob with the right name must be replaced. Windows
 		// rename does not overwrite an existing target, so remove it first.
 		if err := os.Remove(blobPath); err != nil {
+			t.retainInflightBlob(h, -1)
 			return partial(err)
 		}
 	} else if !os.IsNotExist(err) {
+		t.retainInflightBlob(h, -1)
 		return partial(err)
 	}
-	t.retainInflightBlob(h, 1)
 	if err := os.Rename(tmpName, blobPath); err != nil {
 		t.retainInflightBlob(h, -1)
 		return partial(err)
 	}
 	cleanup = false
-	sb := storedBody{hash: h, index: indexText(), state: "complete", storedLen: len(body)}
-	if text {
-		sb.inline = []byte(truncateUTF8(body, blobPreview))
-	} else {
-		sb.inline = []byte(binaryTag(contentType, body))
+	return storedBody{
+		inline:    makePreview(),
+		hash:      h,
+		index:     indexText(),
+		state:     "complete",
+		storedLen: len(body),
 	}
-	return sb
 }
 
 // binaryTypes are content-type prefixes whose bodies are never worth indexing or

@@ -105,10 +105,11 @@ func TestEgressBreakerBulkAndHold(t *testing.T) {
 	b.now = func() time.Time { return now }
 	f := &breakerFeed{t: t, b: b, id: "task-3", now: &now}
 	timeout := "curl: (28) Connection timed out"
-	// One tool result containing 10 failed lines pauses immediately (bulk).
+	// One tool result containing 10 failed lines must NOT pause immediately
+	// (single bulk scan of dead targets counts as 1 observation and still requires >=5m span).
 	bulk := strings.Repeat(timeout+"\n", 10)
-	if _, p := f.call("Bash", `{"command":"for u in ...; do curl $u; done"}`, bulk, true); !p {
-		t.Fatal("bulk >=10 connect failures should pause without waiting for span")
+	if _, p := f.call("Bash", `{"command":"for u in ...; do curl $u; done"}`, bulk, true); p {
+		t.Fatal("single bulk scan result must not auto-pause task without >=5m span")
 	}
 
 	// Hold clears/ignores failures during an exit rotation.

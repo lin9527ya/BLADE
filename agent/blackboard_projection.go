@@ -65,14 +65,14 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 		}
 	}
 
-	rawHints, _ := t.ts.ListByKindState(db.KindHint, db.StateHintActive, db.MaxActiveHints+db.MaxSystemHintsInView*2)
-	hints := db.FilterPrioritizedHints(rawHints, db.MaxActiveHints, db.MaxSystemHintsInView, time.Now())
-	hsum := make([]map[string]any, 0, len(hints))
-	sysSum := make([]map[string]any, 0, db.MaxSystemHintsInView)
-	for _, h := range hints {
+	// Use the single-source-of-truth DB hint queries so human hints and
+	// unexpired system advisories never crowd each other out.
+	humanHints, _ := t.ts.ListActiveHumanHints(db.MaxActiveHints)
+	sysHints, _ := t.ts.ListActiveSystemAdvisories(db.MaxSystemHintsInView, false)
+	hsum := make([]map[string]any, 0, len(humanHints))
+	for _, h := range humanHints {
 		var p map[string]any
 		_ = json.Unmarshal(h.Payload, &p)
-		src, _ := p["source"].(string)
 		hint := map[string]any{"id": h.ID, "state": h.State, "text": p["text"]}
 		if p["asset_ids"] != nil {
 			hint["asset_ids"] = p["asset_ids"]
@@ -80,12 +80,21 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 		if findingTrafficBindingEnabled() && p["traffic_refs"] != nil {
 			hint["traffic_refs"] = p["traffic_refs"]
 		}
-		if src == "" || src == db.HintSourceHuman {
-			hsum = append(hsum, hint)
-		} else {
-			hint["source"] = src
-			sysSum = append(sysSum, hint)
+		hsum = append(hsum, hint)
+	}
+	sysSum := make([]map[string]any, 0, len(sysHints))
+	for _, h := range sysHints {
+		var p map[string]any
+		_ = json.Unmarshal(h.Payload, &p)
+		src, _ := p["source"].(string)
+		hint := map[string]any{"id": h.ID, "state": h.State, "text": p["text"], "source": src}
+		if p["asset_ids"] != nil {
+			hint["asset_ids"] = p["asset_ids"]
 		}
+		if findingTrafficBindingEnabled() && p["traffic_refs"] != nil {
+			hint["traffic_refs"] = p["traffic_refs"]
+		}
+		sysSum = append(sysSum, hint)
 	}
 	out["hints"] = hsum
 	out["pending_hints"] = len(hsum)

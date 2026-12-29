@@ -121,9 +121,21 @@ func stripEphemeralContextIndexMessage(raw json.RawMessage) (json.RawMessage, bo
 		kept := make([]any, 0, len(content))
 		for _, item := range content {
 			if m, ok := item.(map[string]any); ok {
-				if txt, ok := m["text"].(string); ok && strings.HasPrefix(strings.TrimSpace(txt), ephemeralContextIndexPrefix) {
-					changed = true
-					continue
+				if txt, ok := m["text"].(string); ok {
+					if strings.HasPrefix(strings.TrimSpace(txt), ephemeralContextIndexPrefix) {
+						changed = true
+						continue
+					}
+					if idx := strings.LastIndex(txt, "\n\n"+ephemeralContextIndexPrefix); idx >= 0 {
+						cloned := make(map[string]any, len(m))
+						for k, v := range m {
+							cloned[k] = v
+						}
+						cloned["text"] = txt[:idx]
+						kept = append(kept, cloned)
+						changed = true
+						continue
+					}
 				}
 			}
 			kept = append(kept, item)
@@ -320,6 +332,13 @@ func traceModelRequestWithBody(req *http.Request, body string) uint64 {
 	}
 	sig, err := requestCacheSignature(body)
 	if err != nil {
+		return 0
+	}
+	return traceModelRequestWithSignature(req, sig)
+}
+
+func traceModelRequestWithSignature(req *http.Request, sig cacheSignature) uint64 {
+	if !CacheTraceState().Enabled {
 		return 0
 	}
 	sid := transcript.SessionIDFrom(req.Context())

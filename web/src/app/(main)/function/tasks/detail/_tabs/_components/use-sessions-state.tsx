@@ -104,7 +104,7 @@ function sessionFromFocusKey(key: string, lastActivity = ""): Session | undefine
   return undefined;
 }
 
-export function useSessionsState(taskId: string) {
+export function useSessionsState(taskId: string, pendingInterceptsCount?: number, isTerminal = false) {
   const approvalFocus = useApprovalFocus({ taskId });
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
   const focusSession = React.useMemo<Session | undefined>(() => {
@@ -515,7 +515,7 @@ export function useSessionsState(taskId: string) {
           : []),
       ]);
     },
-    5000,
+    isTerminal ? 0 : 5000,
     [taskId],
   );
 
@@ -558,8 +558,8 @@ export function useSessionsState(taskId: string) {
       };
       await load();
     },
-    taskLiveSSE.connected ? 30000 : 2000,
-    [taskId, taskLiveSSE.connected],
+    isTerminal ? 0 : taskLiveSSE.connected ? 30000 : 2000,
+    [taskId],
   );
 
   usePolling(
@@ -575,12 +575,20 @@ export function useSessionsState(taskId: string) {
           });
       await load();
     },
-    10_000,
+    isTerminal ? 0 : 10_000,
     [taskId],
   );
 
+  const shouldPollIntercepts = pendingInterceptsCount === undefined || pendingInterceptsCount > 0;
+  React.useEffect(() => {
+    if (!shouldPollIntercepts) {
+      setPendingIntercepts([]);
+    }
+  }, [shouldPollIntercepts]);
+
   usePolling(
     async (alive) => {
+      if (!shouldPollIntercepts) return;
       const load = () =>
         api
           .interceptTask(taskId)
@@ -592,8 +600,8 @@ export function useSessionsState(taskId: string) {
           });
       await load();
     },
-    5000,
-    [taskId],
+    shouldPollIntercepts && !isTerminal ? 5000 : 0,
+    [taskId, shouldPollIntercepts],
   );
 
   // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
@@ -765,24 +773,49 @@ export function useSessionsState(taskId: string) {
             const key = activeKeyRef.current;
             if (key) loadSession(key);
           });
-          es.onmessage = (e) => {
-            if (!alive) return;
-            let a: Activity;
-            try {
-              a = JSON.parse(e.data) as Activity;
-            } catch {
-              return; // ignore malformed frame
+          // Batch burst activity SSE frames onto one animation frame so heavy
+          // concurrent worker output never triggers dozens of React re-renders/s.
+          let pendingBatch: Activity[] = [];
+          let rafId: number | null = null;
+          let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+          const flushBatch = () => {
+            rafId = null;
+            fallbackTimer = null;
+            if (!alive || pendingBatch.length === 0) {
+              pendingBatch = [];
+              return;
             }
-            if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !llmToastSeqRef.current.has(a.seq)) {
-              llmToastSeqRef.current.add(a.seq);
-              const transition = a.metadata?.llm_transition;
-              if (transition?.mode === "exhausted" || a.is_error) {
-                toast.error(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
-              } else if (transition?.mode === "automatic") {
-                toast.success(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
-              } else {
-                toast.info(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
+            const batch = pendingBatch;
+            pendingBatch = [];
+            let needResolutionRefresh = false;
+            const usageEvents: (Activity & { session: string; kind: "usage" | "result" })[] = [];
+            const bySession = new Map<string, Activity[]>();
+            for (const a of batch) {
+              if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !llmToastSeqRef.current.has(a.seq)) {
+                llmToastSeqRef.current.add(a.seq);
+                const transition = a.metadata?.llm_transition;
+                if (transition?.mode === "exhausted" || a.is_error) {
+                  toast.error(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
+                } else if (transition?.mode === "automatic") {
+                  toast.success(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
+                } else {
+                  toast.info(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
+                }
+                needResolutionRefresh = true;
               }
+              const k = sessionKeyOf(a);
+              if (a.kind === "usage" || a.kind === "result") {
+                usageEvents.push({
+                  ...a,
+                  session: k === "unknown" ? `worker:${a.worker}` : k,
+                  kind: a.kind as "usage" | "result",
+                });
+              }
+              const list = bySession.get(k);
+              if (list) list.push(a);
+              else bySession.set(k, [a]);
+            }
+            if (needResolutionRefresh) {
               void api
                 .taskLLMResolution(taskId)
                 .then((value) => {
@@ -792,45 +825,75 @@ export function useSessionsState(taskId: string) {
                   // The periodic resolver poll will retry if this event-triggered refresh fails.
                 });
             }
-            const k = sessionKeyOf(a);
-            if (a.kind === "usage" || a.kind === "result") {
-              setTokenAccounting((state) =>
-                acceptTokenEvent(state, {
-                  ...a,
-                  session: k === "unknown" ? `worker:${a.worker}` : k,
-                  kind: a.kind as "usage" | "result",
-                }),
-              );
+            if (usageEvents.length > 0) {
+              setTokenAccounting((state) => {
+                let next = state;
+                for (const ev of usageEvents) {
+                  next = acceptTokenEvent(next, ev);
+                }
+                return next;
+              });
             }
             setStore((prev) => {
-              const cur = prev[k] ?? emptyState();
+              const next = { ...prev };
               const activeK = activeKeyRef.current;
-              // Merge into sessions that are loaded, actively loading, or the current
-              // view (so returning is instant + a frame that lands mid-load isn't lost).
-              // A cold, inactive session also keeps a tiny accounting tail so the
-              // sidebar can add the latest unfinished usage without loading history.
-              if (!cur.loaded && !cur.loading && k !== activeK) {
-                const accountingItems =
-                  a.kind === "usage" || a.kind === "result" ? mergeBySeq(cur.items, [a]).slice(-4) : cur.items;
-                return {
-                  ...prev,
-                  [k]: { ...cur, items: accountingItems, lastTs: a.ts, unread: cur.unread + 1 },
-                };
+              for (const [k, acts] of bySession) {
+                const cur = next[k] ?? emptyState();
+                const lastTs = acts[acts.length - 1].ts;
+                if (!cur.loaded && !cur.loading && k !== activeK) {
+                  const accountingActs = acts.filter((a) => a.kind === "usage" || a.kind === "result");
+                  const accountingItems =
+                    accountingActs.length > 0 ? mergeBySeq(cur.items, accountingActs).slice(-4) : cur.items;
+                  next[k] = { ...cur, items: accountingItems, lastTs, unread: cur.unread + acts.length };
+                  continue;
+                }
+                let items = mergeBySeq(cur.items, acts);
+                let hasMore = cur.hasMore;
+                let earliestSeq = cur.earliestSeq;
+                const trimmable = k !== activeK || atBottomRef.current;
+                if (trimmable && items.length > MAX_KEEP) {
+                  items = items.slice(items.length - MAX_KEEP);
+                  hasMore = true;
+                  earliestSeq = items[0].seq;
+                }
+                const unread = k === activeK ? 0 : cur.unread + acts.length;
+                next[k] = { ...cur, items, lastTs, unread, hasMore, earliestSeq };
               }
-              let items = mergeBySeq(cur.items, [a]);
-              // Memory bound: trim oldest when over cap (older re-fetched on scroll-up),
-              // but never while the user is reading this session's history (scrolled up).
-              let hasMore = cur.hasMore;
-              let earliestSeq = cur.earliestSeq;
-              const trimmable = k !== activeK || atBottomRef.current;
-              if (trimmable && items.length > MAX_KEEP) {
-                items = items.slice(items.length - MAX_KEEP);
-                hasMore = true;
-                earliestSeq = items[0].seq;
-              }
-              const unread = k === activeK ? 0 : cur.unread + 1;
-              return { ...prev, [k]: { ...cur, items, lastTs: a.ts, unread, hasMore, earliestSeq } };
+              return next;
             });
+          };
+          const cancelBatch = () => {
+            pendingBatch = [];
+            if (rafId !== null && typeof cancelAnimationFrame !== "undefined") {
+              cancelAnimationFrame(rafId);
+              rafId = null;
+            }
+            if (fallbackTimer !== null) {
+              clearTimeout(fallbackTimer);
+              fallbackTimer = null;
+            }
+          };
+          const prevClose = es.close.bind(es);
+          es.close = () => {
+            cancelBatch();
+            prevClose();
+          };
+          es.onmessage = (e) => {
+            if (!alive) return;
+            let a: Activity;
+            try {
+              a = JSON.parse(e.data) as Activity;
+            } catch {
+              return; // ignore malformed frame
+            }
+            pendingBatch.push(a);
+            if (rafId === null && fallbackTimer === null) {
+              if (typeof requestAnimationFrame !== "undefined") {
+                rafId = requestAnimationFrame(flushBatch);
+              } else {
+                fallbackTimer = setTimeout(flushBatch, 16);
+              }
+            }
           };
         })
         .catch((err) => {
@@ -878,7 +941,7 @@ export function useSessionsState(taskId: string) {
           });
       await load();
     },
-    5000,
+    isTerminal ? 0 : 5000,
     [taskId],
   );
 
@@ -914,7 +977,7 @@ export function useSessionsState(taskId: string) {
           });
       await load();
     },
-    5000,
+    isTerminal ? 0 : 5000,
     [taskId],
   );
 

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { usePolling } from "@/hooks/use-polling";
 import { api } from "@/lib/api";
+import { taskIsTerminal } from "@/lib/status";
 import { summarizeModelTokens } from "@/lib/token-stats";
 import type {
   ConstraintCompileResult,
@@ -25,9 +26,20 @@ import type {
 
 // 总览页签的状态与取数：任务/统计/意图/令牌/目标/约束/覆盖等。
 
-export function useOverviewState(taskId: string, sseConnected = false) {
-  const [task, setTask] = React.useState<Task | null>(null);
-  const [stats, setStats] = React.useState<Stats | null>(null);
+export function useOverviewState(
+  taskId: string,
+  sseConnected = false,
+  sharedTask?: Task | null,
+  sharedStats?: Stats | null,
+) {
+  const [localTask, setTask] = React.useState<Task | null>(sharedTask ?? null);
+  const [localStats, setStats] = React.useState<Stats | null>(sharedStats ?? null);
+  const task = sharedTask ?? localTask;
+  const stats = sharedStats ?? localStats;
+  const sharedTaskRef = React.useRef(sharedTask);
+  sharedTaskRef.current = sharedTask;
+  const sharedStatsRef = React.useRef(sharedStats);
+  sharedStatsRef.current = sharedStats;
   const [intents, setIntents] = React.useState<TaskNode[]>([]);
   const [findings, setFindings] = React.useState<Finding[]>([]);
   const [plannerState, setPlannerState] = React.useState<TaskPlannerState | null>(null);
@@ -485,22 +497,25 @@ export function useOverviewState(taskId: string, sseConnected = false) {
     }
   };
 
+  const isTerminal = task ? taskIsTerminal(task.status) : false;
+
   usePolling(
     async (alive) => {
-      let loading = false;
-
       const load = async () => {
-        if (loading) return;
-        loading = true;
-        try {
-          const [taskResp, statsResp, intentsResp, findingsResp] = await Promise.all([
-            api.task(taskId),
-            api.stats(taskId),
-            api.intents(taskId),
-            api.findings(taskId),
-          ]);
-          if (!alive()) return;
-          const activeTask = statsResp.active_task;
+        const needTask = !sharedTaskRef.current;
+        const needStats = !sharedStatsRef.current;
+        const [taskResp, statsResp, intentsResp, findingsResp, covResp, psResp, wsResp] = await Promise.all([
+          needTask ? api.task(taskId) : Promise.resolve(sharedTaskRef.current),
+          needStats ? api.stats(taskId) : Promise.resolve(sharedStatsRef.current),
+          api.intents(taskId),
+          api.findings(taskId),
+          api.taskCoverage(taskId).catch(() => null),
+          api.taskPlannerState(taskId).catch(() => null),
+          api.taskWorkerSlots(taskId).catch(() => null),
+        ]);
+        if (!alive()) return;
+        if (needTask && taskResp) {
+          const activeTask = statsResp?.active_task;
           setTask(
             activeTask
               ? {
@@ -508,43 +523,18 @@ export function useOverviewState(taskId: string, sseConnected = false) {
                   in_flight: activeTask.in_flight,
                   goals_total: activeTask.goals_total,
                   goals_met: activeTask.goals_met,
-                  engine_mode: statsResp.engine_mode ?? activeTask.engine_mode,
+                  engine_mode: statsResp?.engine_mode ?? activeTask.engine_mode,
                   paused: activeTask.paused,
                 }
               : taskResp,
           );
-          setStats(statsResp);
-          setIntents(intentsResp);
-          setFindings(findingsResp);
-          // coverage is independent + may 503 when no asset store — fetch separately so
-          // its failure never blocks the others.
-          api
-            .taskCoverage(taskId)
-            .then((c) => {
-              if (alive()) setCoverage(c);
-            })
-            .catch(() => {
-              // A transient coverage failure is retried by the next poll.
-            });
-          api
-            .taskPlannerState(taskId)
-            .then((ps) => {
-              if (alive()) setPlannerState(ps);
-            })
-            .catch(() => {
-              // Planner state is optional read-only metadata.
-            });
-          api
-            .taskWorkerSlots(taskId)
-            .then((ws) => {
-              if (alive()) setWorkerSlots(ws.slots);
-            })
-            .catch(() => {
-              // Worker slots are optional live telemetry.
-            });
-        } finally {
-          loading = false;
         }
+        if (needStats && statsResp) setStats(statsResp);
+        setIntents(intentsResp);
+        setFindings(findingsResp);
+        if (covResp) setCoverage(covResp);
+        if (psResp) setPlannerState(psResp);
+        if (wsResp) setWorkerSlots(wsResp.slots);
       };
 
       await Promise.all([
@@ -557,8 +547,8 @@ export function useOverviewState(taskId: string, sseConnected = false) {
         loadConstraints(),
       ]);
     },
-    sseConnected ? 30_000 : 5_000,
-    [taskId, sseConnected, loadScope, loadTokens, loadGoals, loadHints, loadArtifacts, loadConstraints],
+    isTerminal ? 0 : sseConnected ? 30_000 : 5_000,
+    [taskId, loadScope, loadTokens, loadGoals, loadHints, loadArtifacts, loadConstraints],
   );
 
   const running = intents.filter((i) => i.state === "running");

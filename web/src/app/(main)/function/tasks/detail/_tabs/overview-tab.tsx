@@ -45,7 +45,7 @@ import { Progress } from "@/components/ui/progress";
 import { api } from "@/lib/api";
 import { taskIsTerminal } from "@/lib/status";
 import { cacheHitRate, fmtCostUSD, formatTaskCostSummary } from "@/lib/token-stats";
-import type { TaskConstraint, TaskScopeRow } from "@/lib/types";
+import type { Stats, Task, TaskConstraint, TaskScopeRow } from "@/lib/types";
 
 import { ArtifactPanel } from "./_components/artifact-panel";
 import { CollapsibleOverviewCard } from "./_components/collapsible-overview-card";
@@ -137,7 +137,17 @@ function StatCard({
   );
 }
 
-export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; sseConnected?: boolean }) {
+export function OverviewTab({
+  taskId,
+  sseConnected = false,
+  sharedTask,
+  sharedStats,
+}: {
+  taskId: string;
+  sseConnected?: boolean;
+  sharedTask?: Task | null;
+  sharedStats?: Stats | null;
+}) {
   const [showArtifacts, setShowArtifacts] = React.useState(false);
   const [showPlannerState, setShowPlannerState] = React.useState(false);
   const [showPolicies, setShowPolicies] = React.useState(false);
@@ -237,7 +247,7 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
     tokenTotals,
     budgetUsed,
     budgetPct,
-  } = useOverviewState(taskId, sseConnected);
+  } = useOverviewState(taskId, sseConnected, sharedTask, sharedStats);
 
   // 手动沉淀：自动触发依赖调度水位，历史任务/漏触发时用它补一次。
   const [distilling, setDistilling] = React.useState(false);
@@ -287,7 +297,9 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
   // 依赖阻塞：open 但 strict 前置仍活跃；与 state=blocked（执行失败）分开说。
   const blockedByDeps = stats?.blocked_intents ?? [];
   const totalBlockedByDeps = stats?.blocked_open_intents ?? blockedByDeps.length;
-  const sortedHints = [...hints].sort((a, b) => (a.state === b.state ? 0 : a.state === "active" ? -1 : 1));
+  const humanHints = hints.filter((h) => !h.advisory);
+  const systemAdvisories = hints.filter((h) => Boolean(h.advisory));
+  const sortedHints = [...humanHints].sort((a, b) => (a.state === b.state ? 0 : a.state === "active" ? -1 : 1));
   const goalsPager = useClientPagination(goals, 5, taskId);
   const hintsPager = useClientPagination(sortedHints, 5, taskId);
   const constraintsPager = useClientPagination(constraints, 5, taskId);
@@ -941,7 +953,11 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
       <CollapsibleOverviewCard
         title="战略提示 / 测试方向"
         icon={<LightbulbIcon className="size-4 text-amber-500" />}
-        meta={<span className="font-normal text-muted-foreground text-xs">（共 {hints.length} 条）</span>}
+        meta={
+          <span className="font-normal text-muted-foreground text-xs">
+            （人工 {humanHints.length} 条{systemAdvisories.length > 0 ? ` · 系统只读建议 ${systemAdvisories.length} 条` : ""}）
+          </span>
+        }
         description={
           showHints
             ? "给规划者一句话方向；采纳后标记「已采纳」，不再反复出现。"
@@ -1100,7 +1116,32 @@ export function OverviewTab({ taskId, sseConnected = false }: { taskId: string; 
             <TablePagination {...hintsPager.paginationProps} />
           </div>
         ) : (
-          <p className="text-muted-foreground text-sm">暂无提示</p>
+          <p className="text-muted-foreground text-sm">暂无人工提示</p>
+        )}
+        {systemAdvisories.length > 0 && (
+          <div className="mt-2 space-y-1.5 rounded-md border border-dashed bg-muted/30 p-2.5">
+            <p className="font-medium text-muted-foreground text-xs">
+              系统只读建议（{systemAdvisories.length} 条，自动过期且不占人工 50 条限额）
+            </p>
+            {systemAdvisories.map((h) => (
+              <div key={h.id} className="flex items-start gap-2 rounded border bg-background/80 px-2.5 py-1.5 text-xs">
+                <Badge variant="outline" className="shrink-0 font-normal text-[10px]">
+                  {h.source || "system"}
+                </Badge>
+                <div className="min-w-0 flex-1">
+                  <span className="block break-words text-foreground">{h.text}</span>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                    <span className="tabular-nums">{new Date(h.ts).toLocaleString("zh-CN", { hour12: false })}</span>
+                    {h.expires_at && (
+                      <span className="tabular-nums">
+                        有效期至 {new Date(h.expires_at).toLocaleTimeString("zh-CN", { hour12: false })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
         <p className="text-muted-foreground text-xs leading-relaxed">
           {task && task.status === "running" ? "发送后立即唤醒规划者。" : "任务运行后，规划者下一轮会读到。"}

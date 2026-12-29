@@ -12,6 +12,7 @@ import (
 	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/guard"
+	"github.com/lin9527ya/blade/intercept"
 )
 
 var (
@@ -21,6 +22,19 @@ var (
 	hostileAlertOtherTotal  atomic.Int64
 	hostileAlertDedup       sync.Map // "taskID|kind|target" -> time.Time
 )
+
+func forgetHostileAlertDedupForTask(taskID string) {
+	if taskID == "" {
+		return
+	}
+	prefix := taskID + "|"
+	hostileAlertDedup.Range(func(key, _ any) bool {
+		if s, ok := key.(string); ok && strings.HasPrefix(s, prefix) {
+			hostileAlertDedup.Delete(key)
+		}
+		return true
+	})
+}
 
 func recordHostileAlertMetric(kind string) {
 	switch kind {
@@ -76,16 +90,7 @@ func (e *Engine) wireTaskGuard(t *Task) {
 			if err != nil {
 				return false
 			}
-			for _, r := range rows {
-				v := strings.ToLower(strings.TrimSpace(r.Value))
-				if v == "" {
-					continue
-				}
-				if h == v || strings.HasSuffix(h, "."+v) {
-					return true
-				}
-			}
-			return false
+			return intercept.TargetInScope(rows, h)
 		})
 	}
 	t.Guard.SetHostileEventHandler(func(ev guard.HostileEvent) {

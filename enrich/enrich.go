@@ -7,10 +7,13 @@
 package enrich
 
 import (
+	"context"
 	"crypto/tls"
+	"fmt"
 	"html"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,6 +25,7 @@ import (
 	"time"
 
 	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/guard"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -128,10 +132,48 @@ func (e *Engine) Stats() Stats {
 // TLS verification (the proxy re-signs with its MITM CA; targets are often
 // self-signed — this is a pentest probe).
 func buildClient(proxy func() string) *http.Client {
+	dialer := &net.Dialer{Timeout: httpTimeout}
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			// Always check the dialed destination against the shared outbound
+			// guard (blocks cloud metadata, loopback self-ports, internal DB/proxy).
+			// Skip when dialing the configured proxy endpoint itself.
+			isProxyAddr := false
+			if proxy != nil {
+				if pu, perr := url.Parse(proxy()); perr == nil && pu.Host != "" {
+					isProxyAddr = strings.EqualFold(pu.Host, addr)
+				}
+			}
+			if !isProxyAddr {
+				if ip := net.ParseIP(host); ip != nil {
+					if reason, blocked := guard.CheckOutboundDestination(host, port, ip); blocked {
+						return nil, fmt.Errorf("enrich blocked: %s", reason)
+					}
+					return dialer.DialContext(ctx, network, addr)
+				}
+				if reason, blocked := guard.CheckOutboundDestination(host, port, nil); blocked {
+					return nil, fmt.Errorf("enrich blocked: %s", reason)
+				}
+				ips, rerr := net.DefaultResolver.LookupIP(ctx, "ip", host)
+				if rerr != nil || len(ips) == 0 {
+					return nil, rerr
+				}
+				for _, ip := range ips {
+					if reason, blocked := guard.CheckOutboundDestination(host, port, ip); blocked {
+						return nil, fmt.Errorf("enrich blocked: %s", reason)
+					}
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
 	}
 	if proxy != nil {
 		tr.Proxy = func(*http.Request) (*url.URL, error) {
@@ -335,11 +377,35 @@ func probeUserAgent() string {
 }
 
 func (e *Engine) doHTTP(id int64, rawURL string) bool {
-	host := hostOf(rawURL)
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
 	if host == "" {
 		return false
 	}
-	req, err := http.NewRequest("GET", rawURL, nil)
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	if _, blocked := guard.CheckOutboundDestination(host, port, net.ParseIP(host)); blocked {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), httpTimeout)
+	defer cancel()
+	go func() {
+		select {
+		case <-e.closed:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return false
 	}

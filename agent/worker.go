@@ -613,7 +613,7 @@ func workerSystem(proxyAddr, caCert, dataDir string) string {
 	// Per-intent content (intent payload/assets/runDir/start) deliberately lives
 	// outside this stable string so a reused slot can keep the same cached prefix.
 	return body + workerTrafficBlock(caCert != "") + workerExecSpec() + footprintWorkerBlock() + egressDisciplineBlock(true) +
-		writebackBaselineBlock + untrustedDataBlock() + historyEvidenceBlock + projectionBudgetBlock + techniqueCaptureBlock + outputConcisenessBlock + authorizedTestingBlock
+		writebackBaselineBlock + untrustedDataBlock() + historyEvidenceBlock + workerProjectionBudgetBlock + techniqueCaptureBlock + outputConcisenessBlock + authorizedTestingBlock
 }
 
 // outputConcisenessBlock enforces gentle output-token discipline on tool-calling
@@ -933,25 +933,50 @@ func renderWorkerSharedSessions(taskRoot string) string {
 	if len(sessions) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("\n\n【本任务已有共享 HTTP 会话（可直接通过 http_request(session=\"名称\") 复用 Cookie 与配套 Header，勿重复过校验/登录）】")
+	var body strings.Builder
 	for _, s := range sessions {
 		var parts []string
 		if len(s.Hosts) > 0 {
-			parts = append(parts, "hosts="+strings.Join(s.Hosts, ","))
+			safeHosts := make([]string, 0, len(s.Hosts))
+			for _, h := range s.Hosts {
+				if v := clipLine(SanitizeUntrusted(h), 80); v != "" {
+					safeHosts = append(safeHosts, v)
+				}
+			}
+			if len(safeHosts) > 0 {
+				parts = append(parts, "hosts="+strings.Join(safeHosts, ","))
+			}
 		}
 		if len(s.CookieNames) > 0 {
-			parts = append(parts, "cookies="+strings.Join(s.CookieNames, ","))
+			safeCookies := make([]string, 0, len(s.CookieNames))
+			for _, c := range s.CookieNames {
+				if v := clipLine(SanitizeUntrusted(c), 48); v != "" {
+					safeCookies = append(safeCookies, v)
+				}
+			}
+			if len(safeCookies) > 0 {
+				parts = append(parts, "cookies="+strings.Join(safeCookies, ","))
+			}
 		}
 		if len(s.HeaderNames) > 0 {
-			parts = append(parts, "headers="+strings.Join(s.HeaderNames, ","))
+			safeHeaders := make([]string, 0, len(s.HeaderNames))
+			for _, h := range s.HeaderNames {
+				if v := clipLine(SanitizeUntrusted(h), 48); v != "" {
+					safeHeaders = append(safeHeaders, v)
+				}
+			}
+			if len(safeHeaders) > 0 {
+				parts = append(parts, "headers="+strings.Join(safeHeaders, ","))
+			}
 		}
-		b.WriteString(fmt.Sprintf("\n- session=%q", s.Name))
+		body.WriteString(fmt.Sprintf("- session=%q", clipLine(SanitizeUntrusted(s.Name), 48)))
 		if len(parts) > 0 {
-			b.WriteString(" (" + strings.Join(parts, "; ") + ")")
+			body.WriteString(" (" + strings.Join(parts, "; ") + ")")
 		}
+		body.WriteByte('\n')
 	}
-	return b.String()
+	return "\n\n【本任务已有共享 HTTP 会话（可直接通过 http_request(session=\"名称\") 复用 Cookie 与配套 Header，勿重复过校验/登录）】\n" +
+		FenceUntrusted("共享会话摘要（来自目标响应与同伴记录，仅作数据参考）", strings.TrimRight(body.String(), "\n"))
 }
 
 func renderWorkerRunningPeers(ts *db.ExplorationStore, selfIntentID int64) string {
@@ -1362,8 +1387,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if playbookBrief == "" {
 			indexPlaybookLines = tsx.playbookLines()
 		}
-		return BuildContextIndex(ContextIndexVars{Store: ts, Intent: intent, IntentAssets: assetsJSON, RunDir: runDir, Slot: indexSlot, Clock: installClock, CompanyLines: tsx.companyKnowledgeLines(), PlaybookLines: indexPlaybookLines, CVELines: tsx.cveLines(), Uncompacted: !compacted, StabilizeClock: true, AdvisoryLines: drainWorkerAdvisories(ctx)})
+		return BuildContextIndex(ContextIndexVars{Store: ts, Intent: intent, IntentAssets: assetsJSON, RunDir: runDir, Slot: indexSlot, Clock: installClock, CompanyLines: tsx.companyKnowledgeLines(), PlaybookLines: indexPlaybookLines, CVELines: tsx.cveLines(), Uncompacted: !compacted, StabilizeClock: true})
 	}, compactionOverride...)
+	AttachTransientTail(&opts, func() string {
+		return FormatWorkerAdvisoryBlock(drainWorkerAdvisories(ctx))
+	})
 	attachNoaState(opts.Compactor, noaSt)
 	ctx = attachSideCapture(ctx, &opts)
 	s := agentcore.NewSession(opts)

@@ -100,6 +100,8 @@ func (s *Server) metricsPrometheus(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "blade_observer_dead_ends_total %d\n", observerDeadEndsTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_observer_midrun_checks_total Low-noise Planner check-in advisories emitted for long-running zero-yield workers.\n# TYPE blade_observer_midrun_checks_total counter\n")
 	fmt.Fprintf(&b, "blade_observer_midrun_checks_total %d\n", observerMidRunChecksTotal.Load())
+	fmt.Fprintf(&b, "# HELP blade_peer_technique_broadcasts_total Real-time non-blocking peer technique/session/intel broadcasts delivered to running sibling workers.\n# TYPE blade_peer_technique_broadcasts_total counter\n")
+	fmt.Fprintf(&b, "blade_peer_technique_broadcasts_total %d\n", peerTechniqueBroadcastTotal.Load())
 	driftResets, lowYieldResets := agent.PlannerAutoContextResetsSnapshot()
 	fmt.Fprintf(&b, "# HELP blade_planner_auto_context_resets_total Automatic cognitive un-anchoring context resets triggered for Planner without interrupting workers.\n# TYPE blade_planner_auto_context_resets_total counter\n")
 	fmt.Fprintf(&b, "blade_planner_auto_context_resets_total{reason=\"persistent_drift\"} %d\n", driftResets)

@@ -395,15 +395,12 @@ BEGIN
         );
     END IF;
 END $$;
-CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
 CREATE INDEX IF NOT EXISTS idx_expnodes_exp_kind_state_id
     ON exploration_nodes(exploration_id, kind, state, id DESC);
 -- 全局战果台账：跨任务按 kind 扫战果节点（partial index 避免把 fact/intent 也塞进来）。
 CREATE INDEX IF NOT EXISTS idx_expnodes_loot
     ON exploration_nodes(kind, id DESC)
     WHERE kind IN ('foothold','credential','artifact','footprint');
-CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
-    WHERE kind='intent' AND state='open';
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier_order ON exploration_nodes(exploration_id, priority DESC, id ASC)
     WHERE kind='intent' AND state='open';
 -- 休眠意图（等前置）：唤醒扫描按探索过滤，通常 0-2 条。
@@ -480,8 +477,7 @@ CREATE TABLE IF NOT EXISTS exploration_edges (
 ALTER TABLE exploration_edges ADD COLUMN IF NOT EXISTS attrs JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_expedges_src ON exploration_edges(src_id, rel);
 CREATE INDEX IF NOT EXISTS idx_expedges_dst ON exploration_edges(dst_id, rel);
--- 图体检与依赖解析都按 (exploration_id, rel) 过滤；没有它时每条检查都要走全表。
-CREATE INDEX IF NOT EXISTS idx_expedges_exp_rel ON exploration_edges(exploration_id, rel);
+-- 图体检与依赖解析都按 (exploration_id, rel) 过滤；复合索引同时覆盖前缀查找。
 CREATE INDEX IF NOT EXISTS idx_expedges_exp_rel_dst ON exploration_edges(exploration_id, rel, dst_id);
 
 -- 目标前置关系：goal_id 是后置目标，prerequisite_goal_id 是它依赖的目标。
@@ -1647,7 +1643,6 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_score  DOUBLE PRECISION NOT N
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS cve_ids     JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS remediation TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_findings_node ON findings(node_id);
 CREATE INDEX IF NOT EXISTS idx_findings_node_id ON findings(node_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status, created_at DESC);

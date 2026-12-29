@@ -330,9 +330,22 @@ type SessionHeaderStore struct {
 	UpdatedAt string                       `json:"updated_at"`
 }
 
+// isSensitiveAuthHeaderName reports whether a header carries authentication
+// credentials/tokens that must never be wildcard-broadcast across unrelated hosts.
+func isSensitiveAuthHeaderName(k string) bool {
+	lk := strings.ToLower(strings.TrimSpace(k))
+	switch lk {
+	case "authorization", "proxy-authorization", "cookie", "x-auth-token", "x-access-token", "x-api-key", "api-key", "token", "x-token", "x-csrf-token", "x-xsrf-token":
+		return true
+	}
+	return strings.Contains(lk, "auth") || strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "session")
+}
+
 // SaveSessionHeaders merges per-host auth headers into tasks/<id>/shared/sessions/<name>.headers.json
 // and syncs any Cookie header pairs into the companion <name>.jar so headless HTTP workers can replay
-// mobile sessions directly via http_request(session="<name>").
+// mobile/bypass sessions directly via http_request(session="<name>").
+// Concurrency-safe (serialized via jarLockFor + unique atomic temp file) and refuses to store
+// sensitive auth headers under wildcard host="*".
 func SaveSessionHeaders(taskRoot, name, host string, headers map[string]string) (string, error) {
 	path := SessionHeadersPath(taskRoot, name)
 	if path == "" {
@@ -342,13 +355,20 @@ func SaveSessionHeaders(taskRoot, name, host string, headers map[string]string) 
 	if i := strings.IndexByte(host, ':'); i > 0 {
 		host = host[:i]
 	}
-	if host == "" {
+	if host == "" || host == "*" {
+		for k := range headers {
+			if isSensitiveAuthHeaderName(k) {
+				return "", fmt.Errorf("保存认证/Cookie 头 %q 必须指定明确的 host（禁止写入通配 host=\"*\" 以防跨站凭据泄露）", k)
+			}
+		}
 		host = "*"
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
 
+	mu := jarLockFor(path)
+	mu.Lock()
 	var store SessionHeaderStore
 	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &store)
@@ -376,22 +396,52 @@ func SaveSessionHeaders(taskRoot, name, host string, headers map[string]string) 
 					cookiePairs = append(cookiePairs, &http.Cookie{Name: cn, Value: cv, Path: "/"})
 				}
 			}
-			// Keep Cookie in headers store too in case target uses non-standard cookie formatting.
+			// When host is explicit, cookies are persisted authoritatively in the
+			// companion .jar to avoid stale duplicate Cookie entries in .headers.json.
+			if host != "*" && len(cookiePairs) > 0 {
+				delete(store.Hosts[host], k)
+				delete(store.Hosts[host], "Cookie")
+				delete(store.Hosts[host], "cookie")
+				continue
+			}
 		}
 		store.Hosts[host][k] = v
 	}
 	store.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	raw, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {
+		mu.Unlock()
 		return "", err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".headers-*.tmp")
+	if err != nil {
+		mu.Unlock()
 		return "", err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		mu.Unlock()
 		return "", err
 	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		mu.Unlock()
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		mu.Unlock()
+		return "", err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		mu.Unlock()
+		return "", err
+	}
+	mu.Unlock()
 
 	if len(cookiePairs) > 0 && host != "*" {
 		if jarPath := SessionCookieJarPath(taskRoot, name); jarPath != "" {
@@ -404,13 +454,17 @@ func SaveSessionHeaders(taskRoot, name, host string, headers map[string]string) 
 	return path, nil
 }
 
-// LoadSessionHeadersForHost loads saved per-host auth headers for a session (exact host -> parent domain -> "*").
+// LoadSessionHeadersForHost loads saved per-host auth headers for a session
+// deterministically: wildcard ("*") -> parent domains shortest-to-longest -> exact host.
 func LoadSessionHeadersForHost(taskRoot, name, host string) map[string]string {
 	path := SessionHeadersPath(taskRoot, name)
 	if path == "" {
 		return nil
 	}
+	mu := jarLockFor(path)
+	mu.Lock()
 	raw, err := os.ReadFile(path)
+	mu.Unlock()
 	if err != nil || len(raw) == 0 {
 		return nil
 	}
@@ -423,22 +477,41 @@ func LoadSessionHeadersForHost(taskRoot, name, host string) map[string]string {
 		h = h[:i]
 	}
 	out := make(map[string]string)
-	// Apply wildcard first, then parent domains, then exact host (most specific wins).
+	// Apply wildcard first (only non-sensitive headers), then parent domains
+	// sorted shortest-to-longest so the most specific parent wins deterministically,
+	// then exact host last.
 	if wild, ok := store.Hosts["*"]; ok {
 		for k, v := range wild {
+			if isSensitiveAuthHeaderName(k) {
+				continue
+			}
 			out[k] = v
 		}
 	}
 	if h != "" {
+		type parentMatch struct {
+			domain string
+			hdrs   map[string]string
+		}
+		var parents []parentMatch
 		for storedHost, hdrs := range store.Hosts {
 			sh := strings.ToLower(strings.TrimSpace(storedHost))
 			if sh == "" || sh == "*" || sh == h {
 				continue
 			}
 			if strings.HasSuffix(h, "."+sh) {
-				for k, v := range hdrs {
-					out[k] = v
-				}
+				parents = append(parents, parentMatch{domain: sh, hdrs: hdrs})
+			}
+		}
+		sort.Slice(parents, func(i, j int) bool {
+			if len(parents[i].domain) != len(parents[j].domain) {
+				return len(parents[i].domain) < len(parents[j].domain)
+			}
+			return parents[i].domain < parents[j].domain
+		})
+		for _, pm := range parents {
+			for k, v := range pm.hdrs {
+				out[k] = v
 			}
 		}
 		if exact, ok := store.Hosts[h]; ok {

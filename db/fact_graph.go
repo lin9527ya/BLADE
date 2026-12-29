@@ -160,41 +160,31 @@ func (s *ExplorationStore) AddFactGraphCascade(payload map[string]any, origin st
 			return out, err
 		}
 	}
-	if len(supersededIDs) > 0 {
-		reopened, err := RecomputeGoalProofTx(tx, s.expID, supersededIDs, "evidence_superseded")
-		if err != nil {
-			return out, err
-		}
-		out.ReopenedGoals = reopened
-	}
-	woken, err := s.awakenWaitingTx(tx)
-	if err != nil {
-		return out, err
-	}
+	// Run invalidation & recursive taint propagation BEFORE awakenWaitingTx so
+	// intents depending on invalidated/tainted premises are parked first and we
+	// never wake-then-park in the same transaction.
 	if len(invalidatedIDs) > 0 {
 		reason := "premise_contested"
 		if len(supersededIDs) > 0 {
 			reason = "premise_superseded"
 		}
-		parked, impacted, err := s.cascadeInvalidatedIntentsTx(tx, invalidatedIDs, reason)
+		taintedIDs, parked, impacted, err := s.propagateTaintTx(tx, invalidatedIDs, reason, 8)
 		if err != nil {
 			return out, err
 		}
 		out.ParkedIntents = parked
 		out.ImpactedRunning = impacted
-		if len(parked) > 0 && len(woken) > 0 {
-			parkedSet := make(map[int64]bool, len(parked))
-			for _, pid := range parked {
-				parkedSet[pid] = true
+		if len(supersededIDs) > 0 {
+			reopened, err := RecomputeGoalProofTx(tx, s.expID, taintedIDs, "evidence_superseded")
+			if err != nil {
+				return out, err
 			}
-			filtered := woken[:0]
-			for _, wid := range woken {
-				if !parkedSet[wid] {
-					filtered = append(filtered, wid)
-				}
-			}
-			woken = filtered
+			out.ReopenedGoals = reopened
 		}
+	}
+	woken, err := s.awakenWaitingTx(tx)
+	if err != nil {
+		return out, err
 	}
 	out.WokenIntents = woken
 	if err := commitBlackboardTx(tx, "fact_graph_cascade"); err != nil {

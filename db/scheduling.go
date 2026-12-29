@@ -12,6 +12,16 @@ import (
 
 const DispatchBatchSize = 20
 
+// KnownCVEConcurrencyCap returns the scheduler-layer soft concurrency cap for
+// known-CVE verification intents when non-CVE target-native work is claimable.
+// Mirrors PlaybookValidationConcurrencyCap: max(1, workers/3).
+func KnownCVEConcurrencyCap(workers int) int {
+	if workers <= 0 {
+		return 1
+	}
+	return max(1, workers/3)
+}
+
 type ScheduleComponents struct {
 	Priority float64 `json:"priority"`
 	Focus    float64 `json:"focus"`
@@ -21,15 +31,14 @@ type ScheduleComponents struct {
 	// while an actionable goal gap exists. Ordinary goal relevance is the
 	// score-only Goal component (soft +40); it must not outrank a P8 explicitly
 	// declared exploration branch.
-	GoalTier       int     `json:"goal_tier"`
-	YieldMomentum  float64 `json:"yield_momentum"`
-	CostEfficiency float64 `json:"cost_efficiency,omitempty"`
-	Dependency     float64 `json:"dependency"`
-	Restart        float64 `json:"restart"`
-	Congestion     float64 `json:"congestion"`
-	Route          float64 `json:"route"`
-	Aging          float64 `json:"aging"`
-	Retries        float64 `json:"retries"`
+	GoalTier      int     `json:"goal_tier"`
+	YieldMomentum float64 `json:"yield_momentum"`
+	Dependency    float64 `json:"dependency"`
+	Restart       float64 `json:"restart"`
+	Congestion    float64 `json:"congestion"`
+	Route         float64 `json:"route"`
+	Aging         float64 `json:"aging"`
+	Retries       float64 `json:"retries"`
 }
 
 type IntentScheduleExplanation struct {
@@ -278,7 +287,7 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 			continue
 		}
 		r := routes[cand.ID]
-		if r == headRoute || signals.RouteMomentum[r] <= -40 {
+		if r == headRoute || signals.RouteMomentum[r] <= routeMomentumCooled {
 			continue
 		}
 		rc := signals.RunningByRoute[r]
@@ -500,9 +509,6 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		}
 	}
 	c.YieldMomentum = signals.AncestryBonus[n.ID] + signals.RouteMomentum[route]
-	if signals.RouteCostPenalty != nil {
-		c.CostEfficiency = signals.RouteCostPenalty[route]
-	}
 	// While a goal is starving, halve (not zero) the lineage/momentum pull of
 	// drifted unlinked branches: genuine side discoveries keep their upside but
 	// stop outbidding work that serves an open goal.
@@ -527,7 +533,7 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if attempts, ok := p["attempts"].(float64); ok {
 		c.Retries = -attempts * 12
 	}
-	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.YieldMomentum + c.CostEfficiency + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
+	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
 	// Keep congestion strictly as a gentle same-tier score signal (c.Congestion = -25*running)
 	// without dropping an entire priority tier when the model intentionally parallels work.
 	fairPromotion := 0.0

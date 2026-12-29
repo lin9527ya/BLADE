@@ -116,7 +116,15 @@ function isWorkerDoneStatus(st?: string): boolean {
   return st === "done" || st === "negative" || st === "race_lost";
 }
 
-export function SessionsTab({ taskId }: { taskId: string }) {
+export function SessionsTab({
+  taskId,
+  pendingInterceptsCount,
+  isTerminal = false,
+}: {
+  taskId: string;
+  pendingInterceptsCount?: number;
+  isTerminal?: boolean;
+}) {
   const {
     approvalFocus,
     setActiveId,
@@ -203,7 +211,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
     pickFiles,
     createMainSession,
     deleteMainSession,
-  } = useSessionsState(taskId);
+  } = useSessionsState(taskId, pendingInterceptsCount, isTerminal);
 
   const mainCopy = mainComposerCopy(mainBusy, mainSteerBlocked, mainRunningSeg, active.seg ?? 0, isBtwCommand(input));
 

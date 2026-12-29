@@ -236,7 +236,7 @@ func (s *ExplorationStore) AssetFrontierMatrix(limit int) ([]AssetFrontierRow, e
              AND n.state NOT IN ('origin','dismissed','deleted')
              AND COALESCE(n.payload->>'polarity','') <> 'negative'
              AND (
-               COALESCE((n.payload->>'pinned')::boolean, false)
+               (n.payload->'pinned' = 'true'::jsonb)
                OR (jsonb_typeof(n.payload->'leads')='array' AND jsonb_array_length(n.payload->'leads') > 0)
                OR (jsonb_typeof(n.payload->'enables')='array' AND EXISTS (
                     SELECT 1 FROM jsonb_array_elements_text(n.payload->'enables') ev(v)
@@ -262,6 +262,7 @@ func (s *ExplorationStore) AssetFrontierMatrix(limit int) ([]AssetFrontierRow, e
          )::int AS done_intents
   FROM exploration_anchors a
   JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=$1
+  WHERE a.exploration_id=$1
   GROUP BY a.asset_id
 )
 SELECT agg.asset_id,

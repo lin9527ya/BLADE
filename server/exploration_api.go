@@ -215,7 +215,7 @@ func (s *Server) explorationGraph(w http.ResponseWriter, r *http.Request) {
 	}
 	// 这里保留完整图：探索链路的显示过滤在 GraphTab 做（只画 confirmed 漏洞），
 	// 而时间线还要用这个接口按 id 打开候选/已排除节点，不能在 API 层删掉它们。
-	writeJSON(w, 200, map[string]any{
+	writeJSONETag(w, r, 200, map[string]any{
 		"nodes":     taskNodeDTOs(nodes, s.credentialPlaintextEnabled()),
 		"edges":     edgeDTOs(edges),
 		"total":     total,

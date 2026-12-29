@@ -223,9 +223,8 @@ func goalHasLinkedIntentsTx(tx *sql.Tx, explorationID, goalID int64) (bool, erro
 // 空值保持放行：升级前写入的历史事实没有这个字段，批量拒绝会把存量 met 目标
 // 全部误重开（发布说明另行点名）。
 // GoalRequiresCapabilityEvidence reports whether a goal text demands a concrete
-// capability/high-impact outcome (RCE、控制权、敏感数据、越权等) rather than a
-// yes/no existence check. Capability goals cannot be proved by ordinary facts or
-// medium/low findings.
+// capability/impact outcome (RCE、控制权、敏感数据泄露、越权等) rather than a
+// yes/no existence check or routine cookie/session inspection.
 func GoalRequiresCapabilityEvidence(text string) bool {
 	t := strings.ToLower(strings.TrimSpace(text))
 	if t == "" {
@@ -237,13 +236,30 @@ func GoalRequiresCapabilityEvidence(text string) bool {
 			return false
 		}
 	}
+	if goalRequiresHighImpactOnly(t) {
+		return true
+	}
+	for _, term := range []string{
+		"敏感数据", "数据泄露", "高危数据", "越权访问", "越权泄露", "敏感信息泄露",
+		"凭据", "窃取 cookie", "劫持 cookie", "cookie 窃取", "session 劫持", "会话劫持", "账号接管", "接管账号",
+	} {
+		if strings.Contains(t, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// goalRequiresHighImpactOnly reports whether a goal explicitly demands
+// RCE / shell / privilege / takeover / foothold-level impact, where only
+// high/critical confirmed findings (or active footholds/credentials) suffice.
+func goalRequiresHighImpactOnly(lowerText string) bool {
 	for _, term := range []string{
 		"rce", "远程代码执行", "命令执行", "代码执行", "getshell", "webshell", "反弹shell", "反弹 shell", "reverse shell",
 		"控制权", "管理员权限", "管理员控制权", "域控", "domain admin", "root权限", "root 权限", "提权", "privilege escalation",
-		"立足点", "foothold", "敏感数据", "数据泄露", "高危数据", "越权访问", "越权泄露", "敏感信息泄露",
-		"获取权限", "获取服务器权限", "服务器权限", "id/whoami", "whoami", "shell", "凭据", "cookie", "session",
+		"立足点", "foothold", "获取权限", "获取服务器权限", "服务器权限", "id/whoami", "whoami", "shell",
 	} {
-		if strings.Contains(t, term) {
+		if strings.Contains(lowerText, term) {
 			return true
 		}
 	}
@@ -253,14 +269,18 @@ func GoalRequiresCapabilityEvidence(text string) bool {
 func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus, findingSeverity, confidence string, evidencePayload []byte, goalText string, external, hasIntents bool) error {
 	capabilityGoal := GoalRequiresCapabilityEvidence(goalText)
 	var payload struct {
-		Polarity       string `json:"polarity"`
-		Severity       string `json:"severity"`
-		EvidenceOrigin string `json:"evidence_origin"`
+		Polarity       string  `json:"polarity"`
+		Severity       string  `json:"severity"`
+		EvidenceOrigin string  `json:"evidence_origin"`
+		TaintSource    []int64 `json:"taint_source"`
 		EvidenceMeta   struct {
 			ValidUntil string `json:"valid_until"`
 		} `json:"evidence_meta"`
 	}
 	_ = json.Unmarshal(evidencePayload, &payload)
+	if len(payload.TaintSource) > 0 {
+		return fmt.Errorf("证据 %d 依赖的上游前提已被推翻或污染（taint_source=%v）：不能继续证明目标", evidenceID, payload.TaintSource)
+	}
 	if payload.EvidenceMeta.ValidUntil != "" {
 		if until, err := time.Parse(time.RFC3339, payload.EvidenceMeta.ValidUntil); err == nil && !until.After(time.Now()) {
 			return fmt.Errorf("证据 %d 的 evidence_meta.valid_until=%s 已过期：过期证据不能证明目标", evidenceID, payload.EvidenceMeta.ValidUntil)
@@ -314,8 +334,12 @@ WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, ex
 			if sev == "" {
 				sev = strings.ToLower(strings.TrimSpace(payload.Severity))
 			}
-			if sev != SeverityHigh && sev != SeverityCritical {
-				return fmt.Errorf("目标要求实际能力/高危结果，证据漏洞 %d 的严重度是 %q：必须用 high/critical confirmed finding 证明", evidenceID, sev)
+			if goalRequiresHighImpactOnly(strings.ToLower(strings.TrimSpace(goalText))) {
+				if sev != SeverityHigh && sev != SeverityCritical {
+					return fmt.Errorf("目标明确要求高危能力/拿权结果，证据漏洞 %d 的严重度是 %q：必须用 high/critical confirmed finding 证明", evidenceID, sev)
+				}
+			} else if sev != SeverityMedium && sev != SeverityHigh && sev != SeverityCritical {
+				return fmt.Errorf("目标要求实际影响证据，证据漏洞 %d 的严重度是 %q：必须用 medium/high/critical confirmed finding 证明", evidenceID, sev)
 			}
 		}
 	}

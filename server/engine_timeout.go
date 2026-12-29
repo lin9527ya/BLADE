@@ -884,8 +884,7 @@ func (e *Engine) sweepStarvingGoals(t *Task) {
 	}
 	now := time.Now()
 	live := make(map[int64]bool, len(gapIDs))
-	names := make([]string, 0, len(gapIDs))
-	woken := 0
+	var wokenIDs []int64
 	tr.mu.Lock()
 	for _, gid := range gapIDs {
 		live[gid] = true
@@ -903,14 +902,7 @@ func (e *Engine) sweepStarvingGoals(t *Task) {
 		}
 		st.last = now
 		tr.seen[gid] = st
-		woken++
-		if n, nerr := t.Store.GetNode(gid); nerr == nil && n != nil {
-			var p struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(n.Payload, &p)
-			names = append(names, fmt.Sprintf("goal-%d「%s」", gid, clipGapText(p.Text, 120)))
-		}
+		wokenIDs = append(wokenIDs, gid)
 	}
 	for gid := range tr.seen {
 		if !live[gid] {
@@ -918,8 +910,18 @@ func (e *Engine) sweepStarvingGoals(t *Task) {
 		}
 	}
 	tr.mu.Unlock()
-	if woken == 0 {
+	if len(wokenIDs) == 0 {
 		return
+	}
+	names := make([]string, 0, len(wokenIDs))
+	for _, gid := range wokenIDs {
+		if n, nerr := t.Store.GetNode(gid); nerr == nil && n != nil {
+			var p struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(n.Payload, &p)
+			names = append(names, fmt.Sprintf("goal-%d「%s」", gid, clipGapText(p.Text, 120)))
+		}
 	}
 	detail := "以下目标已有 " + goalGapWakeAfter.String() + " 没有任何有产出的活分支：" + strings.Join(names, "；") +
 		"（无 live 分支 / 只有 waiting / 分支全部零产出）。"

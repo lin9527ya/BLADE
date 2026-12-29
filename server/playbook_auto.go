@@ -34,9 +34,15 @@ func (s *Server) seedPlaybookValidationsForTask(t *Task) int {
 		log.Printf("[playbook] task %s 按已确认指纹自动创建 %d 条命中打法验证意图", t.ID, created)
 	}
 	// 0-Token deterministic CVE index pointer source (bounded, cooldown-gated,
-	// never creates intents or consumes Planner/Worker slots).
-	if s.engine != nil && s.ctx != nil && s.ctx.Err() == nil {
-		s.engine.runKnowledgeSources(s.ctx, t, KSEventAssetsChanged)
+	// never creates intents or consumes Planner/Worker slots). Run asynchronously
+	// under the task inflight barrier so asset HTTP write requests never stall.
+	if s.engine != nil && s.ctx != nil && s.ctx.Err() == nil && s.engine.beginTaskOperation(t.ID) {
+		ctx := s.ctx
+		task := t
+		goSafe("ks/assets-changed", nil, func() {
+			defer s.engine.decInflight(task.ID)
+			s.engine.runKnowledgeSources(ctx, task, KSEventAssetsChanged)
+		})
 	}
 	return created
 }

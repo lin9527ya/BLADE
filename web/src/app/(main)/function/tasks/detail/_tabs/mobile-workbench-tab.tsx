@@ -188,8 +188,9 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
       }
       if (st.mobile_device_id) {
         setSelectedSerial(st.mobile_device_id);
-      } else if (!selectedSerial && devRes.devices?.length) {
-        setSelectedSerial(devRes.devices[0].serial);
+      } else if (devRes.devices?.length) {
+        const firstSerial = devRes.devices[0].serial;
+        setSelectedSerial((prev) => prev || firstSerial);
       }
       if (st.manifest?.candidate_domains?.length) {
         const existing = new Set(st.scope_hosts ?? []);
@@ -200,7 +201,7 @@ export function MobileWorkbenchTab({ taskId }: { taskId: string }) {
     } finally {
       setLoading(false);
     }
-  }, [taskId, selectedSerial]);
+  }, [taskId]);
 
   React.useEffect(() => {
     void refreshState();

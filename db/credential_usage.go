@@ -18,10 +18,15 @@ type CredentialUsage struct {
 	Port           int
 	Service        string
 	State          string
+	TargetVerified bool // 该凭据在目标主机上已实测验证有效：正常复用不计入爆破锁定预算
 }
 
-// CountsAgainstBudget 只有口令/哈希才会触发目标侧账号锁定；私钥/令牌不计入预算。
+// CountsAgainstBudget 只有未验证口令/哈希才可能触发目标侧账号锁定；
+// 私钥/令牌，以及已在目标主机实测验证有效（TargetVerified=true）的凭据复用均不计入爆破预算。
 func (u *CredentialUsage) CountsAgainstBudget() bool {
+	if u == nil || u.TargetVerified {
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(u.CredentialKind)) {
 	case "password", "hash":
 		return true
@@ -55,6 +60,12 @@ func (d *DB) CredentialUsage(lootID int64, wantHost string) (*CredentialUsage, e
 			use.Host = target.Host
 			use.Port = target.Port
 			use.Service = target.Service
+			// Only exempt verified reuse when the target matches the requested host
+			// (or no specific host was requested); cross-host password spraying of a
+			// credential verified on host A against host B still counts against B's budget.
+			if target.Verified && (strings.TrimSpace(wantHost) == "" || strings.EqualFold(strings.TrimSpace(target.Host), strings.TrimSpace(wantHost))) {
+				use.TargetVerified = true
+			}
 		}
 	case KindFoothold:
 		fv := ParseFoothold(node)
@@ -74,6 +85,10 @@ func (d *DB) CredentialUsage(lootID int64, wantHost string) (*CredentialUsage, e
 				cv := ParseCredential(&Node{ID: fv.CredentialID, Kind: ckind, State: cstate, Payload: cpayload})
 				use.Username = strings.TrimSpace(cv.Username)
 				use.CredentialKind = strings.ToLower(strings.TrimSpace(cv.Kind))
+				if t, ok := pickUsageTarget(cv.Targets, use.Host); ok && t.Verified &&
+					(strings.TrimSpace(use.Host) == "" || strings.EqualFold(strings.TrimSpace(t.Host), strings.TrimSpace(use.Host))) {
+					use.TargetVerified = true
+				}
 			}
 		}
 	default:

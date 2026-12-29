@@ -2,7 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -50,6 +54,7 @@ func (*trafficDiffKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv
 	}
 
 	var newPointers []string
+	var newDedupKeys []string
 	var hintAssets []int64
 	seenAsset := map[int64]bool{}
 	for _, lead := range leads {
@@ -85,21 +90,25 @@ func (*trafficDiffKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv
 			"ks_dedup_key":     dedupKey,
 		}, ksTrafficDiffOrigin, anchors, 0, nil)
 		if err != nil {
+			log.Printf("[ks:traffic_diff] task %d write lead %s failed: %v", env.TaskID, dedupKey, err)
 			continue
 		}
 		res.LeadsWritten++
+		newDedupKeys = append(newDedupKeys, lead.DedupKey)
 		newPointers = append(newPointers, fmt.Sprintf("%s %s%s (traffic %s vs %s)",
 			lead.Method, lead.Host, lead.Endpoint, lead.RefExchangeID, lead.AltExchangeID))
 	}
 
 	if len(newPointers) > 0 && env.Engine != nil {
+		sort.Strings(newDedupKeys)
+		sum := sha256.Sum256([]byte(strings.Join(newDedupKeys, "|")))
 		hintText := fmt.Sprintf("【0-Token 跨身份流量对照指针（仅供参考，不强制派单）】在已录制流量中发现 %d 处跨身份状态/结构一致记录：%s。请调 traffic_get 直读对应原文自行判断是否值得深挖。",
 			len(newPointers), strings.Join(newPointers, "；"))
 		_, _, _ = env.Engine.EmitSystemHint(env.Task, db.SystemHintSpec{
 			Source:   db.HintSourceKnowledge,
 			Text:     hintText,
 			Priority: 6,
-			DedupKey: "ks:tdiff:" + strings.Join(newPointers, "|"),
+			DedupKey: "ks:tdiff:" + hex.EncodeToString(sum[:8]),
 			TTL:      30 * time.Minute,
 			AssetIDs: hintAssets,
 		}, false)

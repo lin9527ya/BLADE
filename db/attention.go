@@ -46,7 +46,7 @@ WHERE n.exploration_id=$1 AND n.kind='fact' AND n.state NOT IN ('origin','dismis
     WHERE e.exploration_id=$1 AND e.src_id=n.id AND e.rel='derived_from' AND i.kind='intent' AND i.state <> 'deleted'
   )
 ORDER BY CASE WHEN
-  COALESCE((n.payload->>'pinned')::boolean, false)
+  (n.payload->'pinned' = 'true'::jsonb)
   OR (COALESCE(jsonb_typeof(n.payload->'leads'),'')='array' AND jsonb_array_length(n.payload->'leads') > 0)
   OR (COALESCE(jsonb_typeof(n.payload->'enables'),'')='array' AND EXISTS (
     SELECT 1 FROM jsonb_array_elements_text(n.payload->'enables') ev(v)

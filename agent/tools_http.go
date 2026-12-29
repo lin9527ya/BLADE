@@ -119,6 +119,23 @@ func jarLockFor(path string) *sync.Mutex {
 	return l
 }
 
+// ForgetJarLocksForDir removes per-file jar/header mutexes belonging to a
+// stopped/deleted task directory so jarLocks stays bounded across long uptime.
+func ForgetJarLocksForDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	prefix := filepath.Clean(dir) + string(os.PathSeparator)
+	jarLocksMu.Lock()
+	for k := range jarLocks {
+		if strings.HasPrefix(filepath.Clean(k), prefix) {
+			delete(jarLocks, k)
+		}
+	}
+	jarLocksMu.Unlock()
+}
+
 func newJarStore(path string) *jarStore {
 	return &jarStore{path: path, entries: map[string]jarEntry{}}
 }

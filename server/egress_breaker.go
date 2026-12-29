@@ -15,8 +15,8 @@ import (
 
 // 「目标连续不可达」任务级熔断：目标把所有出口都封死（或当前没有可用出口）时，
 // 全部请求在连接阶段失败、窗口内没有任何成功请求，继续派发/重试只会空烧 token。
-// 这里按任务统计联网工具调用：失败 ≥5 写系统 error 活动预警；失败 ≥10、跨度 ≥5
-// 分钟（或单次结果批量 ≥10）且窗口内无成功请求 → 暂停任务并交给退避恢复。
+// 这里按任务统计联网工具调用：失败 ≥5 写系统 error 活动预警；失败 ≥10 且跨度 ≥5
+// 分钟且窗口内无成功请求 → 暂停任务并交给退避恢复（单次批量扫描输出多行超时只计 1 次观测）。
 //
 // 与现有 WAF/不可达自动切换 Clash 协同：触发切换时暂缓/清空熔断窗口，避免刚切
 // 出口就被误暂停；切换失败或未启用自动切换时才进入暂停判定。
@@ -31,7 +31,6 @@ const (
 	egressBreakerToolCap    = 256
 	egressBreakerTaskCap    = 512
 	egressBreakerInputCap   = 4 << 10
-	egressBreakerMaxUnits   = 32
 	egressBreakerRotateHold = 2 * time.Minute
 	egressUnreachableReason = "目标连续不可达，自动暂停"
 )
@@ -162,7 +161,9 @@ func (b *egressBreaker) observe(taskID string, a db.Activity) (warn *db.Activity
 		st.paused = false
 		return nil, false
 	}
-	units := egressBreakerConnectFailureUnits(detail)
+	// Count one tool result as a single connect-failure observation (not N per
+	// output line) and always require the full egressBreakerPauseSpan (5m) so a
+	// single bulk scan printing 10+ timeout lines never auto-pauses the whole task.
 	cut := now.Add(-egressBreakerWindow)
 	kept := st.fails[:0]
 	for _, ts := range st.fails {
@@ -170,10 +171,7 @@ func (b *egressBreaker) observe(taskID string, a db.Activity) (warn *db.Activity
 			kept = append(kept, ts)
 		}
 	}
-	st.fails = kept
-	for i := 0; i < units; i++ {
-		st.fails = append(st.fails, now)
-	}
+	st.fails = append(kept, now)
 	if st.firstFail.IsZero() {
 		st.firstFail = now
 	}
@@ -192,8 +190,7 @@ func (b *egressBreaker) observe(taskID string, a db.Activity) (warn *db.Activity
 	}
 	span := now.Sub(st.firstFail)
 	noRecentSuccess := st.lastSuccess.IsZero() || now.Sub(st.lastSuccess) >= egressBreakerWindow
-	bulk := units >= egressBreakerPauseAt
-	if !st.paused && n >= egressBreakerPauseAt && (span >= egressBreakerPauseSpan || bulk) && noRecentSuccess {
+	if !st.paused && n >= egressBreakerPauseAt && span >= egressBreakerPauseSpan && noRecentSuccess {
 		st.paused = true
 		pause = true
 	}
@@ -260,26 +257,6 @@ func egressBreakerLooksLikeConnectFailure(detail string) bool {
 		}
 	}
 	return false
-}
-
-func egressBreakerConnectFailureUnits(detail string) int {
-	n := 0
-	for _, line := range strings.Split(detail, "\n") {
-		lower := strings.ToLower(line)
-		for _, m := range egressBreakerConnectMarkers {
-			if strings.Contains(lower, m) {
-				n++
-				break
-			}
-		}
-		if n >= egressBreakerMaxUnits {
-			break
-		}
-	}
-	if n == 0 {
-		n = 1
-	}
-	return n
 }
 
 func egressBreakerHost(detail, input string) string {

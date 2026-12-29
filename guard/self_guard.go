@@ -34,20 +34,21 @@ type SelfGuardConfig struct {
 }
 
 var (
-	selfGuardMu      sync.RWMutex
-	selfGuardPorts   = []string{"9898", "9899"}
-	selfGuardPaths   []string
-	selfGuardDataDir string
-	metadataDomain   = regexp.MustCompile(`(?i)\b(?:metadata\.google\.internal|instance-data(?:\.ec2\.internal)?)\b`)
-	metadataIP       = regexp.MustCompile(`(?i)(?:\b169\.254\.169\.254\b|\bfd00:ec2::254\b|\b169\.254\.170\.2\b)`)
-	secretJWTKey     = regexp.MustCompile(`(?i)\bjwt\.key\b`)
-	secretConfig     = regexp.MustCompile(`(?i)(?:^|[/\\\s'\"=])config\.json\b`)
-	secretCA         = regexp.MustCompile(`(?i)(?:traffic[/\\]+_ca|\.blade-tls|(?:^|[/\\\s])_ca(?:[/\\]|$))`)
-	secretProcEnv    = regexp.MustCompile(`(?i)/proc/(?:self|\d+)/environ\b`)
-	secretDBDSN      = regexp.MustCompile(`(?i)\bBLADE_PG_DSN\b`)
-	guardURLStripRE  = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
-	guardURLFindRE   = regexp.MustCompile(`(?i)https?://[^\s"'<>\x60]+`)
-	loopbackPortRE   = regexp.MustCompile(`(?i)(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0)\s*:\s*(\d+)\b`)
+	selfGuardMu       sync.RWMutex
+	selfGuardPorts    = []string{"9898", "9899"}
+	selfGuardPaths    []string
+	selfGuardDataDir  string
+	metadataDomain    = regexp.MustCompile(`(?i)\b(?:metadata\.google\.internal|instance-data(?:\.ec2\.internal)?)\b`)
+	metadataIP        = regexp.MustCompile(`(?i)(?:\b169\.254\.169\.254\b|\bfd00:ec2::254\b|\b169\.254\.170\.2\b)`)
+	secretJWTKey      = regexp.MustCompile(`(?i)\bjwt\.key\b`)
+	secretConfig      = regexp.MustCompile(`(?i)(?:^|[/\\\s'\"=])config\.json\b`)
+	secretConfigToken = regexp.MustCompile(`(?i)[^\s'"=;|&<>(){}\[\]]*config\.json\b`)
+	secretCA          = regexp.MustCompile(`(?i)(?:traffic[/\\]+_ca|\.blade-tls|(?:^|[/\\\s])_ca(?:[/\\]|$))`)
+	secretProcEnv     = regexp.MustCompile(`(?i)/proc/(?:self|\d+)/environ\b`)
+	secretDBDSN       = regexp.MustCompile(`(?i)\bBLADE_PG_DSN\b`)
+	guardURLStripRE   = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	guardURLFindRE    = regexp.MustCompile(`(?i)https?://[^\s"'<>\x60]+`)
+	loopbackPortRE    = regexp.MustCompile(`(?i)(?:localhost|127\.0\.0\.1|::1|\[::1\]|0\.0\.0\.0)\s*:\s*(\d+)\b`)
 )
 
 // ConfigureSelfGuard installs runtime-specific targets (listen/proxy ports, key/data dirs).
@@ -157,6 +158,12 @@ func selfGuardPortSet(ports []string) map[string]bool {
 // checkPlatformSelfAccess returns (reason, true) when a tool call targets the platform
 // itself or a metadata endpoint.
 func checkPlatformSelfAccess(toolName string, input []byte) (string, bool) {
+	return checkPlatformSelfAccessWithRoot(toolName, input, "")
+}
+
+// checkPlatformSelfAccessWithRoot checks platform self-access while allowing
+// target-downloaded config.json files strictly confined inside taskRoot.
+func checkPlatformSelfAccessWithRoot(toolName string, input []byte, taskRoot string) (string, bool) {
 	if selfGuardSkipTools[toolName] {
 		return "", false
 	}
@@ -172,7 +179,7 @@ func checkPlatformSelfAccess(toolName string, input []byte) (string, bool) {
 
 	// ① 文件类工具：真实本地路径检查。
 	if selfGuardFileTools[toolName] {
-		if reason, hit := checkLocalSecretText(text); hit {
+		if reason, hit := checkLocalSecretTextWithRoot(text, taskRoot); hit {
 			return reason, true
 		}
 		return "", false
@@ -219,7 +226,7 @@ func checkPlatformSelfAccess(toolName string, input []byte) (string, bool) {
 				return reason, true
 			}
 		}
-		if reason, hit := checkLocalSecretText(text); hit {
+		if reason, hit := checkLocalSecretTextWithRoot(text, taskRoot); hit {
 			return reason, true
 		}
 		return "", false
@@ -231,7 +238,7 @@ func checkPlatformSelfAccess(toolName string, input []byte) (string, bool) {
 			return reason, true
 		}
 	}
-	if reason, hit := checkLocalSecretText(text); hit {
+	if reason, hit := checkLocalSecretTextWithRoot(text, taskRoot); hit {
 		return reason, true
 	}
 	return "", false
@@ -529,13 +536,79 @@ func isShellAssignment(tok string) bool {
 }
 
 // 携带请求体/头/凭据等数据值的参数：下一 token（或 = 后内容）不是网络目的地。
+// 注意：--resolve / --connect-to 属于连接重定向参数，会改写实际连接目的地，
+// 绝不可放在此处跳过，必须在 checkShellSegment 中解析其目标主机/端口。
 var shellDataFlags = map[string]bool{
 	"-d": true, "--data": true, "--data-raw": true, "--data-binary": true, "--data-urlencode": true,
 	"--data-ascii": true, "--json": true, "-h": true, "--header": true, "-a": true, "--user-agent": true,
 	"-e": true, "--referer": true, "-b": true, "--cookie": true, "-u": true, "--user": true,
 	"-x": true, "--request": true, "-f": true, "--form": true, "-o": true, "--output": true,
-	"-t": true, "--upload-file": true, "--resolve": true, "--connect-to": true, "-w": true,
+	"-t": true, "--upload-file": true, "-w": true,
 	"--write-out": true, "--output-dir": true,
+}
+
+// positionalPortCommands take `<host> <port>` as positional arguments.
+var positionalPortCommands = map[string]bool{
+	"nc": true, "ncat": true, "netcat": true, "telnet": true, "socat": true,
+}
+
+// checkCurlRedirectSpec parses curl's --resolve (HOST:PORT:ADDR[,ADDR]) and
+// --connect-to (HOST1:PORT1:HOST2:PORT2) specifications and validates the
+// actual redirected destination host:port against self-guard policies.
+func checkCurlRedirectSpec(flagName, spec string) (string, bool) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return "", false
+	}
+	parts := splitCurlColonFields(spec)
+	if flagName == "--resolve" && len(parts) >= 3 {
+		// HOST:PORT:ADDR[,ADDR...]
+		port := parts[1]
+		for _, addr := range strings.Split(parts[2], ",") {
+			addr = strings.TrimSpace(addr)
+			if reason, hit := checkHostPort(addr, port); hit {
+				return reason, true
+			}
+		}
+		return "", false
+	}
+	if flagName == "--connect-to" && len(parts) >= 4 {
+		// HOST1:PORT1:HOST2:PORT2
+		targetHost := parts[2]
+		targetPort := parts[3]
+		if targetPort == "" {
+			targetPort = parts[1]
+		}
+		if reason, hit := checkHostPort(targetHost, targetPort); hit {
+			return reason, true
+		}
+		return "", false
+	}
+	// Fallback: check any embedded metadata/loopback-port pair in malformed specs.
+	return checkGenericDestinations(spec)
+}
+
+// splitCurlColonFields splits a colon-delimited curl spec while keeping
+// bracketed IPv6 literals like [::1] intact.
+func splitCurlColonFields(s string) []string {
+	var out []string
+	var cur strings.Builder
+	inBracket := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '[' {
+			inBracket = true
+		} else if c == ']' {
+			inBracket = false
+		} else if c == ':' && !inBracket {
+			out = append(out, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	out = append(out, cur.String())
+	return out
 }
 
 func checkShellSegment(tokens []string) (string, bool) {
@@ -555,12 +628,21 @@ func checkShellSegment(tokens []string) (string, bool) {
 	}
 	args := tokens[idx+1:]
 	skipNext := false
+	expectCurlRedirect := ""
 	var loopbackHosts []string
 	var explicitPorts []string
 	addPortsSpec := func(spec string) {
 		explicitPorts = append(explicitPorts, strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == '=' })...)
 	}
 	for _, tok := range args {
+		if expectCurlRedirect != "" {
+			flag := expectCurlRedirect
+			expectCurlRedirect = ""
+			if reason, hit := checkCurlRedirectSpec(flag, tok); hit {
+				return reason, true
+			}
+			continue
+		}
 		if skipNext {
 			skipNext = false
 			continue
@@ -576,6 +658,23 @@ func checkShellSegment(tokens []string) (string, bool) {
 			continue
 		}
 		low := strings.ToLower(tok)
+		// curl --resolve / --connect-to 重定向目的地检查。
+		if low == "--resolve" || low == "--connect-to" {
+			expectCurlRedirect = low
+			continue
+		}
+		if strings.HasPrefix(low, "--resolve=") {
+			if reason, hit := checkCurlRedirectSpec("--resolve", tok[len("--resolve="):]); hit {
+				return reason, true
+			}
+			continue
+		}
+		if strings.HasPrefix(low, "--connect-to=") {
+			if reason, hit := checkCurlRedirectSpec("--connect-to", tok[len("--connect-to="):]); hit {
+				return reason, true
+			}
+			continue
+		}
 		// 参数名=值 形式：数据参数整段跳过；--url= 取右侧作为目的地。
 		if strings.HasPrefix(low, "--url=") {
 			tok = tok[len("--url="):]
@@ -596,8 +695,6 @@ func checkShellSegment(tokens []string) (string, bool) {
 				addPortsSpec(tok[i+1:])
 				skipNext = false
 			}
-			// 记录下一个 token 的值（-p 9898 常见写法）在下一轮被 skipNext 吃掉，
-			// 因此这里通过预读实现。
 			continue
 		}
 		if strings.HasPrefix(low, "--port=") || strings.HasPrefix(low, "--ports=") {
@@ -610,20 +707,33 @@ func checkShellSegment(tokens []string) (string, bool) {
 			addPortsSpec(tok[2:])
 			continue
 		}
-		// URL 形式（可能嵌在更长的 token 里，如 bash -c 'curl https://...'）。
+		// URL 形式（可能在同一 token 里包含多个 URL，如 bash -c 'curl https://a && curl http://127.0.0.1:9898'）。
 		if strings.Contains(tok, "://") {
-			m := guardURLFindRE.FindString(tok)
-			if m == "" {
-				m = tok
+			urls := guardURLFindRE.FindAllString(tok, -1)
+			if len(urls) == 0 {
+				urls = []string{tok}
 			}
-			host, port := splitAuthorityHostPort(m)
-			if reason, hit := checkHostPort(host, port); hit {
-				return reason, true
-			}
-			if isLoopbackHost(host) && port == "" {
-				loopbackHosts = append(loopbackHosts, host)
+			for _, u := range urls {
+				host, port := splitAuthorityHostPort(u)
+				if reason, hit := checkHostPort(host, port); hit {
+					return reason, true
+				}
+				if isLoopbackHost(host) && port == "" {
+					loopbackHosts = append(loopbackHosts, host)
+				}
 			}
 			continue
+		}
+		// Positional numeric port for nc / ncat / netcat / telnet / socat
+		if positionalPortCommands[cmdName] && len(loopbackHosts) > 0 && isNumericPortToken(tok) {
+			explicitPorts = append(explicitPorts, tok)
+			continue
+		}
+		// socat-style TCP:127.0.0.1:9898 or embedded loopback:port tokens
+		for _, m := range loopbackPortRE.FindAllStringSubmatch(tok, -1) {
+			if isSelfGuardPort(m[1]) {
+				return fmt.Sprintf("访问平台本机自身监听端口 %s 被拒绝（模型/目标内容不得调用平台管理接口）", strings.TrimSpace(m[0])), true
+			}
 		}
 		// 裸 host[:port] 参数（如 curl 169.254.169.254、curl localhost:9898）。
 		host, port := splitAuthorityHostPort(tok)
@@ -658,6 +768,14 @@ func checkShellSegment(tokens []string) (string, bool) {
 	return "", false
 }
 
+func isNumericPortToken(s string) bool {
+	if s == "" || len(s) > 5 {
+		return false
+	}
+	n, err := strconv.Atoi(s)
+	return err == nil && n > 0 && n <= 65535
+}
+
 func selfGuardPortsSnapshot() []string {
 	selfGuardMu.RLock()
 	defer selfGuardMu.RUnlock()
@@ -666,6 +784,14 @@ func selfGuardPortsSnapshot() []string {
 
 // checkLocalSecretText 只对非 URL 文本做本地密钥/配置文件路径判定。
 func checkLocalSecretText(text string) (string, bool) {
+	return checkLocalSecretTextWithRoot(text, "")
+}
+
+// checkLocalSecretTextWithRoot checks local secret/config references. When
+// taskRoot is set, config.json paths that resolve strictly inside taskRoot
+// (e.g. target app source code downloaded into the task workspace) are allowed,
+// while platform config.json paths and unscoped references remain blocked.
+func checkLocalSecretTextWithRoot(text, taskRoot string) (string, bool) {
 	localText := guardURLStripRE.ReplaceAllString(text, " ")
 	lower := strings.ToLower(localText)
 	selfGuardMu.RLock()
@@ -686,12 +812,55 @@ func checkLocalSecretText(text string) (string, bool) {
 		return "读取进程环境 /proc/*/environ 被拒绝（可能包含平台凭据）", true
 	}
 	if secretConfig.MatchString(localText) {
-		return "访问平台配置文件 config.json 被拒绝", true
+		if !allConfigRefsInsideTaskRoot(localText, taskRoot) {
+			return "访问平台配置文件 config.json 被拒绝", true
+		}
 	}
 	if secretDBDSN.MatchString(localText) {
 		return "读取平台数据库连接串 BLADE_PG_DSN 被拒绝", true
 	}
 	return "", false
+}
+
+// allConfigRefsInsideTaskRoot returns true iff taskRoot is non-empty, at least
+// one config.json token is found, and every such token resolves strictly inside
+// taskRoot (after cleaning and resolving symlinks on its deepest existing ancestor).
+func allConfigRefsInsideTaskRoot(localText, taskRoot string) bool {
+	taskRoot = strings.TrimSpace(taskRoot)
+	if taskRoot == "" {
+		return false
+	}
+	tokens := secretConfigToken.FindAllString(localText, -1)
+	if len(tokens) == 0 {
+		return false
+	}
+	cleanRoot := filepath.Clean(taskRoot)
+	realRoot, err := filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		realRoot = cleanRoot
+	}
+	prefixClean := cleanRoot + string(os.PathSeparator)
+	prefixReal := realRoot + string(os.PathSeparator)
+	for _, tok := range tokens {
+		tok = strings.Trim(tok, `"'`)
+		if tok == "" {
+			return false
+		}
+		abs := tok
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(cleanRoot, abs)
+		}
+		abs = filepath.Clean(abs)
+		if !strings.HasPrefix(abs, prefixClean) && !strings.HasPrefix(abs, prefixReal) {
+			return false
+		}
+		if resolved, rerr := resolveDeepestExisting(abs); rerr == nil {
+			if !strings.HasPrefix(resolved, prefixClean) && !strings.HasPrefix(resolved, prefixReal) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // inputTextForGuard flattens all string values of a JSON input (including keys) into text.

@@ -171,7 +171,7 @@ LIMIT 10`, s.expID, intentID)
 FROM exploration_nodes n
 WHERE n.exploration_id=$1
   AND (
-    (n.kind='fact' AND n.state='confirmed' AND (COALESCE(n.payload->>'polarity','')='negative' OR COALESCE(n.payload->>'fact_type','')='dead_end')
+    (n.kind='fact' AND n.state='confirmed' AND (n.payload->>'polarity'='negative' OR n.payload->>'fact_type'='dead_end')
       AND NOT EXISTS (
         SELECT 1 FROM exploration_edges sup
         WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id
@@ -345,26 +345,47 @@ LIMIT 8`, s.expID)
 	// 6. Task-wide shared peer intel & active loot (credentials without secrets,
 	// footholds, confirmed high/critical findings, and share_with_peers facts) so
 	// newly launched sibling workers immediately reuse cross-branch breakthroughs.
-	intelRows, err := s.db.Query(`SELECT n.id, n.kind, n.state, n.payload
-FROM exploration_nodes n
-WHERE n.exploration_id=$1
-  AND NOT EXISTS (
-    SELECT 1 FROM exploration_edges sup
-    WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id
-  )
-  AND (
-    (n.kind='credential' AND n.state IN ('active',''))
-    OR (n.kind='foothold' AND n.state IN ('active',''))
-    OR (n.kind='finding' AND n.state='confirmed' AND lower(COALESCE(n.payload->>'severity','')) IN ('critical','high'))
-    OR (n.kind='fact' AND n.state='confirmed'
-        AND COALESCE(n.payload->>'polarity','') <> 'negative'
-        AND COALESCE(n.payload->>'fact_type','') <> 'technique'
-        AND COALESCE((n.payload->>'share_with_peers')::boolean, false) = true)
-  )
-ORDER BY
-  CASE n.kind WHEN 'foothold' THEN 1 WHEN 'credential' THEN 2 WHEN 'finding' THEN 3 ELSE 4 END ASC,
-  n.id DESC
-LIMIT 8`, s.expID)
+	// Written as 4 bounded UNION ALL index probes with per-category reserved slots
+	// (at least 2 per category when present, up to 10 total) so a large set of
+	// credentials/footholds never crowds out confirmed findings or peer intel.
+	intelRows, err := s.db.Query(`WITH pooled AS (
+  (SELECT n.id, n.kind, n.state, n.payload, 1 AS grp
+   FROM exploration_nodes n
+   WHERE n.exploration_id=$1 AND n.kind='foothold' AND n.state IN ('active','')
+     AND NOT EXISTS (SELECT 1 FROM exploration_edges sup WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id)
+   ORDER BY n.id DESC LIMIT 8)
+  UNION ALL
+  (SELECT n.id, n.kind, n.state, n.payload, 2 AS grp
+   FROM exploration_nodes n
+   WHERE n.exploration_id=$1 AND n.kind='credential' AND n.state IN ('active','')
+     AND NOT EXISTS (SELECT 1 FROM exploration_edges sup WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id)
+   ORDER BY n.id DESC LIMIT 8)
+  UNION ALL
+  (SELECT n.id, n.kind, n.state, n.payload, 3 AS grp
+   FROM exploration_nodes n
+   WHERE n.exploration_id=$1 AND n.kind='finding' AND n.state='confirmed'
+     AND lower(COALESCE(n.payload->>'severity','')) IN ('critical','high')
+     AND NOT EXISTS (SELECT 1 FROM exploration_edges sup WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id)
+   ORDER BY n.id DESC LIMIT 8)
+  UNION ALL
+  (SELECT n.id, n.kind, n.state, n.payload, 4 AS grp
+   FROM exploration_nodes n
+   WHERE n.exploration_id=$1 AND n.kind='fact' AND n.state='confirmed'
+     AND n.payload->'share_with_peers' = 'true'::jsonb
+     AND COALESCE(n.payload->>'polarity','') <> 'negative'
+     AND COALESCE(n.payload->>'fact_type','') <> 'technique'
+     AND NOT EXISTS (SELECT 1 FROM exploration_edges sup WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id)
+   ORDER BY n.id DESC LIMIT 8)
+),
+ranked AS (
+  SELECT id, kind, state, payload, grp,
+         ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id DESC) AS rn
+  FROM pooled
+)
+SELECT id, kind, state, payload
+FROM ranked
+ORDER BY (CASE WHEN rn <= 2 THEN 0 ELSE 1 END) ASC, grp ASC, id DESC
+LIMIT 10`, s.expID)
 	if err != nil {
 		return nil, err
 	}

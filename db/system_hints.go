@@ -20,7 +20,81 @@ const (
 
 	DefaultSystemHintTTL = 30 * time.Minute
 	MaxSystemHintsInView = 5
+
+	// Single-source-of-truth SQL predicates separating human operator hints from
+	// platform-generated system advisories (expired advisories excluded by default).
+	HumanHintPredicateSQL           = `COALESCE(NULLIF(payload->>'source',''),'human') = 'human'`
+	SystemHintPredicateSQL          = `COALESCE(NULLIF(payload->>'source',''),'human') <> 'human'`
+	UnexpiredSystemHintPredicateSQL = `COALESCE(NULLIF(payload->>'source',''),'human') <> 'human' AND (NOT (payload ? 'expires_at') OR blackboard_time(payload->>'expires_at') > now())`
 )
+
+// IsHumanHintPayload reports whether a hint payload represents a human operator
+// hint rather than an automated platform advisory.
+func IsHumanHintPayload(payload []byte) bool {
+	var p struct {
+		Source string `json:"source"`
+	}
+	_ = json.Unmarshal(payload, &p)
+	src := strings.ToLower(strings.TrimSpace(p.Source))
+	return src == "" || src == HintSourceHuman
+}
+
+// CountActiveHumanHints counts active human-authored strategic hints only,
+// ensuring system advisories (or expired advisories) never exhaust the operator
+// hint quota.
+func (s *ExplorationStore) CountActiveHumanHints() (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*)::int FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='hint' AND state='active' AND `+HumanHintPredicateSQL, s.expID).Scan(&n)
+	return n, err
+}
+
+// ListActiveHumanHints returns active human-authored strategic hints (newest first).
+func (s *ExplorationStore) ListActiveHumanHints(limit int) ([]*Node, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = MaxActiveHints
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+`
+FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='hint' AND state='active' AND `+HumanHintPredicateSQL+`
+ORDER BY id DESC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
+// ListActiveSystemAdvisories returns active platform-generated system hints
+// sorted by priority DESC, id DESC. Expired advisories are excluded unless
+// includeExpired is true.
+func (s *ExplorationStore) ListActiveSystemAdvisories(limit int, includeExpired bool) ([]*Node, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = MaxSystemHintsInView
+	}
+	pred := UnexpiredSystemHintPredicateSQL
+	if includeExpired {
+		pred = SystemHintPredicateSQL
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+`
+FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='hint' AND state='active' AND `+pred+`
+ORDER BY priority DESC, id DESC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
 
 // SystemHintSpec describes a typed, deduplicated, optionally expiring hint on
 // the blackboard. Human hints (Source == HintSourceHuman) never expire and are

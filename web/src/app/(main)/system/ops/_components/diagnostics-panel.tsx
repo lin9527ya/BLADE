@@ -297,7 +297,20 @@ export function DiagnosticsPanel() {
             <p>
               Observer / TMS 自动纠偏：总计 <b>{fmt(metrics?.observer_steers?.total)}</b>（停滞{" "}
               {fmt(metrics?.observer_steers?.stagnation)} · 突破 {fmt(metrics?.observer_steers?.breakthrough)} · TMS
-              前提失效 {fmt(metrics?.observer_steers?.tms_premise_invalidated)}）
+              前提失效 {fmt(metrics?.observer_steers?.tms_premise_invalidated)} · Dead-End{" "}
+              {fmt(metrics?.observer_dead_ends)} · 中途抽检 {fmt(metrics?.observer_midrun_checks)}）
+            </p>
+            <p>
+              同伴共享广播：<b>{fmt(metrics?.peer_technique_broadcasts)}</b> · Planner 自动重置上下文：
+              <b>{fmt(metrics?.planner_auto_context_resets?.total)}</b>（偏航{" "}
+              {fmt(metrics?.planner_auto_context_resets?.persistent_drift)} · 零产出{" "}
+              {fmt(metrics?.planner_auto_context_resets?.low_yield_reconcile)}）
+            </p>
+            <p>
+              黑板刷新提交：<b>{fmt(metrics?.blackboard_flush?.commits_total)}</b> 次（慢提交{" "}
+              {fmt(metrics?.blackboard_flush?.slow_commits_total)} · 均耗{" "}
+              {fmt(metrics?.blackboard_flush?.avg_commit_ms)} ms · 峰值{" "}
+              {fmt(metrics?.blackboard_flush?.max_commit_ms)} ms）
             </p>
             <p>
               反反制 / 敌对目标告警：总计 <b>{fmt(metrics?.hostile_alerts?.total)}</b>（Canary{" "}

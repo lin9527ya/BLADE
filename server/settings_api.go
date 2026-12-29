@@ -230,7 +230,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"hostile_target_auto_freeze": s.m.pg.GetBool(settingHostileTargetAutoFreeze, false),
 		// 客观停滞自动止损（默认 false：仅写带前提的 Dead-End 与分叉建议，不强杀 Worker；开启后在多次纠偏零进展且无在跑长任务时自动止损）。
 		"stagnation_auto_conclude": s.m.pg.GetBool(settingStagnationAutoConclude, false),
-		// Planner 持续偏航 / 长期零产出自动清空旧热上下文（默认 true：保留静态前缀缓存与待办/图谱，仅重置旧热对话；关闭后需手动清空）。
+		// Planner 持续偏航 / 长期零产出自动清空旧热上下文（默认 false：默认保留热会话前缀缓存；开启后按需重置旧热对话）。
 		"planner_auto_context_reset": s.plannerAutoContextResetEnabled(),
 		// 新 high/critical finding 后提示 planner 评估下一跳（非强制意图）。
 		"attack_chain_continuation": s.m.pg.GetBool(settingAttackChainContinuation, true),

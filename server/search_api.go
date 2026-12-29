@@ -68,7 +68,7 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 		hits  []GlobalSearchHit
 	}
 	ch := make(chan result, 5)
-	go func() {
+	goSafe("api/global-search/tasks", nil, func() {
 		tasks, err := s.m.PG().SearchTasksByText(q, limit)
 		if err != nil {
 			ch <- result{label: "tasks"}
@@ -100,8 +100,8 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		ch <- result{label: "tasks", hits: hits}
-	}()
-	go func() {
+	})
+	goSafe("api/global-search/findings", nil, func() {
 		items, err := s.m.PG().SearchChatMentions(ctx, "finding", q)
 		if err != nil {
 			ch <- result{label: "findings"}
@@ -120,8 +120,8 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		ch <- result{label: "findings", hits: hits}
-	}()
-	go func() {
+	})
+	goSafe("api/global-search/assets", nil, func() {
 		items, err := s.m.PG().SearchChatMentions(ctx, "asset", q)
 		if err != nil {
 			ch <- result{label: "assets"}
@@ -140,8 +140,8 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		ch <- result{label: "assets", hits: hits}
-	}()
-	go func() {
+	})
+	goSafe("api/global-search/cves", nil, func() {
 		cves, _, err := s.m.PG().Assets().ListCVEs(db.CVEFilter{Q: q, Status: "all", Limit: limit})
 		if err != nil {
 			ch <- result{label: "cves"}
@@ -157,8 +157,8 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		ch <- result{label: "cves", hits: hits}
-	}()
-	go func() {
+	})
+	goSafe("api/global-search/playbooks", nil, func() {
 		books, _, err := s.m.PG().Assets().ListPlaybooks(db.PlaybookFilter{Q: q, Status: "active", Limit: limit})
 		if err != nil {
 			ch <- result{label: "playbooks"}
@@ -174,7 +174,7 @@ func (s *Server) globalSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		ch <- result{label: "playbooks", hits: hits}
-	}()
+	})
 
 	timer := time.NewTimer(700 * time.Millisecond)
 	defer timer.Stop()

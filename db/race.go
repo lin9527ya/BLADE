@@ -98,7 +98,7 @@ FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND payload ? 'race_group'
 GROUP BY g
 HAVING COUNT(*) FILTER (WHERE state IN ('open','running','paused','waiting')) > 1
-   AND NOT bool_or(COALESCE((payload->>'race_winner')::boolean,false))
+   AND NOT bool_or(COALESCE(payload->'race_winner' = 'true'::jsonb, false))
 LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
@@ -139,7 +139,7 @@ func (s *ExplorationStore) resolveRaceGroupOrphan(group string) (*RaceOutcome, e
 	var winner int64
 	if err := tx.QueryRow(`SELECT id FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND payload->>'race_group'=$2
-  AND COALESCE((payload->>'race_winner')::boolean,false) LIMIT 1`, s.expID, group).Scan(&winner); err == nil {
+  AND payload->'race_winner' = 'true'::jsonb LIMIT 1`, s.expID, group).Scan(&winner); err == nil {
 		return nil, nil
 	} else if err != sql.ErrNoRows {
 		return nil, err
@@ -212,7 +212,7 @@ LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &confidence, &polarity, &goal
 	var existing int64
 	if err := tx.QueryRow(`SELECT id FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND payload->>'race_group'=$2
-  AND COALESCE((payload->>'race_winner')::boolean,false) LIMIT 1`, s.expID, group).Scan(&existing); err == nil {
+  AND payload->'race_winner' = 'true'::jsonb LIMIT 1`, s.expID, group).Scan(&existing); err == nil {
 		// 已有赢家：把自己（若仍活态）标成落败，但不取消其他人。
 		if _, err := tx.Exec(`UPDATE exploration_nodes
 SET state='race_lost', completed_at=now(), owner=NULL, lease_expires_at=NULL,
@@ -331,7 +331,7 @@ LIMIT 1`, nodeID, s.expID).Scan(&intentID, &group, &status, &severity, &goalID)
 	var existing int64
 	if err := tx.QueryRow(`SELECT id FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND payload->>'race_group'=$2
-  AND COALESCE((payload->>'race_winner')::boolean,false) LIMIT 1`, s.expID, group).Scan(&existing); err == nil {
+  AND payload->'race_winner' = 'true'::jsonb LIMIT 1`, s.expID, group).Scan(&existing); err == nil {
 		if _, err := tx.Exec(`UPDATE exploration_nodes
 SET state='race_lost', completed_at=now(), owner=NULL, lease_expires_at=NULL,
     content_version=content_version+1,

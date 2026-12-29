@@ -750,12 +750,16 @@ GROUP BY LOWER(`+intentRouteSQL+`)`, s.expID)
 	return out, rows.Err()
 }
 
+// routeMomentumCooled is the SSOT momentum value stamped on a route after 5
+// consecutive empty runs. Shared with scheduling.go's breadth-slot gate so
+// cooled routes are never promoted ahead of fresh routes.
+const routeMomentumCooled = -10
+
 // IntentDispatchSignals holds bounded runtime scoring signals for candidate ranking.
 type IntentDispatchSignals struct {
-	AncestryBonus    map[int64]float64
-	RouteMomentum    map[string]float64
-	RouteCostPenalty map[string]float64
-	RunningByRoute   map[string]int
+	AncestryBonus  map[int64]float64
+	RouteMomentum  map[string]float64
+	RunningByRoute map[string]int
 	// GoalOpen marks intents with a host-verified link (goal --spawns--> intent
 	// and goal_link_verified != false) to a goal that is still open. Unverified
 	// goal labels are excluded from all goal-derived signals.
@@ -797,7 +801,6 @@ func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]s
 	sig := IntentDispatchSignals{
 		AncestryBonus:      map[int64]float64{},
 		RouteMomentum:      map[string]float64{},
-		RouteCostPenalty:   map[string]float64{},
 		RunningByRoute:     map[string]int{},
 		GoalOpen:           map[int64]bool{},
 		GoalDemand:         map[int64]bool{},
@@ -867,33 +870,6 @@ GROUP BY dst_id`, s.expID, gids); qerr == nil {
 			}
 			_ = evRows.Close()
 		}
-		needCapability := false
-		for gid := range goalCreated {
-			if st, ok := starveByID[gid]; ok && st.Starving && st.RequiresCapability {
-				needCapability = true
-				break
-			}
-		}
-		producesCap := map[int64]bool{}
-		if needCapability {
-			if prows, qerr := s.db.Query(`SELECT id, payload FROM exploration_nodes
-WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids); qerr == nil {
-				for prows.Next() {
-					var id int64
-					var raw []byte
-					if prows.Scan(&id, &raw) == nil {
-						producesCap[id] = IntentPayloadProducesCapability(raw)
-					}
-				}
-				_ = prows.Close()
-			}
-		}
-		hasCapForGoal := map[int64]bool{}
-		for intentID, gid := range goalOf {
-			if producesCap[intentID] {
-				hasCapForGoal[gid] = true
-			}
-		}
 		for intentID, gid := range goalOf {
 			if evidence[gid] == 0 && !goalCreated[gid].IsZero() && time.Since(goalCreated[gid]) >= goalStaleAfter {
 				sig.GoalStale[intentID] = true
@@ -907,8 +883,6 @@ WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids); qerr == nil {
 			// hypotheses are never starved.
 			sig.GoalDemand[intentID] = true
 		}
-		_ = hasCapForGoal
-		_ = producesCap
 	}
 	// Candidates with neither a goal edge nor a declared reason are silent drift.
 	// Declared reasons (exploration/seed/human_direct/cleanup) keep their upside:
@@ -1036,13 +1010,6 @@ yields AS (
       (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`)
         AND `+dstSevExpr+` NOT IN ('medium','low','info','informational'))
       OR (dst.kind IN ('foothold','credential') AND dst.state='active')) AS breakthroughs,
-    COUNT(*) FILTER (WHERE dst.kind='fact' AND dst.state='confirmed'
-      AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements_text(
-          CASE WHEN jsonb_typeof(dst.payload->'enables')='array' THEN dst.payload->'enables' ELSE '[]'::jsonb END
-        ) AS en(value)
-        WHERE lower(btrim(en.value)) IN ('access','credential','foothold')
-      )) AS capabilities,
     COUNT(*) FILTER (WHERE
       (dst.kind='finding' AND COALESCE(f.status,'') IN (`+FindingConfirmedForDisplaySQL+`))
       OR (dst.kind IN ('foothold','credential') AND dst.state='active')
@@ -1072,7 +1039,6 @@ streaks AS (
 SELECT r.route,
   COUNT(*) FILTER (WHERE r.state='running')::int AS running_cnt,
   COALESCE(SUM(y.breakthroughs),0)::int AS breakthroughs,
-  COALESCE(SUM(y.capabilities),0)::int AS capabilities,
   COALESCE(MAX(s.recent_total),0)::int AS recent_total,
   COALESCE(MAX(s.recent_empty),0)::int AS recent_empty
 FROM routed r
@@ -1085,8 +1051,8 @@ GROUP BY r.route`, s.expID)
 	defer rrows.Close()
 	for rrows.Next() {
 		var route string
-		var running, breakthroughs, caps, recentTotal, recentEmpty int
-		if err := rrows.Scan(&route, &running, &breakthroughs, &caps, &recentTotal, &recentEmpty); err != nil {
+		var running, breakthroughs, recentTotal, recentEmpty int
+		if err := rrows.Scan(&route, &running, &breakthroughs, &recentTotal, &recentEmpty); err != nil {
 			return sig, err
 		}
 		if running > 0 {
@@ -1096,13 +1062,12 @@ GROUP BY r.route`, s.expID)
 		case recentTotal >= 5 && recentEmpty == recentTotal:
 			// Gentle same-tier nudge after 5 consecutive empty runs; never
 			// blacklists deep/hard attack paths.
-			sig.RouteMomentum[route] = -10
+			sig.RouteMomentum[route] = routeMomentumCooled
 		case breakthroughs >= 2:
 			sig.RouteMomentum[route] = 60
 		case breakthroughs == 1:
 			sig.RouteMomentum[route] = 40
 		}
-		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
 	}
 	return sig, rrows.Err()
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -95,6 +96,7 @@ func (*cveMatcherKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv)
 			"ks_dedup_key":    dedupKey,
 		}, ksCVEMatcherOrigin, anchors, 0, nil)
 		if err != nil {
+			log.Printf("[ks:cve_match] task %d write lead %s failed: %v", env.TaskID, dedupKey, err)
 			continue
 		}
 		res.LeadsWritten++

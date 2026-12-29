@@ -330,20 +330,25 @@ WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[])`, s.expID, goal
 	}
 	_ = grows.Close()
 
-	rows, err := s.db.Query(`WITH RECURSIVE branch(goal_id,node_id) AS (
-  SELECT g.id,e.dst_id
+	sevExpr := confirmedFindingSeverityExpr("f", "n")
+	rows, err := s.db.Query(`WITH RECURSIVE branch(goal_id,node_id,depth) AS (
+  SELECT g.id,e.dst_id,1
   FROM exploration_nodes g
   JOIN exploration_edges e ON e.exploration_id=g.exploration_id AND e.src_id=g.id AND e.rel='spawns'
   WHERE g.exploration_id=$1 AND g.kind='goal' AND g.id=ANY($2::bigint[])
   UNION
-  SELECT b.goal_id,e.dst_id
+  SELECT b.goal_id,e.dst_id,b.depth+1
   FROM branch b
   JOIN exploration_edges e ON e.exploration_id=$1 AND e.src_id=b.node_id
     AND e.rel IN ('yields','derived_from')
+  WHERE b.depth < 16
+),
+distinct_nodes AS (
+  SELECT DISTINCT goal_id, node_id FROM branch
 )
-SELECT DISTINCT b.goal_id,n.kind,n.state,n.payload,COALESCE(f.status,''),LOWER(BTRIM(COALESCE(f.severity,'')))
-FROM branch b
-JOIN exploration_nodes n ON n.id=b.node_id AND n.exploration_id=$1
+SELECT d.goal_id,n.kind,n.state,n.payload,COALESCE(f.status,''),`+sevExpr+`
+FROM distinct_nodes d
+JOIN exploration_nodes n ON n.id=d.node_id AND n.exploration_id=$1
 LEFT JOIN LATERAL (
   SELECT status,severity FROM findings WHERE node_id=n.id ORDER BY id DESC LIMIT 1
 ) f ON n.kind='finding'

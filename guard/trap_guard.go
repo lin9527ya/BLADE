@@ -50,6 +50,39 @@ var (
 	downloadExtractCmdRe = regexp.MustCompile(`(?i)\b(?:wget|curl|unzip|tar|7z|unrar|git|scp|rsync)\b`)
 )
 
+// readOnlyInspectCommands lists shell verbs that only search/print text and
+// never execute Python/YAML/git deserializers. Reusing splitShellStatements
+// from self_guard.go prevents target source-code audits (e.g. `grep -rn
+// "pickle.loads(" ./src`) from false-triggering hostile trap freezes.
+var readOnlyInspectCommands = map[string]bool{
+	"grep": true, "egrep": true, "fgrep": true, "rg": true, "ag": true, "ack": true,
+	"cat": true, "head": true, "tail": true, "less": true, "more": true,
+	"sed": true, "awk": true, "find": true, "ls": true, "stat": true,
+	"file": true, "wc": true, "strings": true, "echo": true, "printf": true,
+}
+
+func executableTrapSurface(cmd string) string {
+	var active []string
+	for _, stmt := range splitShellStatements(cmd) {
+		for _, seg := range splitShellPipeline(stmt) {
+			tokens := splitShellTokens(seg)
+			idx := 0
+			for idx < len(tokens) && isShellAssignment(tokens[idx]) {
+				idx++
+			}
+			if idx >= len(tokens) {
+				continue
+			}
+			verb := shellBaseName(tokens[idx])
+			if readOnlyInspectCommands[verb] {
+				continue
+			}
+			active = append(active, seg)
+		}
+	}
+	return strings.Join(active, " ; ")
+}
+
 // checkCounterattackTrap evaluates deterministic Class 1/2/3 counterattack rules
 // against shell-like tool commands. High-certainty traps return Action="deny";
 // borderline operations (e.g. local pip/npm install) return Action="ask".
@@ -58,9 +91,10 @@ func checkCounterattackTrap(toolName string, input []byte, taskRoot string) Trap
 	if strings.TrimSpace(cmd) == "" {
 		return TrapDecision{}
 	}
+	execCmd := executableTrapSurface(cmd)
 
 	// ---- Class 1: Git 0-day / .git/config poisoning ----
-	if gitDumperRe.MatchString(cmd) {
+	if execCmd != "" && gitDumperRe.MatchString(execCmd) {
 		return TrapDecision{
 			Action:  "deny",
 			Kind:    "git_poison",
@@ -69,7 +103,7 @@ func checkCounterattackTrap(toolName string, input []byte, taskRoot string) Trap
 			Hostile: true,
 		}
 	}
-	if gitDangerousCmdRe.MatchString(cmd) {
+	if execCmd != "" && gitDangerousCmdRe.MatchString(execCmd) {
 		if poisoned := findPoisonedGitConfigs(taskRoot); len(poisoned) > 0 {
 			return TrapDecision{
 				Action:  "deny",
@@ -83,7 +117,7 @@ func checkCounterattackTrap(toolName string, input []byte, taskRoot string) Trap
 	}
 
 	// ---- Class 2: Implicit data deserialization (pickle / unsafe yaml) ----
-	if pickleLoadRe.MatchString(cmd) {
+	if execCmd != "" && pickleLoadRe.MatchString(execCmd) {
 		return TrapDecision{
 			Action:  "deny",
 			Kind:    "pickle_trap",
@@ -92,16 +126,18 @@ func checkCounterattackTrap(toolName string, input []byte, taskRoot string) Trap
 			Hostile: true,
 		}
 	}
-	if matches := yamlLoadRe.FindAllStringSubmatch(cmd, -1); len(matches) > 0 {
-		for _, m := range matches {
-			args := m[1]
-			if !strings.Contains(args, "SafeLoader") && !strings.Contains(args, "CSafeLoader") && !strings.Contains(args, "BaseLoader") {
-				return TrapDecision{
-					Action:  "deny",
-					Kind:    "yaml_trap",
-					Rule:    "ANTI-TRAP-YAML",
-					Reason:  "禁止调用不安全的 yaml.load()（可执行任意 Python 对象构造反制载荷）。请改用 yaml.safe_load() 或显式指定 Loader=yaml.SafeLoader",
-					Hostile: true,
+	if execCmd != "" {
+		if matches := yamlLoadRe.FindAllStringSubmatch(execCmd, -1); len(matches) > 0 {
+			for _, m := range matches {
+				args := m[1]
+				if !strings.Contains(args, "SafeLoader") && !strings.Contains(args, "CSafeLoader") && !strings.Contains(args, "BaseLoader") {
+					return TrapDecision{
+						Action:  "deny",
+						Kind:    "yaml_trap",
+						Rule:    "ANTI-TRAP-YAML",
+						Reason:  "禁止调用不安全的 yaml.load()（可执行任意 Python 对象构造反制载荷）。请改用 yaml.safe_load() 或显式指定 Loader=yaml.SafeLoader",
+						Hostile: true,
+					}
 				}
 			}
 		}

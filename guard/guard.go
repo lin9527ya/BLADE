@@ -73,7 +73,9 @@ func (g *Guard) SetReviewLedgerProvider(fn func(taskID int64, tool string, argum
 	if g == nil {
 		return
 	}
+	g.mu.Lock()
 	g.reviewLedger = fn
+	g.mu.Unlock()
 }
 
 // SetTaskRoot binds the task workspace directory so Guard can statically inspect
@@ -82,7 +84,9 @@ func (g *Guard) SetTaskRoot(dir string) {
 	if g == nil {
 		return
 	}
+	g.mu.Lock()
 	g.taskRoot = strings.TrimSpace(dir)
+	g.mu.Unlock()
 }
 
 // SetHostileEventHandler wires the blackboard-level HostileTarget broadcast hook.
@@ -90,7 +94,9 @@ func (g *Guard) SetHostileEventHandler(fn func(HostileEvent)) {
 	if g == nil {
 		return
 	}
+	g.mu.Lock()
 	g.hostileHandler = fn
+	g.mu.Unlock()
 }
 
 // SetScopeChecker wires an optional host-in-scope predicate used by taint_guard
@@ -99,14 +105,40 @@ func (g *Guard) SetScopeChecker(fn func(host string) bool) {
 	if g == nil {
 		return
 	}
+	g.mu.Lock()
 	g.scopeChecker = fn
+	g.mu.Unlock()
+}
+
+func (g *Guard) taskRootSnapshot() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.taskRoot
+}
+
+func (g *Guard) scopeCheckerSnapshot() func(host string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.scopeChecker
+}
+
+func (g *Guard) reviewLedgerSnapshot() func(taskID int64, tool string, arguments json.RawMessage) *intercept.ReviewLedger {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.reviewLedger
 }
 
 func (g *Guard) emitHostile(kind, tool, target, detail, severity string) {
-	if g == nil || g.hostileHandler == nil {
+	if g == nil {
 		return
 	}
-	g.hostileHandler(HostileEvent{
+	g.mu.Lock()
+	handler := g.hostileHandler
+	g.mu.Unlock()
+	if handler == nil {
+		return
+	}
+	handler(HostileEvent{
 		TaskID:   g.taskID,
 		Kind:     kind,
 		Tool:     tool,
@@ -184,9 +216,10 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// longer hard-coded here — it now lives in the DB intercept rules, evaluated by
 	// applyIntercept below. Other tools record an empty command.
 	cmd := extractCommandFromToolInput(innerEv.ToolName, innerEv.Input)
+	taskRoot := g.taskRootSnapshot()
 	// 平台自身硬守卫：先于直连防护/规则/范围判定，且不可被用户规则关闭。命中平台
 	// 监听端口、密钥/配置路径、流量私钥目录或云元数据地址时直接拒绝并留审计。
-	if reason, hit := checkPlatformSelfAccess(innerEv.ToolName, innerEv.Input); hit {
+	if reason, hit := checkPlatformSelfAccessWithRoot(innerEv.ToolName, innerEv.Input, taskRoot); hit {
 		g.record(innerEv.ToolName, "block", reason, cmd)
 		return g.block(innerEv.ToolName, systemBlockMessage(reason), cmd)
 	}
@@ -201,7 +234,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	}
 	// 反反制确定性陷阱守卫（Class 1/2/3：git-dumper / 恶意 .git/config / pickle /
 	// 不安全 yaml.load / 含 exec 的 kubeconfig/aws 配置 / 本地 pip·npm 安装）。
-	if trap := checkCounterattackTrap(innerEv.ToolName, innerEv.Input, g.taskRoot); trap.Action != "" {
+	if trap := checkCounterattackTrap(innerEv.ToolName, innerEv.Input, taskRoot); trap.Action != "" {
 		if trap.Hostile {
 			g.emitHostile(trap.Kind, innerEv.ToolName, trap.Target, trap.Reason, "critical")
 		}
@@ -229,7 +262,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		return g.block(innerEv.ToolName, systemBlockMessage(trap.Reason+"；规则 "+trap.Rule+"（无审批通道，保守拦截）"), cmd)
 	}
 	// 反 Honeytoken 跨平台溯源防线：Canary 域名硬拒 + 非授权第三方云/IdP 凭据重放转人工审批。
-	if taint := checkHoneytokenEgress(innerEv.ToolName, innerEv.Input, g.scopeChecker); taint.Action != "" {
+	if taint := checkHoneytokenEgress(innerEv.ToolName, innerEv.Input, g.scopeCheckerSnapshot()); taint.Action != "" {
 		if taint.Hostile {
 			g.emitHostile(taint.Kind, innerEv.ToolName, taint.Target, taint.Reason, "critical")
 		}
@@ -354,8 +387,8 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
 		// or unwired, keep current behavior and allow.
 		jctx := ctx
-		if g.reviewLedger != nil {
-			if ledger := g.reviewLedger(g.taskID, ev.ToolName, ev.Input); ledger != nil {
+		if rl := g.reviewLedgerSnapshot(); rl != nil {
+			if ledger := rl(g.taskID, ev.ToolName, ev.Input); ledger != nil {
 				jctx = intercept.WithReviewLedger(jctx, ledger)
 			}
 		}
@@ -459,10 +492,10 @@ func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
 
 	// 下载/解压类命令完成后，确定性清理任务工作区中靶机带入的 .pyc/.pyo 字节码，
 	// 并静态扫描是否存在投毒 .git/config，命中即触发 HostileTarget 实时广播。
-	if g.taskRoot != "" && (innerEv.ToolName == "Bash" || innerEv.ToolName == "run_execution") {
+	if taskRoot := g.taskRootSnapshot(); taskRoot != "" && (innerEv.ToolName == "Bash" || innerEv.ToolName == "run_execution") {
 		cmd := extractCommandFromToolInput(innerEv.ToolName, innerEv.Input)
 		if downloadExtractCmdRe.MatchString(cmd) {
-			_, poisonedGit := SanitizeUntrustedWorkspace(g.taskRoot)
+			_, poisonedGit := SanitizeUntrustedWorkspace(taskRoot)
 			for _, cfgPath := range poisonedGit {
 				g.emitHostile("git_poison", innerEv.ToolName, cfgPath,
 					"下载/解压产物中检出含可执行反制项（fsmonitor/hooksPath/sshCommand/smudge）的 .git/config："+cfgPath,

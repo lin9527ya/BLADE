@@ -169,7 +169,7 @@ export function useSettingsState(initialSection?: SectionId) {
     drafts,
     "plannerAutoContextReset",
     ["planner_auto_context_reset"],
-    true,
+    false,
   );
   const [savingPlannerAutoContextReset, setSavingPlannerAutoContextReset] = React.useState(false);
   const [oastEnabled, setOastEnabled] = useSettingsField(drafts, "oastEnabled", ["oast_enabled"], false);
@@ -475,7 +475,7 @@ export function useSettingsState(initialSection?: SectionId) {
       drafts.applyField("retestTriadGateMode", s.retest_triad_gate_mode === "block" ? "block" : "warn", ticket);
       drafts.applyField("hostileAutoFreeze", !!s.hostile_target_auto_freeze, ticket);
       drafts.applyField("stagnationAutoConclude", !!s.stagnation_auto_conclude, ticket);
-      drafts.applyField("plannerAutoContextReset", s.planner_auto_context_reset !== false, ticket);
+      drafts.applyField("plannerAutoContextReset", !!s.planner_auto_context_reset, ticket);
       drafts.applyField("oastEnabled", !!s.oast_enabled, ticket);
       if (applyReadonly) {
         setOastTokenSet(!!s.oast_token_set);

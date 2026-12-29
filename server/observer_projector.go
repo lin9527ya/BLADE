@@ -56,6 +56,13 @@ func (e *Engine) stagnationAutoConcludeEnabled() bool {
 	return e.m.pg.GetBool(settingStagnationAutoConclude, false)
 }
 
+func (e *Engine) observerProjectorLLMEnabled() bool {
+	if e == nil || e.m == nil || e.m.pg == nil {
+		return false
+	}
+	return e.m.pg.GetBool(settingObserverProjectorLLM, false)
+}
+
 type observerTaskState struct {
 	intents               map[int64]*observerIntentState
 	lastBreakthroughID    int64
@@ -228,8 +235,18 @@ func (e *Engine) runObserverTick(ctx context.Context, t *Task, st *observerTaskS
 		}
 	}
 
+	// Prune finished intents from st.intents so long-running tasks don't leak memory.
+	for id := range st.intents {
+		if !e.isWorkRunning(id) {
+			delete(st.intents, id)
+		}
+	}
+
 	// Pass 3: Optional fast-model async projector for zero-yield terminal intents.
-	if e.observerProjector != nil {
+	// Gate on observerProjectorLLMEnabled() BEFORE querying DB or advancing
+	// st.lastProjectedIntentID so disabled mode incurs zero DB I/O and never drops
+	// the cursor for tasks that later enable it.
+	if e.observerProjector != nil && e.observerProjectorLLMEnabled() {
 		if _, err := t.Store.ObserverBatch(observerLLMStream, 30); err == nil {
 			if cands, cerr := t.Store.ZeroYieldTerminalIntentsAfter(st.lastProjectedIntentID, 2); cerr == nil {
 				for _, intentID := range cands {

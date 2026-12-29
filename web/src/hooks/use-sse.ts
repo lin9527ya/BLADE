@@ -6,7 +6,7 @@ import { defaultSSEPool, type SSEStatus } from "@/lib/sse-pool";
 
 /**
  * useSSE subscribes to one named EventSource event via the shared in-tab SSE pool
- * and returns connection state (`connected`, `status`, `lastEventAt`).
+ * and returns connection state (`connected`, `status`).
  * The handler is kept in a ref so callers do not need useCallback; a changed
  * handler does not reconnect the stream.
  *
@@ -18,15 +18,14 @@ export function useSSE<T>(
   eventName: string,
   onEvent: (data: T) => void,
   enabled = true,
-): { connected: boolean; status: SSEStatus; lastEventAt: number } {
+): { connected: boolean; status: SSEStatus } {
   const [status, setStatus] = useState<SSEStatus>("closed");
-  const [lastEventAt, setLastEventAt] = useState(0);
   const handlerRef = useRef(onEvent);
   handlerRef.current = onEvent;
 
   useEffect(() => {
     if (!enabled || !url || typeof window === "undefined") {
-      setStatus("closed");
+      setStatus((prev) => (prev === "closed" ? prev : "closed"));
       return;
     }
     return defaultSSEPool.subscribe(
@@ -39,12 +38,11 @@ export function useSSE<T>(
           // A malformed frame must not tear down the stream; the next snapshot wins.
         }
       },
-      (nextStatus, nextAt) => {
-        setStatus(nextStatus);
-        if (nextAt > 0) setLastEventAt(nextAt);
+      (nextStatus) => {
+        setStatus((prev) => (prev === nextStatus ? prev : nextStatus));
       },
     );
   }, [url, eventName, enabled]);
 
-  return { connected: status === "open", status, lastEventAt };
+  return { connected: status === "open", status };
 }

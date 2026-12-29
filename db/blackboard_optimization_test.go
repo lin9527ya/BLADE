@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
-	"time"
 )
 
 func TestTopicAffineRoutingRespectsBreadthReserveAndGoalGap(t *testing.T) {
@@ -65,38 +64,6 @@ func TestTopicAffineRoutingRespectsBreadthReserveAndGoalGap(t *testing.T) {
 	got5 := ApplyTopicAffinity([]*Node{a5, b5}, TopicAffinityHint{AssetIDs: []int64{99}}, 25)
 	if got5[0].ID != 2 {
 		t.Fatalf("expected asset-overlapping #2 promoted, got #%d", got5[0].ID)
-	}
-}
-
-func TestCostAwareScoringDamping(t *testing.T) {
-	now := time.Now()
-	n := &Node{
-		ID:        10,
-		Kind:      KindIntent,
-		State:     "open",
-		Priority:  5,
-		Payload:   json.RawMessage(`{"summary":"probe"}`),
-		CreatedAt: now,
-	}
-	baseSig := IntentDispatchSignals{
-		AncestryBonus:    map[int64]float64{},
-		RouteMomentum:    map[string]float64{},
-		RouteCostPenalty: map[string]float64{},
-		RunningByRoute:   map[string]int{},
-	}
-	penalizedSig := IntentDispatchSignals{
-		AncestryBonus:    map[int64]float64{},
-		RouteMomentum:    map[string]float64{},
-		RouteCostPenalty: map[string]float64{"expensive-route": -25},
-		RunningByRoute:   map[string]int{},
-	}
-	sBase, _ := scoreIntentWithSignals(n, now, "expensive-route", 1, 1, false, ExplorationFocus{}, baseSig)
-	sPen, _ := scoreIntentWithSignals(n, now, "expensive-route", 1, 1, false, ExplorationFocus{}, penalizedSig)
-	if sPen.Components.CostEfficiency != -25 {
-		t.Fatalf("expected CostEfficiency=-25, got %v", sPen.Components.CostEfficiency)
-	}
-	if sPen.Score != sBase.Score-25 {
-		t.Fatalf("expected score drop of 25, base=%v pen=%v", sBase.Score, sPen.Score)
 	}
 }
 

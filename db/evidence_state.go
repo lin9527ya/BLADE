@@ -107,25 +107,31 @@ func (s *ExplorationStore) LinkEvidenceRelationCascade(from int64, rel string, t
 	if err != nil {
 		return out, err
 	}
-	if rel == RelSupersedes {
-		// 旧证据一旦被新证据替代，就不能继续支撑已达成目标；若这是唯一证据，
-		// 同事务内把目标重开，避免“已撤回仍 met”。
-		reopened, err := RecomputeGoalProofTx(tx, s.expID, []int64{to}, "evidence_superseded")
-		if err != nil {
-			return out, err
-		}
-		out.ReopenedGoals = reopened
-	}
+	rootIDs := []int64{to}
 	reason := "premise_contested"
 	if rel == RelSupersedes {
 		reason = "premise_superseded"
+	} else if rel == RelContradicts {
+		// Contradiction is symmetric: both endpoints become contested and their
+		// downstream derived facts/intents must cascade together.
+		rootIDs = []int64{from, to}
 	}
-	parked, impacted, err := s.cascadeInvalidatedIntentsTx(tx, []int64{to}, reason)
+	taintedIDs, parked, impacted, err := s.propagateTaintTx(tx, rootIDs, reason, 8)
 	if err != nil {
 		return out, err
 	}
 	out.ParkedIntents = parked
 	out.ImpactedRunning = impacted
+	if rel == RelSupersedes {
+		// 旧证据一旦被新证据替代，它及其下游受污染证据都不能继续支撑已达成目标；
+		// 若无其它有效证据，同事务内把目标重开，避免“已撤回仍 met”。
+		// contradicts 保持为人工复核的 contested 标志（见 goal_proof_review）。
+		reopened, err := RecomputeGoalProofTx(tx, s.expID, taintedIDs, "evidence_superseded")
+		if err != nil {
+			return out, err
+		}
+		out.ReopenedGoals = reopened
+	}
 	if err := tx.Commit(); err != nil {
 		return out, err
 	}

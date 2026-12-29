@@ -2990,9 +2990,15 @@ type CVEIntentDistribution struct {
 	NonCVEClaimable int
 }
 
-const cveIntentRegexSQL = `(?i)(^cve[-_:/ ]|\bcve-\d{4}-\d+|\b(cnvd|cnnvd)-\d{4}-\d+|\bghsa-[0-9a-z-]{8,}|\blookup_cves\b|\bcve_exploit\b|known[-_ ]?cve|cms[-_ ]?cve|已知漏洞|已知\s*cve|历史\s*(cve|漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
+const (
+	// cveIntentRegexGo uses Go RE2 word boundaries (\b).
+	cveIntentRegexGo = `(?i)(^cve[-_:/ ]|\bcve-\d{4}-\d+|\b(cnvd|cnnvd)-\d{4}-\d+|\bghsa-[0-9a-z-]{8,}|\blookup_cves\b|\bcve_exploit\b|known[-_ ]?cve|cms[-_ ]?cve|已知漏洞|已知\s*cve|历史\s*(cve|漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
+	// cveIntentRegexPG uses PostgreSQL ARE word boundaries (\y); in PostgreSQL
+	// regex syntax \b matches backspace (0x08), NOT a word boundary.
+	cveIntentRegexPG = `(?i)(^cve[-_:/ ]|\ycve-\d{4}-\d+|\y(cnvd|cnnvd)-\d{4}-\d+|\yghsa-[0-9a-z-]{8,}|\ylookup_cves\y|\ycve_exploit\y|known[-_ ]?cve|cms[-_ ]?cve|已知漏洞|已知\s*cve|历史\s*(cve|漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
+)
 
-var knownCVEIntentRe = regexp.MustCompile(cveIntentRegexSQL)
+var knownCVEIntentRe = regexp.MustCompile(cveIntentRegexGo)
 
 // IsKnownCVEText reports whether an intent's route/mechanism/summary describes
 // a known-CVE / historical public component-advisory verification task rather
@@ -3065,7 +3071,7 @@ SELECT COUNT(*)::int AS total,
        COUNT(*) FILTER (WHERE NOT is_cve AND state IN ('open','running','paused'))::int AS non_cve_live,
        COUNT(*) FILTER (WHERE NOT is_cve AND state='running')::int AS non_cve_running,
        COUNT(*) FILTER (WHERE NOT is_cve AND is_claimable)::int AS non_cve_claimable
-FROM intents`, s.expID, cveIntentRegexSQL).Scan(
+FROM intents`, s.expID, cveIntentRegexPG).Scan(
 		&out.Total, &out.Live,
 		&out.CVETotal, &out.CVELive, &out.CVERunning, &out.CVEClaimable,
 		&out.NonCVELive, &out.NonCVERunning, &out.NonCVEClaimable,
@@ -5290,17 +5296,17 @@ SET state='dismissed', payload = payload || $1::jsonb, content_version=content_v
 WHERE id=$2 AND exploration_id=$3`, string(meta), id, s.expID); err != nil {
 			return out, err
 		}
-		reopened, err := RecomputeGoalProofTx(tx, s.expID, []int64{id}, "human_veto")
-		if err != nil {
-			return out, err
-		}
-		out.ReopenedGoals = reopened
-		parked, impacted, err := s.cascadeInvalidatedIntentsTx(tx, []int64{id}, "premise_vetoed")
+		taintedIDs, parked, impacted, err := s.propagateTaintTx(tx, []int64{id}, "premise_vetoed", 8)
 		if err != nil {
 			return out, err
 		}
 		out.ParkedIntents = parked
 		out.ImpactedRunning = impacted
+		reopened, err := RecomputeGoalProofTx(tx, s.expID, taintedIDs, "human_veto")
+		if err != nil {
+			return out, err
+		}
+		out.ReopenedGoals = reopened
 	default:
 		return out, fmt.Errorf("Veto 仅支持 fact 或 hypothesis 节点（当前为 %s）", kind)
 	}

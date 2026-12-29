@@ -132,6 +132,7 @@ export function GraphTab({ taskId }: { taskId: string }) {
     (health.intents_total > 0 ||
       health.ks_leads_total > 0 ||
       health.dead_ends_total > 0 ||
+      health.hypotheses_open > 0 ||
       health.active_human_hints > 0 ||
       health.active_system_hints > 0);
   const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
@@ -160,6 +161,11 @@ export function GraphTab({ taskId }: { taskId: string }) {
           <span>
             Dead-End <b className="tabular-nums">{health.dead_ends_total}</b>
           </span>
+          {health.hypotheses_open > 0 && (
+            <span>
+              待验证假设 <b className="tabular-nums">{health.hypotheses_open}</b>
+            </span>
+          )}
           {(health.dedup_merged_total ?? 0) > 0 && (
             <span>
               去重归并 <b className="tabular-nums">{health.dedup_merged_total}</b>

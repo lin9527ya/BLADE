@@ -572,6 +572,13 @@ func scopeValue(r db.TaskScope) string {
 	return ""
 }
 
+// TargetInScope reports whether one target (hostname, IP, or CIDR) is covered
+// by the task's usable scope rows (Domain / Net / Value). Shared SSOT used by
+// both Interceptor and Guard's taint_guard ScopeChecker.
+func TargetInScope(rows []db.TaskScope, target string) bool {
+	return targetInScope(usableScope(rows), target)
+}
+
 // targetInScope reports whether one target is covered by the usable scope rows:
 // domain/subdomain suffix match, ip equality, cidr containment (a cidr TARGET
 // must sit fully inside a scope cidr), keyword substring.

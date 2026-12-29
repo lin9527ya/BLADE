@@ -67,14 +67,48 @@ func TestGoalCapabilityProgressIgnoresInfo(t *testing.T) {
 }
 
 func TestCapabilityGoalDetectionExcludesCleanupPostSteps(t *testing.T) {
-	for _, text := range []string{"拿到 RCE 并执行 id/whoami", "获取服务器权限"} {
+	for _, text := range []string{"拿到 RCE 并执行 id/whoami", "获取服务器权限", "劫持 cookie 接管管理员账号"} {
 		if !GoalRequiresCapabilityEvidence(text) {
 			t.Fatalf("%q should require capability evidence", text)
 		}
 	}
-	for _, text := range []string{"获取权限后的清理痕迹", "确认是否存在上传点"} {
+	for _, text := range []string{"获取权限后的清理痕迹", "确认是否存在上传点", "检查登录接口 cookie 属性与 session 配置"} {
 		if GoalRequiresCapabilityEvidence(text) {
 			t.Fatalf("%q should not require capability evidence", text)
 		}
+	}
+}
+
+func TestMediumConfirmedFindingProvesGeneralImpactGoalButNotRCEGoal(t *testing.T) {
+	d, s := intentLeaseFixture(t)
+	idorGoal, err := s.AddGoal(map[string]any{"text": "越权访问其他用户敏感数据"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rceGoal, err := s.AddGoal(map[string]any{"text": "拿到 RCE 并执行 id/whoami"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	medFinding, err := s.AddNode(KindFinding, map[string]any{
+		"summary":   "订单接口中危越权",
+		"vulnclass": "idor",
+		"severity":  "medium",
+	}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taskID int64
+	if err := d.QueryRow(`SELECT id FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO findings(task_id,exploration_id,node_id,vulnclass,name,severity,summary,evidence,status,confidence)
+VALUES($1,$2,$3,'idor','订单越权','medium','订单越权','HTTP 200 user2 order','confirmed','high')`, taskID, s.expID, medFinding); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProveGoal(idorGoal, medFinding, "已实证中危越权读取他人数据"); err != nil {
+		t.Fatalf("medium confirmed finding should prove non-RCE impact goal, got err=%v", err)
+	}
+	if _, err := s.ProveGoal(rceGoal, medFinding, "尝试用中危越权证明 RCE"); err == nil {
+		t.Fatalf("medium finding must still be rejected for explicit RCE goal")
 	}
 }

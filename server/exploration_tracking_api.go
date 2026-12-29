@@ -9,15 +9,25 @@ import (
 	"github.com/lin9527ya/blade/db"
 )
 
+type taskSchedulingCVEStats struct {
+	CVERunning        int  `json:"cve_running"`
+	CVECap            int  `json:"cve_cap"`
+	AuxCap            int  `json:"aux_cap"`
+	ValidationRunning int  `json:"validation_running"`
+	NonCVEClaimable   int  `json:"non_cve_claimable"`
+	FailOpen          bool `json:"fail_open"`
+}
+
 type taskSchedulingReport struct {
 	*db.SchedulingReport
-	DispatchMode        string               `json:"dispatch_mode"`
-	GateReason          string               `json:"gate_reason,omitempty"`
-	WorkerSlots         int                  `json:"worker_slots"`
-	ActiveWorks         int                  `json:"active_works"`
-	ContinuationIDs     []int64              `json:"continuation_ids,omitempty"`
-	ExplorationFocus    *db.ExplorationFocus `json:"exploration_focus,omitempty"`
-	DeferredParkedTotal int                  `json:"deferred_parked_total,omitempty"`
+	DispatchMode        string                  `json:"dispatch_mode"`
+	GateReason          string                  `json:"gate_reason,omitempty"`
+	WorkerSlots         int                     `json:"worker_slots"`
+	ActiveWorks         int                     `json:"active_works"`
+	ContinuationIDs     []int64                 `json:"continuation_ids,omitempty"`
+	ExplorationFocus    *db.ExplorationFocus    `json:"exploration_focus,omitempty"`
+	DeferredParkedTotal int                     `json:"deferred_parked_total,omitempty"`
+	CVEStats            *taskSchedulingCVEStats `json:"cve_stats,omitempty"`
 }
 
 func (s *Server) taskScheduling(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +69,24 @@ func (s *Server) taskScheduling(w http.ResponseWriter, r *http.Request) {
 	}
 	if parked, perr := t.Store.CountDeferredParkedIntents(); perr == nil && parked > 0 {
 		out.DeferredParkedTotal = parked
+	}
+	validationRunning := 0
+	if snap, serr := t.Store.IntentDispatchSnapshot(); serr == nil {
+		validationRunning = snap.ValidationRunning
+	}
+	if cs, cerr := t.Store.CVEIntentStats(); cerr == nil {
+		slots := out.WorkerSlots
+		if slots <= 0 {
+			slots = s.engine.taskConcurrencyLimit(t)
+		}
+		out.CVEStats = &taskSchedulingCVEStats{
+			CVERunning:        cs.CVERunning,
+			CVECap:            cveDispatchCap(slots, cs.NonCVEClaimable),
+			AuxCap:            combinedAuxDispatchCap(slots, cs.NonCVEClaimable),
+			ValidationRunning: validationRunning,
+			NonCVEClaimable:   cs.NonCVEClaimable,
+			FailOpen:          cs.NonCVEClaimable <= 0,
+		}
 	}
 	state := t.lifecycleSnapshot()
 	switch {
@@ -109,6 +137,12 @@ func (s *Server) taskScheduling(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if out.WorkerSlots > 0 && out.ActiveWorks >= out.WorkerSlots {
 			row.WaitReasons = append(row.WaitReasons, "worker_slots_busy")
+		} else if out.CVEStats != nil && !out.CVEStats.FailOpen && row.State == "open" && db.IsKnownCVEText(row.Route, "", row.Summary) {
+			if out.CVEStats.CVERunning >= out.CVEStats.CVECap {
+				row.WaitReasons = append(row.WaitReasons, "known_cve_cap")
+			} else if out.CVEStats.ValidationRunning+out.CVEStats.CVERunning >= out.CVEStats.AuxCap {
+				row.WaitReasons = append(row.WaitReasons, "combined_aux_cap")
+			}
 		}
 	}
 	writeJSONETag(w, r, 200, out)

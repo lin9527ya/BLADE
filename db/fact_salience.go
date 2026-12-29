@@ -45,11 +45,11 @@ func (s *ExplorationStore) ListSalientUnconsumedFacts(limit int) ([]SalientFact,
          COALESCE(n.payload->>'confidence','') AS confidence,
          COALESCE(n.origin,'') AS origin,
          COALESCE(n.payload->'enables','[]'::jsonb) AS enables_json,
-         COALESCE((n.payload->>'pinned')::boolean, false) AS pinned,
+         COALESCE(n.payload->'pinned' = 'true'::jsonb, false) AS pinned,
          CASE WHEN jsonb_typeof(n.payload->'leads') = 'array'
               THEN jsonb_array_length(n.payload->'leads') ELSE 0 END AS lead_count,
          (
-           CASE WHEN COALESCE((n.payload->>'pinned')::boolean, false) THEN 100 ELSE 0 END
+           CASE WHEN (n.payload->'pinned' = 'true'::jsonb) THEN 100 ELSE 0 END
            + CASE WHEN jsonb_typeof(n.payload->'enables') = 'array'
                    AND EXISTS (
                      SELECT 1 FROM jsonb_array_elements_text(n.payload->'enables') ev(v)
@@ -84,7 +84,7 @@ func (s *ExplorationStore) ListSalientUnconsumedFacts(limit int) ([]SalientFact,
         AND i.kind='intent' AND i.state <> 'deleted'
     )
     AND (
-      COALESCE((n.payload->>'pinned')::boolean, false)
+      (n.payload->'pinned' = 'true'::jsonb)
       OR NOT EXISTS (
         SELECT 1 FROM exploration_edges cov
         JOIN exploration_nodes d ON d.id=cov.src_id AND d.exploration_id=cov.exploration_id

@@ -599,6 +599,13 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// 只为写进一个 nil Capture 而整份读一遍是纯浪费。capt 为 nil 即未录制。
 	capt := llmrec.CaptureFrom(req.Context())
 	surface := llmrec.SurfaceFrom(req.Context())
+	if images, ok := req.Context().Value(manualImagesKey{}).(manualImages); ok {
+		adapted, e := addManualImages(req, images)
+		if e != nil {
+			return nil, e
+		}
+		req = adapted
+	}
 	reqBody := requestBodySnapshot(req)
 	if capt != nil || surface != nil {
 		capt.SetRequest(reqBody)
@@ -608,16 +615,15 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 
 	guard := DefaultPrefixGuard()
-	guardCall := guard.InspectRequest(req, reqBody)
-	traceCache := traceModelRequestWithBody(req, reqBody)
-	hint := RetryHintFrom(req.Context())
-	if images, ok := req.Context().Value(manualImagesKey{}).(manualImages); ok {
-		adapted, e := addManualImages(req, images)
-		if e != nil {
-			return nil, e
+	var guardCall *PrefixGuardCall
+	var traceCache uint64
+	if strings.TrimSpace(reqBody) != "" {
+		if sig, sigErr := requestCacheSignature(reqBody); sigErr == nil {
+			guardCall = guard.inspectRequestWithSignature(req, sig)
+			traceCache = traceModelRequestWithSignature(req, sig)
 		}
-		req = adapted
 	}
+	hint := RetryHintFrom(req.Context())
 	var lease *PrefixLease
 	if guardCall != nil && !guardCall.SkipPacer {
 		var paceErr error

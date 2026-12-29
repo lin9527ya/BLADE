@@ -5,10 +5,9 @@ import (
 	"testing"
 )
 
-// TestBackfillGoalLinkVerifiedStampsLegacyIntents: legacy intents predate the
-// host check, so without a backfill they all keep the +2 goal tier for free.
-// The backfill must stamp the same verdict the creation-time check would give,
-// and must be idempotent.
+// TestBackfillGoalLinkVerifiedStampsLegacyIntents: legacy intents carrying a
+// valid goal_id without goal_link_verified are stamped true (aligned with the
+// autonomous divergent exploration policy), while invalid goal_ids get false.
 func TestBackfillGoalLinkVerifiedStampsLegacyIntents(t *testing.T) {
 	_, s := intentLeaseFixture(t)
 	goal, err := s.AddGoal(map[string]any{"text": "拿下后台"}, "planner")
@@ -22,21 +21,15 @@ func TestBackfillGoalLinkVerifiedStampsLegacyIntents(t *testing.T) {
 	if err := s.Link(goal, RelSpawns, branch); err != nil {
 		t.Fatal(err)
 	}
-	branchFact, err := s.AddFactGraph(map[string]any{"summary": "分支事实"}, "worker", nil, branch, nil)
+	// Legacy divergent intent bound to a real goal: stamped true.
+	divergent, err := s.AddIntent(map[string]any{"summary": "legacy 发散假设", "goal_id": goal}, 5, nil, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Legacy verified: linked through a branch fact, no flag yet.
-	linked, err := s.AddIntent(map[string]any{"summary": "legacy 已验证", "goal_id": goal}, 5, nil, "planner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Link(branchFact, RelYields, linked); err != nil {
-		t.Fatal(err)
-	}
-	// Legacy unverified: carries goal_id but nothing connects it.
-	loose, err := s.AddIntent(map[string]any{"summary": "legacy 贴标签", "goal_id": goal}, 5, nil, "planner")
-	if err != nil {
+	// Legacy intent pointing at a nonexistent goal (inserted raw as a pre-validation row): stamped false.
+	var orphan int64
+	if err := s.db.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
+VALUES($1,'intent','{"schema_version":1,"summary":"无效目标","goal_id":99999999}'::jsonb,5,'open','planner') RETURNING id`, s.expID).Scan(&orphan); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.BackfillGoalLinkVerified(t.Context())
@@ -46,7 +39,7 @@ func TestBackfillGoalLinkVerifiedStampsLegacyIntents(t *testing.T) {
 	for _, tc := range []struct {
 		id   int64
 		want string
-	}{{linked, "true"}, {loose, "false"}} {
+	}{{divergent, "true"}, {orphan, "false"}} {
 		var v string
 		if err := s.db.QueryRow(`SELECT COALESCE(payload->>'goal_link_verified','') FROM exploration_nodes WHERE id=$1`, tc.id).Scan(&v); err != nil {
 			t.Fatal(err)
@@ -61,9 +54,9 @@ func TestBackfillGoalLinkVerifiedStampsLegacyIntents(t *testing.T) {
 	}
 }
 
-// The backfill also re-evaluates stored flags: rows stamped true by the old
-// root-asset overlap rule must be revoked once root assets no longer count.
-func TestBackfillGoalLinkVerifiedRevokesRootAssetOverlap(t *testing.T) {
+// TestBackfillGoalLinkVerifiedPreservesDivergentTrue ensures restarts never
+// downgrade goal_link_verified=true on divergent open-goal hypotheses.
+func TestBackfillGoalLinkVerifiedPreservesDivergentTrue(t *testing.T) {
 	d, s := intentLeaseFixture(t)
 	var taskID int64
 	if err := d.QueryRow(`SELECT id FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&taskID); err != nil {
@@ -74,8 +67,6 @@ func TestBackfillGoalLinkVerifiedRevokesRootAssetOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Multi-asset task (has a distinct subdomain leaf): bare root-domain overlap
-	// must be revoked on backfill.
 	if _, err := assets.UpsertSubdomain(UpsertSubdomainReq{Domain: "api.stale-link.example.test", TaskID: taskID}); err != nil {
 		t.Fatal(err)
 	}
@@ -90,26 +81,22 @@ func TestBackfillGoalLinkVerifiedRevokesRootAssetOverlap(t *testing.T) {
 	if err := s.Link(goal, RelSpawns, branch); err != nil {
 		t.Fatal(err)
 	}
-	// Legacy row stamped true by the old root-asset overlap rule.
-	legacy, err := s.AddIntentGraph(map[string]any{
-		"summary": "离线审计挂根资产", "goal_id": goal, "goal_link_verified": true,
+	divergent, err := s.AddIntentGraph(map[string]any{
+		"summary": "发散假设挂根资产", "goal_id": goal, "goal_link_verified": true,
 	}, 5, []int64{rootID}, "planner", []IntentEdge{{From: goal, Rel: RelSpawns}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.BackfillGoalLinkVerified(t.Context())
-	if err != nil || n != 1 {
-		t.Fatalf("backfill should revise the stale true flag: n=%d err=%v", n, err)
+	if err != nil || n != 0 {
+		t.Fatalf("backfill must not downgrade existing true flag: n=%d err=%v", n, err)
 	}
 	var v string
-	if err := s.db.QueryRow(`SELECT COALESCE(payload->>'goal_link_verified','') FROM exploration_nodes WHERE id=$1`, legacy).Scan(&v); err != nil {
+	if err := s.db.QueryRow(`SELECT COALESCE(payload->>'goal_link_verified','') FROM exploration_nodes WHERE id=$1`, divergent).Scan(&v); err != nil {
 		t.Fatal(err)
 	}
-	if v != "false" {
-		t.Fatalf("goal_link_verified=%q want false after root-asset overlap revocation", v)
-	}
-	if n, err := s.BackfillGoalLinkVerified(t.Context()); err != nil || n != 0 {
-		t.Fatalf("second backfill should be a no-op: n=%d err=%v", n, err)
+	if v != "true" {
+		t.Fatalf("goal_link_verified=%q want true preserved across restart", v)
 	}
 }
 

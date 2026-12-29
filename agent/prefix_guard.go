@@ -266,6 +266,15 @@ func (g *PrefixGuard) InspectRequest(req *http.Request, body string) *PrefixGuar
 	if err != nil {
 		return nil
 	}
+	return g.inspectRequestWithSignature(req, sig)
+}
+
+// inspectRequestWithSignature reuses an already-parsed cacheSignature so the
+// hot transport path unmarshals the outgoing LLM request body at most once.
+func (g *PrefixGuard) inspectRequestWithSignature(req *http.Request, sig cacheSignature) *PrefixGuardCall {
+	if g == nil || req == nil {
+		return nil
+	}
 	g.inspectedTotal.Add(1)
 
 	sid := transcript.SessionIDFrom(req.Context())

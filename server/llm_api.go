@@ -32,14 +32,19 @@ func (s *Server) agentMaxTurns(key string) int {
 }
 
 // agentRunSeconds returns the configured wall-clock run budget (seconds) for an
-// agent key (0 = unlimited; 1200 fallback when no DB or no row, matching schema).
+// agent key (0 = unlimited; worker/pentest fallback to 0 so deep chains aren't
+// artificially cut off at 20m, while planner/other roles fallback to 1200s).
 func (s *Server) agentRunSeconds(key string) int {
+	fallback := 1200
+	if key == "worker" || key == "pentest" {
+		fallback = 0
+	}
 	if s.m.pg == nil {
-		return 1200
+		return fallback
 	}
 	a, err := s.agentRow(key)
 	if err != nil || a == nil {
-		return 1200
+		return fallback
 	}
 	return a.RunSecs
 }

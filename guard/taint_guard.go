@@ -125,6 +125,18 @@ func checkHoneytokenEgress(toolName string, input []byte, inScopeFn func(host st
 	raw := string(input)
 	cmd := extractCommandFromToolInput(toolName, input)
 	hasCred := cloudCredIndicatorRe.MatchString(raw)
+	// Structured HTTP tools resolve session headers/cookies or credential/asset
+	// secrets AFTER PreToolUse, so carrying a session/credential handle must also
+	// count as credential-bearing for out-of-scope cloud/IdP replay gating.
+	if !hasCred && (toolName == "http_request" || toolName == "session_login") {
+		var m map[string]any
+		if json.Unmarshal(input, &m) == nil {
+			if strings.TrimSpace(stringField(m, "session")) != "" ||
+				m["credential_id"] != nil || m["asset_id"] != nil {
+				hasCred = true
+			}
+		}
+	}
 
 	// Explicit AWS/GCP/Azure CLI calls with credentials (even when no explicit URL is in argv)
 	if cmd != "" && cloudCLICmdRe.MatchString(cmd) && hasCred {

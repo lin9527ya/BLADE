@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,6 +67,20 @@ func newDefaultKnowledgeSourceRunner() *KnowledgeSourceRunner {
 		},
 		lastRuns: map[string]time.Time{},
 	}
+}
+
+func (r *KnowledgeSourceRunner) ForgetTask(taskID string) {
+	if r == nil || taskID == "" {
+		return
+	}
+	prefix := taskID + "|"
+	r.mu.Lock()
+	for k := range r.lastRuns {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.lastRuns, k)
+		}
+	}
+	r.mu.Unlock()
 }
 
 func (r *KnowledgeSourceRunner) Dispatch(ctx context.Context, kind KnowledgeEventKind, env KnowledgeSourceEnv) int {

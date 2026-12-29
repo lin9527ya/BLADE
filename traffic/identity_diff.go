@@ -129,24 +129,38 @@ func (t *Traffic) CrossIdentityDiffLeads(hosts []string, limit int) ([]IdentityD
 		limit = 20
 	}
 	allowedHosts := map[string]bool{}
+	hostList := make([]string, 0, len(hosts))
 	for _, h := range hosts {
 		h = strings.ToLower(strings.TrimSpace(h))
-		if h != "" {
+		if h != "" && !allowedHosts[h] {
 			allowedHosts[h] = true
+			hostList = append(hostList, h)
 		}
 	}
-	if len(allowedHosts) == 0 {
+	if len(hostList) == 0 {
 		return nil, nil
 	}
+	sort.Strings(hostList)
 
 	const scanCap = 1200
+	placeholders := make([]string, len(hostList))
+	args := make([]any, 0, len(hostList)+1)
+	for i, h := range hostList {
+		placeholders[i] = "?"
+		args = append(args, h)
+	}
+	args = append(args, scanCap)
 	rows, err := t.db.Query(`SELECT e.id, COALESCE(e.host,''), COALESCE(e.method,''),
-       COALESCE(NULLIF(e.url_template,''), COALESCE(e.path,'')),
+       COALESCE(NULLIF(e.url_template,''), COALESCE(e.url,'')),
        COALESCE(e.status,0), COALESCE(e.content_type,''), COALESCE(e.resp_len,0),
-       COALESCE(b.req_head,''), COALESCE(b.resp_body, x'')
+       COALESCE(b.req_head,''),
+       CASE WHEN e.status = 200 AND lower(COALESCE(e.content_type,'')) LIKE '%json%' AND COALESCE(e.resp_len,0) BETWEEN 16 AND 131072
+            THEN COALESCE(b.resp_body, x'') ELSE x'' END
 FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id
 WHERE COALESCE(e.is_noise,0)=0
-ORDER BY e.ts DESC LIMIT ?`, scanCap)
+  AND lower(e.host) IN (`+strings.Join(placeholders, ",")+`)
+  AND (e.status IN (401, 403) OR (e.status = 200 AND COALESCE(e.resp_len,0) >= 16))
+ORDER BY e.ts DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

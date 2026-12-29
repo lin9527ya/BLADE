@@ -154,7 +154,7 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION blackboard_flush() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE e BIGINT; r RECORD; v BIGINT; ep TEXT; g BIGINT; base BIGINT; n BIGINT;
+DECLARE e BIGINT; v BIGINT; ep TEXT; g BIGINT; base BIGINT;
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM blackboard_outbox WHERE transaction_id=txid_current()) THEN RETURN NULL; END IF;
  -- All tasks in one transaction take version locks in the same order, after business locks.
@@ -162,56 +162,55 @@ BEGIN
    INSERT INTO blackboard_versions(exploration_id) VALUES(e) ON CONFLICT DO NOTHING;
    PERFORM 1 FROM blackboard_versions WHERE exploration_id=e FOR UPDATE;
  END LOOP;
- -- Coalesce every object touched in this transaction into one published event:
- -- repeated UPDATEs of the same node no longer flood the change feed or push the
- -- version forward once per row. A create+delete pair inside one transaction has
- -- no net effect and publishes nothing.
+ -- Coalesce every object touched in this transaction in one set-based pass
+ -- (no per-row PL/pgSQL loop or correlated subquery) to minimize version lock hold time.
  FOR e IN SELECT DISTINCT exploration_id FROM blackboard_outbox WHERE transaction_id=txid_current() ORDER BY exploration_id LOOP
    SELECT count(*) INTO g FROM (
-     SELECT o.entity, o.object_key,
-       (array_agg(o.operation ORDER BY o.id))[1] AS first_op,
-       (array_agg(o.operation ORDER BY o.id DESC))[1] AS last_op
+     SELECT o.entity, o.object_key
      FROM blackboard_outbox o
      WHERE o.transaction_id=txid_current() AND o.exploration_id=e
      GROUP BY o.entity, o.object_key
-   ) c WHERE NOT (c.first_op='insert' AND c.last_op='delete');
+     HAVING NOT ((array_agg(o.operation ORDER BY o.id))[1]='insert' AND (array_agg(o.operation ORDER BY o.id DESC))[1]='delete')
+   ) c;
    IF g=0 THEN CONTINUE; END IF;
    UPDATE blackboard_versions SET revision=revision+1, event_seq=event_seq+g WHERE exploration_id=e RETURNING revision, event_seq-g, epoch INTO v, base, ep;
-   n=0;
-   FOR r IN
-     SELECT s.entity, s.object_key,
-       CASE WHEN s.last_op='delete' THEN 'delete' WHEN s.first_op='insert' THEN 'insert' ELSE s.last_op END AS operation,
-       s.node_id, s.src_id, s.dst_id, s.relation, s.old_state, s.new_state, s.content_version,
-       COALESCE((SELECT array_agg(DISTINCT u.fld ORDER BY u.fld)
-                 FROM blackboard_outbox o2, LATERAL unnest(o2.changed_fields) AS u(fld)
-                 WHERE o2.transaction_id=txid_current() AND o2.exploration_id=e
-                   AND o2.entity=s.entity AND o2.object_key=s.object_key), '{}') AS changed_fields,
-       s.operation_id, s.reason_code, s.semantic_diff
-     FROM (
-       SELECT o.entity, o.object_key, min(o.id) AS first_id,
-         (array_agg(o.operation ORDER BY o.id))[1] AS first_op,
-         (array_agg(o.operation ORDER BY o.id DESC))[1] AS last_op,
-         (array_agg(o.node_id ORDER BY o.id DESC) FILTER (WHERE o.node_id IS NOT NULL))[1] AS node_id,
-         (array_agg(o.src_id ORDER BY o.id DESC) FILTER (WHERE o.src_id IS NOT NULL))[1] AS src_id,
-         (array_agg(o.dst_id ORDER BY o.id DESC) FILTER (WHERE o.dst_id IS NOT NULL))[1] AS dst_id,
-         (array_agg(o.relation ORDER BY o.id DESC) FILTER (WHERE o.relation IS NOT NULL))[1] AS relation,
-         (array_agg(o.old_state ORDER BY o.id))[1] AS old_state,
-         (array_agg(o.new_state ORDER BY o.id DESC))[1] AS new_state,
-         (array_agg(o.content_version ORDER BY o.id DESC) FILTER (WHERE o.content_version IS NOT NULL))[1] AS content_version,
-         (array_agg(o.operation_id ORDER BY o.id DESC) FILTER (WHERE o.operation_id IS NOT NULL))[1] AS operation_id,
-         (array_agg(o.reason_code ORDER BY o.id DESC) FILTER (WHERE o.reason_code IS NOT NULL))[1] AS reason_code,
-         COALESCE(blackboard_merge_semantic_diff(array_agg(o.semantic_diff ORDER BY o.id)), '{}'::jsonb) AS semantic_diff
-       FROM blackboard_outbox o
-       WHERE o.transaction_id=txid_current() AND o.exploration_id=e
-       GROUP BY o.entity, o.object_key
-     ) s
-     WHERE NOT (s.first_op='insert' AND s.last_op='delete')
-     ORDER BY s.first_id
-   LOOP
-     n = n + 1;
-     INSERT INTO blackboard_events(exploration_id,seq,epoch,revision,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code,semantic_diff)
-     VALUES(e,base+n,ep,v,r.entity,r.object_key,r.operation,r.node_id,r.src_id,r.dst_id,r.relation,r.old_state,r.new_state,r.content_version,r.changed_fields,r.operation_id,r.reason_code,r.semantic_diff);
-   END LOOP;
+   INSERT INTO blackboard_events(exploration_id,seq,epoch,revision,entity,object_key,operation,node_id,src_id,dst_id,relation,old_state,new_state,content_version,changed_fields,operation_id,reason_code,semantic_diff)
+   WITH raw AS (
+     SELECT * FROM blackboard_outbox
+     WHERE transaction_id=txid_current() AND exploration_id=e
+   ),
+   fields_agg AS (
+     SELECT r.entity, r.object_key, array_agg(DISTINCT u.fld ORDER BY u.fld) AS changed_fields
+     FROM raw r, LATERAL unnest(r.changed_fields) AS u(fld)
+     GROUP BY r.entity, r.object_key
+   ),
+   coalesced AS (
+     SELECT r.entity, r.object_key, min(r.id) AS first_id,
+       (array_agg(r.operation ORDER BY r.id))[1] AS first_op,
+       (array_agg(r.operation ORDER BY r.id DESC))[1] AS last_op,
+       (array_agg(r.node_id ORDER BY r.id DESC) FILTER (WHERE r.node_id IS NOT NULL))[1] AS node_id,
+       (array_agg(r.src_id ORDER BY r.id DESC) FILTER (WHERE r.src_id IS NOT NULL))[1] AS src_id,
+       (array_agg(r.dst_id ORDER BY r.id DESC) FILTER (WHERE r.dst_id IS NOT NULL))[1] AS dst_id,
+       (array_agg(r.relation ORDER BY r.id DESC) FILTER (WHERE r.relation IS NOT NULL))[1] AS relation,
+       (array_agg(r.old_state ORDER BY r.id))[1] AS old_state,
+       (array_agg(r.new_state ORDER BY r.id DESC))[1] AS new_state,
+       (array_agg(r.content_version ORDER BY r.id DESC) FILTER (WHERE r.content_version IS NOT NULL))[1] AS content_version,
+       (array_agg(r.operation_id ORDER BY r.id DESC) FILTER (WHERE r.operation_id IS NOT NULL))[1] AS operation_id,
+       (array_agg(r.reason_code ORDER BY r.id DESC) FILTER (WHERE r.reason_code IS NOT NULL))[1] AS reason_code,
+       COALESCE(blackboard_merge_semantic_diff(array_agg(r.semantic_diff ORDER BY r.id)), '{}'::jsonb) AS semantic_diff
+     FROM raw r
+     GROUP BY r.entity, r.object_key
+   )
+   SELECT e, base + row_number() OVER (ORDER BY s.first_id), ep, v,
+     s.entity, s.object_key,
+     CASE WHEN s.last_op='delete' THEN 'delete' WHEN s.first_op='insert' THEN 'insert' ELSE s.last_op END,
+     s.node_id, s.src_id, s.dst_id, s.relation, s.old_state, s.new_state, s.content_version,
+     COALESCE(f.changed_fields, '{}'::text[]),
+     s.operation_id, s.reason_code, s.semantic_diff
+   FROM coalesced s
+   LEFT JOIN fields_agg f ON f.entity=s.entity AND f.object_key=s.object_key
+   WHERE NOT (s.first_op='insert' AND s.last_op='delete')
+   ORDER BY s.first_id;
  END LOOP;
  DELETE FROM blackboard_outbox WHERE transaction_id=txid_current();
  PERFORM set_config('blade.graph_tx_sealed','on',true);
@@ -224,7 +223,54 @@ DO $$ DECLARE t TEXT; BEGIN
      EXECUTE format('CREATE TRIGGER trg_blackboard_route BEFORE INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION blackboard_route()',t);
    END IF;
  END LOOP;
- FOREACH t IN ARRAY ARRAY['explorations','exploration_nodes','exploration_edges','exploration_anchors','findings','finding_traffic_bindings','completion_waivers','task_constraints'] LOOP
+ -- Hot tables (exploration_nodes, findings) use split INSERT/DELETE + guarded UPDATE WHEN triggers
+ -- so heartbeats, lease renewals, cold_since_round, and report_patrol_at never invoke to_jsonb().
+ DROP TRIGGER IF EXISTS trg_blackboard_capture ON exploration_nodes;
+ DROP TRIGGER IF EXISTS trg_blackboard_capture_insdel ON exploration_nodes;
+ DROP TRIGGER IF EXISTS trg_blackboard_capture_upd ON exploration_nodes;
+ CREATE TRIGGER trg_blackboard_capture_insdel
+   AFTER INSERT OR DELETE ON exploration_nodes
+   FOR EACH ROW EXECUTE FUNCTION blackboard_capture();
+ CREATE TRIGGER trg_blackboard_capture_upd
+   AFTER UPDATE ON exploration_nodes
+   FOR EACH ROW WHEN (
+     OLD.payload IS DISTINCT FROM NEW.payload OR
+     OLD.state IS DISTINCT FROM NEW.state OR
+     OLD.priority IS DISTINCT FROM NEW.priority OR
+     OLD.owner IS DISTINCT FROM NEW.owner OR
+     OLD.semantic_outcome IS DISTINCT FROM NEW.semantic_outcome OR
+     OLD.semantic_note IS DISTINCT FROM NEW.semantic_note OR
+     OLD.delete_reason IS DISTINCT FROM NEW.delete_reason OR
+     OLD.content_version IS DISTINCT FROM NEW.content_version OR
+     OLD.logical_session_id IS DISTINCT FROM NEW.logical_session_id OR
+     OLD.execution_generation IS DISTINCT FROM NEW.execution_generation OR
+     OLD.exploration_id IS DISTINCT FROM NEW.exploration_id
+   ) EXECUTE FUNCTION blackboard_capture();
+
+ DROP TRIGGER IF EXISTS trg_blackboard_capture ON findings;
+ DROP TRIGGER IF EXISTS trg_blackboard_capture_insdel ON findings;
+ DROP TRIGGER IF EXISTS trg_blackboard_capture_upd ON findings;
+ CREATE TRIGGER trg_blackboard_capture_insdel
+   AFTER INSERT OR DELETE ON findings
+   FOR EACH ROW EXECUTE FUNCTION blackboard_capture();
+ CREATE TRIGGER trg_blackboard_capture_upd
+   AFTER UPDATE ON findings
+   FOR EACH ROW WHEN (
+     OLD.status IS DISTINCT FROM NEW.status OR
+     OLD.severity IS DISTINCT FROM NEW.severity OR
+     OLD.confidence IS DISTINCT FROM NEW.confidence OR
+     OLD.evidence_version IS DISTINCT FROM NEW.evidence_version OR
+     OLD.report_evidence_version IS DISTINCT FROM NEW.report_evidence_version OR
+     OLD.node_id IS DISTINCT FROM NEW.node_id OR
+     OLD.exploration_id IS DISTINCT FROM NEW.exploration_id OR
+     OLD.asset_ids IS DISTINCT FROM NEW.asset_ids OR
+     OLD.name IS DISTINCT FROM NEW.name OR
+     OLD.summary IS DISTINCT FROM NEW.summary OR
+     OLD.evidence IS DISTINCT FROM NEW.evidence OR
+     OLD.report IS DISTINCT FROM NEW.report
+   ) EXECUTE FUNCTION blackboard_capture();
+
+ FOREACH t IN ARRAY ARRAY['explorations','exploration_edges','exploration_anchors','finding_traffic_bindings','completion_waivers','task_constraints'] LOOP
    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='trg_blackboard_capture' AND tgrelid=t::regclass) THEN
      EXECUTE format('CREATE TRIGGER trg_blackboard_capture AFTER INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION blackboard_capture()',t);
    END IF;
@@ -289,7 +335,7 @@ BEGIN
       WHERE n.exploration_id=exp
       AND ((r->>'type'='fact' AND n.kind='fact') OR (r->>'type'='capability' AND n.kind IN ('fact','foothold','credential')) OR (r->>'type'='credential' AND n.kind='credential'))
       AND ((COALESCE(r->>'node_id','') ~ '^[0-9]+$' AND n.id=(r->>'node_id')::bigint)
-        OR (NOT (r ? 'node_id') AND COALESCE(r->>'key','')<>'' AND (n.payload->'evidence_meta'->>'claim_key'=r->>'key' OR COALESCE(n.payload->'enables','[]'::jsonb) ? (r->>'key'))))
+        OR (NOT (r ? 'node_id') AND COALESCE(r->>'key','')<>'' AND (n.payload->'evidence_meta'->>'claim_key'=r->>'key' OR n.payload->'enables' ? (r->>'key'))))
       AND NOT EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=exp AND ((e.rel='supersedes' AND e.dst_id=n.id) OR (e.rel='contradicts' AND (e.src_id=n.id OR e.dst_id=n.id))))
       AND blackboard_requirement_matches_at(n.payload,n.state,n.kind,r,n.created_at)) INTO ok;
    IF NOT ok THEN issues=issues||jsonb_build_array(jsonb_build_object('index',ordinal,'type',r->>'type','node_id',r->>'node_id','key',r->>'key','reason','missing_stale_unverified_or_contested')); END IF;
@@ -580,3 +626,21 @@ CREATE INDEX IF NOT EXISTS idx_expnodes_dead_ends
   ON exploration_nodes(exploration_id, id DESC)
   WHERE (kind='fact' AND state='confirmed' AND (payload->>'polarity'='negative' OR payload->>'fact_type'='dead_end'))
      OR (kind='finding' AND state='ruled_out');
+
+-- Partial/composite indexes for ScopedWorkerContext & AssetFrontier hot paths.
+CREATE INDEX IF NOT EXISTS idx_expnodes_techniques
+  ON exploration_nodes(exploration_id, id DESC)
+  WHERE kind='fact' AND state='confirmed' AND payload->>'fact_type'='technique';
+
+CREATE INDEX IF NOT EXISTS idx_expnodes_shared_peer_facts
+  ON exploration_nodes(exploration_id, id DESC)
+  WHERE kind='fact' AND state='confirmed' AND payload->'share_with_peers' = 'true'::jsonb;
+
+CREATE INDEX IF NOT EXISTS idx_expanchors_exp_asset
+  ON exploration_anchors(exploration_id, asset_id, node_id);
+
+-- Drop 4 strictly redundant prefix indexes covered by wider composite indexes.
+DROP INDEX IF EXISTS idx_expnodes_part;
+DROP INDEX IF EXISTS idx_expnodes_frontier;
+DROP INDEX IF EXISTS idx_expedges_exp_rel;
+DROP INDEX IF EXISTS idx_findings_node;

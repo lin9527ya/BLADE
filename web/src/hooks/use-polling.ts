@@ -45,23 +45,35 @@ function hidden(): boolean {
  * 不能写成回调里的 `let x`——那会随渲染重置。这类状态请放组件级 useRef。
  */
 export function usePolling(run: PollRun, intervalMs: number, deps: unknown[] = []): void {
-  // 用 ref 转发回调：调用方不必为了稳定引用而包 useCallback。
+  // 用 ref 转发回调与间隔：调用方不必包 useCallback，且 SSE 建连/断开切换间隔
+  // （例如 5s ↔ 30s）或终态停轮询（intervalMs <= 0）时只重排计时器、不双发请求。
   const runRef = useRef(run);
   runRef.current = run;
+  const intervalRef = useRef(intervalMs);
+  intervalRef.current = intervalMs;
+  const rescheduleRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let delay = intervalMs;
+    let delay = intervalRef.current;
     let inFlight = false;
 
     const alive = () => !stopped;
 
-    const once = intervalMs <= 0;
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
 
     const schedule = () => {
-      if (stopped || once || hidden()) return; // 一次性 / 隐藏：都不排期
-      timer = setTimeout(tick, delay);
+      clearTimer();
+      const base = intervalRef.current;
+      if (stopped || base <= 0 || hidden()) return; // 一次性 / 停轮询 / 隐藏：都不排期
+      const waitMs = delay > 0 ? delay : base;
+      timer = setTimeout(tick, waitMs);
     };
 
     const tick = async () => {
@@ -75,14 +87,25 @@ export function usePolling(run: PollRun, intervalMs: number, deps: unknown[] = [
       } finally {
         inFlight = false;
       }
-      delay = nextDelay(intervalMs, delay, ok);
+      const base = intervalRef.current;
+      delay = base <= 0 ? 0 : nextDelay(base, delay > 0 ? delay : base, ok);
       schedule();
     };
 
+    rescheduleRef.current = () => {
+      if (stopped) return;
+      clearTimer();
+      delay = intervalRef.current;
+      if (!inFlight) {
+        schedule();
+      }
+    };
+
     const onVisibility = () => {
-      if (stopped || once || inFlight || hidden()) return;
-      if (timer) clearTimeout(timer);
-      delay = intervalMs; // 回来时先清掉退避状态
+      const base = intervalRef.current;
+      if (stopped || base <= 0 || inFlight || hidden()) return;
+      clearTimer();
+      delay = base; // 回来时先清掉退避状态
       void tick();
     };
 
@@ -92,10 +115,16 @@ export function usePolling(run: PollRun, intervalMs: number, deps: unknown[] = [
     }
     return () => {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      rescheduleRef.current = null;
+      clearTimer();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
     };
-  }, [intervalMs, ...deps]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+
+  useEffect(() => {
+    rescheduleRef.current?.();
+  }, [intervalMs]);
 }

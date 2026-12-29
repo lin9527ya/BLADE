@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/lin9527ya/blade/agent"
+	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/llmrec"
 )
 
@@ -143,6 +145,22 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		"breakthrough":            brk,
 		"tms_premise_invalidated": tms,
 		"total":                   stag + brk + tms,
+	}
+	out["observer_dead_ends"] = observerDeadEndsTotal.Load()
+	out["observer_midrun_checks"] = observerMidRunChecksTotal.Load()
+	out["peer_technique_broadcasts"] = peerTechniqueBroadcastTotal.Load()
+	driftResets, lowYieldResets := agent.PlannerAutoContextResetsSnapshot()
+	out["planner_auto_context_resets"] = map[string]int64{
+		"persistent_drift":    driftResets,
+		"low_yield_reconcile": lowYieldResets,
+		"total":               driftResets + lowYieldResets,
+	}
+	bbFlush := db.BlackboardFlushMetrics()
+	out["blackboard_flush"] = map[string]int64{
+		"commits_total":      int64(bbFlush.CommitsTotal),
+		"slow_commits_total": int64(bbFlush.SlowCommitsTotal),
+		"max_commit_ms":      bbFlush.MaxCommitMS,
+		"avg_commit_ms":      bbFlush.AvgCommitMS,
 	}
 	out["hostile_alerts"] = hostileAlertSnapshot()
 

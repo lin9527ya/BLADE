@@ -22,13 +22,16 @@ const (
 	hintConsumedWindow = 50   // 已采纳历史只回看最近一窗（active 全量，上限即 MaxActiveHints）
 )
 
-// HintDTO is one strategic hint for the task-detail card.
+// HintDTO is one strategic hint or system advisory for the task-detail card.
 type HintDTO struct {
-	ID     string `json:"id"`
-	Text   string `json:"text"`
-	State  string `json:"state"`
-	Origin string `json:"origin,omitempty"`
-	TS     string `json:"ts"`
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	State     string `json:"state"`
+	Origin    string `json:"origin,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Advisory  bool   `json:"advisory,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	TS        string `json:"ts"`
 	// Note 是 planner 采纳/判断不适用时写下的理由（consume_note），只在已采纳时有。
 	Note string `json:"note,omitempty"`
 	// AssetIDs 是这条提示锚定的资产（覆盖缺口一键补测会带上），供界面显示。
@@ -39,6 +42,9 @@ type hintPayload struct {
 	Text        string  `json:"text"`
 	ConsumeNote string  `json:"consume_note"`
 	AssetIDs    []int64 `json:"asset_ids"`
+	Source      string  `json:"source"`
+	Advisory    bool    `json:"advisory"`
+	ExpiresAt   string  `json:"expires_at"`
 }
 
 func parseHintPayload(n *db.Node) hintPayload {
@@ -49,21 +55,29 @@ func parseHintPayload(n *db.Node) hintPayload {
 
 func hintDTO(n *db.Node) HintDTO {
 	p := parseHintPayload(n)
+	src := strings.ToLower(strings.TrimSpace(p.Source))
+	if src == "" {
+		src = db.HintSourceHuman
+	}
+	advisory := p.Advisory || src != db.HintSourceHuman
 	return HintDTO{
-		ID:       i64s(n.ID),
-		Text:     p.Text,
-		State:    n.State,
-		Origin:   n.Origin,
-		TS:       rfc3339(n.CreatedAt),
-		Note:     p.ConsumeNote,
-		AssetIDs: p.AssetIDs,
+		ID:        i64s(n.ID),
+		Text:      p.Text,
+		State:     n.State,
+		Origin:    n.Origin,
+		Source:    src,
+		Advisory:  advisory,
+		ExpiresAt: p.ExpiresAt,
+		TS:        rfc3339(n.CreatedAt),
+		Note:      p.ConsumeNote,
+		AssetIDs:  p.AssetIDs,
 	}
 }
 
-// hintTextConflict reports whether another ACTIVE hint already carries the same
-// text (case-insensitive). excludeID skips the hint being edited/restored.
+// hintTextConflict reports whether another ACTIVE human hint already carries
+// the same text (case-insensitive). excludeID skips the hint being edited/restored.
 func hintTextConflict(t *Task, text string, excludeID int64) (bool, error) {
-	active, err := t.Store.ListByKindState(db.KindHint, db.StateHintActive, db.MaxActiveHints)
+	active, err := t.Store.ListActiveHumanHints(db.MaxActiveHints)
 	if err != nil {
 		return false, err
 	}
@@ -78,10 +92,10 @@ func hintTextConflict(t *Task, text string, excludeID int64) (bool, error) {
 	return false, nil
 }
 
-// hintAtCap reports whether the active window is already full. Restoring a
-// consumed hint grows the window, so it must obey the same cap as adding one.
+// hintAtCap reports whether the active human hint window is already full.
+// System advisories (including expired ones) never count against the operator cap.
 func hintAtCap(t *Task) (bool, error) {
-	n, err := t.Store.CountByKindState(db.KindHint, db.StateHintActive)
+	n, err := t.Store.CountActiveHumanHints()
 	if err != nil {
 		return false, err
 	}
@@ -100,15 +114,21 @@ func cleanAssetIDs(ids []int64) []int64 {
 	return out
 }
 
-// listHints 返回 active（全部，最多 MaxActiveHints）+ 最近一窗 consumed。
-// consumed 也返回而不是藏起来：操作者需要看到"这条方向已被规划者采纳"的反馈。
+// listHints 返回全部 active 人工提示（最多 MaxActiveHints）+ 未过期系统观测建议 +
+// 最近一窗 consumed 人工提示。使用 db 统一口径，避免系统建议挤出或遮蔽人工提示。
 func (s *Server) listHints(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	active, err := t.Store.ListByKindState(db.KindHint, db.StateHintActive, db.MaxActiveHints)
+	includeExpired := r.URL.Query().Get("include_expired") == "1"
+	activeHuman, err := t.Store.ListActiveHumanHints(db.MaxActiveHints)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	activeSys, err := t.Store.ListActiveSystemAdvisories(db.MaxSystemHintsInView*2, includeExpired)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -118,7 +138,14 @@ func (s *Server) listHints(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	nodes := append(active, consumed...)
+	nodes := make([]*db.Node, 0, len(activeHuman)+len(activeSys)+len(consumed))
+	nodes = append(nodes, activeHuman...)
+	nodes = append(nodes, activeSys...)
+	for _, n := range consumed {
+		if db.IsHumanHintPayload(n.Payload) {
+			nodes = append(nodes, n)
+		}
+	}
 	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].ID > nodes[j].ID })
 	out := make([]HintDTO, 0, len(nodes))
 	for _, n := range nodes {
@@ -225,6 +252,10 @@ func (s *Server) updateHint(w http.ResponseWriter, r *http.Request) {
 	}
 	if node == nil || node.Kind != db.KindHint {
 		writeErr(w, 404, "提示不存在")
+		return
+	}
+	if !db.IsHumanHintPayload(node.Payload) {
+		writeErr(w, 400, "系统观测建议为只读，不能按人工提示编辑或撤销采纳")
 		return
 	}
 	var body struct {
@@ -350,6 +381,10 @@ func (s *Server) remindHint(w http.ResponseWriter, r *http.Request) {
 	}
 	if node == nil || node.Kind != db.KindHint {
 		writeErr(w, 404, "提示不存在")
+		return
+	}
+	if !db.IsHumanHintPayload(node.Payload) {
+		writeErr(w, 400, "系统观测建议为只读，不能按人工提示再次提醒")
 		return
 	}
 	if node.State != db.StateHintActive {

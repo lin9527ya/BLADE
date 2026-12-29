@@ -214,7 +214,7 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
 	d := testDB(t)
 	t.Cleanup(func() { d.Close() })
-	tools.SetWorkerConcurrency(2) // softCap=16, hardCap=32
+	tools.SetWorkerConcurrency(2) // softCap=16, hardCap=128
 
 	goalID, err := ts.AddGoal(map[string]any{"text": "验证中危/高危突破"}, "planner")
 	if err != nil {
@@ -223,8 +223,8 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 	if err := ts.Link(goalID, db.RelSpawns, seed); err != nil {
 		t.Fatal(err)
 	}
-	// seedID from newToolWorker makes 1 claimable; add 31 goal-linked intents to reach hardCap=32.
-	for i := 0; i < 31; i++ {
+	// seedID from newToolWorker makes 1 claimable; add 127 goal-linked intents to reach hardCap=128.
+	for i := 0; i < 127; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goalID}, 5, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -302,7 +302,7 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 
 func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=16, hardCap=32, routeBacklogCap=6, freshRouteSlack=2
+	tools.SetWorkerConcurrency(2) // softCap=16, hardCap=128, freshRouteSlack=2
 	goalID, err := ts.AddGoal(map[string]any{"text": "覆盖与突破兼顾"}, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -316,21 +316,21 @@ func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Saturate 6 live intents on "hot-route" and 25 live intents on "warm-route" (claimable=32 incl seed == hardCap 32).
+	// Saturate 6 live intents on "hot-route" and 121 live intents on "warm-route" (claimable=128 incl seed == hardCap 128).
 	for i := 0; i < 6; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("hot %d", i), "risk_area": "rce", "contract": map[string]any{"route": "hot-route"}, "goal_id": goalID}, 8, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 25; i++ {
+	for i := 0; i < 121; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("warm %d", i), "contract": map[string]any{"route": "warm-route"}, "goal_id": goalID}, 5, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Breakthrough priority=9 on already-saturated "hot-route" (>= 6 live) must be blocked past hardCap.
-	hotOverOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"第7条同路线堆叠","route":"hot-route","goal_id":%d,"priority":9,"parent_ids":[%d]}`, goalID, branchFact))
-	if !strings.Contains(hotOverOut, "活跃积压已达上限") {
-		t.Fatalf("expected per-route cap rejection for saturated hot-route, got: %s", hotOverOut)
+	// Breakthrough priority=9 on "hot-route" is no longer blocked by a per-route hard cap.
+	hotOverOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"第7条同路线突破深挖","route":"hot-route","goal_id":%d,"priority":9,"parent_ids":[%d]}`, goalID, branchFact))
+	if !strings.HasPrefix(hotOverOut, "intent created:") {
+		t.Fatalf("expected high-priority breakthrough on hot-route to bypass hardCap without per-route rejection, got: %s", hotOverOut)
 	}
 	// A brand-new independent route ("brand-new-auth", 0 live, priority=5) gets the fresh breadth bypass even at hardCap.
 	freshOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"全新独立认证绕过入口","route":"brand-new-auth","goal_id":%d,"priority":5}`, goalID))

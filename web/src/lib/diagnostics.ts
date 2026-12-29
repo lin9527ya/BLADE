@@ -35,6 +35,20 @@ export type RuntimeMetrics = {
     tms_premise_invalidated: number;
     total: number;
   };
+  observer_dead_ends?: number;
+  observer_midrun_checks?: number;
+  peer_technique_broadcasts?: number;
+  planner_auto_context_resets?: {
+    persistent_drift: number;
+    low_yield_reconcile: number;
+    total: number;
+  };
+  blackboard_flush?: {
+    commits_total: number;
+    slow_commits_total: number;
+    max_commit_ms: number;
+    avg_commit_ms: number;
+  };
   hostile_alerts?: {
     canary: number;
     trap: number;

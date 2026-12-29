@@ -1464,7 +1464,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	//   ② 热会话（默认）——在有界窗口内追加增量游标变更，保留 Turn 1 完整黑板前缀吃满 KV 缓存；
 	//      达到上限后再折叠成「输入 + 结论」重新建基线，上下文体积有界。
 	//   ③ 冷会话（热会话不可用时兜底）——每轮新建，只带上一轮结论摘要。
-	p.invalidateHotSurface(plannerSurfaceFingerprint(strings.Join(opts.SystemPrompt, "\x00")+fmt.Sprintf("|%d|%s|%t|%d|%d|%s|%t|%s", opts.MaxTurns, opts.MaxDuration, opts.NonStreaming, opts.MaxTokens, win, opts.WebFetchCACert, noaSt.enabled, def.SurfaceSalt), opts.Tools))
+	// Hash static p.roundDur rather than deadline-clamped opts.MaxDuration: in
+	// the final 20m of a deadline-bounded task opts.MaxDuration shrinks every
+	// round by wall-clock delta, which used to invalidate the hot session and
+	// destroy delta KV cache on every single round.
+	p.invalidateHotSurface(plannerSurfaceFingerprint(strings.Join(opts.SystemPrompt, "\x00")+fmt.Sprintf("|%d|%s|%t|%d|%d|%s|%t|%s", opts.MaxTurns, p.roundDur, opts.NonStreaming, opts.MaxTokens, win, opts.WebFetchCACert, noaSt.enabled, def.SurfaceSalt), opts.Tools))
 	p.invalidateHotContextSeg(ts.ID(), contextSeg)
 	var s *agentcore.Session
 	keepSession := false

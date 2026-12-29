@@ -25,6 +25,8 @@ type liveHub[T any] struct {
 	subs      map[string]map[chan T]struct{}
 	cancels   map[string]context.CancelFunc
 	lastHash  map[string][32]byte
+	lastValue map[string]T
+	hasLast   map[string]bool
 }
 
 func newLiveHub[T any]() *liveHub[T] {
@@ -44,6 +46,8 @@ func newLiveHubWithContext[T any](parentCtx context.Context, maxSubs int) *liveH
 		subs:      map[string]map[chan T]struct{}{},
 		cancels:   map[string]context.CancelFunc{},
 		lastHash:  map[string][32]byte{},
+		lastValue: map[string]T{},
+		hasLast:   map[string]bool{},
 	}
 }
 
@@ -82,7 +86,16 @@ func (h *liveHub[T]) trySubscribe(key string, build func() T) (<-chan T, func(),
 		ctx, cancel := context.WithCancel(parent)
 		h.cancels[key] = cancel
 		delete(h.lastHash, key)
-		go h.loop(ctx, key, build)
+		delete(h.lastValue, key)
+		delete(h.hasLast, key)
+		goSafe("server/live-hub", nil, func() { h.loop(ctx, key, build) })
+	} else if h.hasLast[key] {
+		// Replay the cached latest snapshot immediately so late joiners sync
+		// without waiting for a change or next tick.
+		select {
+		case ch <- h.lastValue[key]:
+		default:
+		}
 	}
 	h.mu.Unlock()
 	var once sync.Once
@@ -99,6 +112,8 @@ func (h *liveHub[T]) trySubscribe(key string, build func() T) (<-chan T, func(),
 				if len(m) == 0 {
 					delete(h.subs, key)
 					delete(h.lastHash, key)
+					delete(h.lastValue, key)
+					delete(h.hasLast, key)
 					if cancel := h.cancels[key]; cancel != nil {
 						cancel()
 						delete(h.cancels, key)
@@ -155,6 +170,8 @@ func (h *liveHub[T]) publish(key string, value T, force bool) {
 	if hasFP {
 		h.lastHash[key] = fp
 	}
+	h.lastValue[key] = value
+	h.hasLast[key] = true
 	for ch := range h.subs[key] {
 		select {
 		case ch <- value:
@@ -272,13 +289,6 @@ func (s *Server) taskLiveStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	if !sseWrite(w, flusher, "retry: 3000\n\n") {
-		return
-	}
 	s.liveInit.Do(func() {
 		if s.taskLive == nil {
 			s.taskLive = newLiveHubWithContext[TaskLiveEvent](s.ctx, defaultMaxLiveSubscribers)
@@ -287,17 +297,32 @@ func (s *Server) taskLiveStream(w http.ResponseWriter, r *http.Request) {
 			s.approvalLive = newLiveHubWithContext[ApprovalLiveEvent](s.ctx, defaultMaxLiveSubscribers)
 		}
 	})
+	// Admit subscriber BEFORE writing SSE headers/200 so capacity rejections
+	// return a real HTTP 429 JSON error.
 	ch, unsub, ok := s.taskLive.trySubscribe(taskID, func() TaskLiveEvent { return s.taskLiveSnapshot(taskID) })
 	if !ok {
 		writeErr(w, http.StatusTooManyRequests, "SSE 活跃订阅数已达上限，请关闭多余标签页后重试")
 		return
 	}
 	defer unsub()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	if !sseWrite(w, flusher, "retry: 3000\n\n") {
+		return
+	}
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
+	var srvDone <-chan struct{}
+	if s.ctx != nil {
+		srvDone = s.ctx.Done()
+	}
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-srvDone:
 			return
 		case ev := <-ch:
 			if !writeSSEJSON(w, flusher, "task", ev) {
@@ -317,13 +342,6 @@ func (s *Server) approvalLiveStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	if !sseWrite(w, flusher, "retry: 3000\n\n") {
-		return
-	}
 	s.liveInit.Do(func() {
 		if s.taskLive == nil {
 			s.taskLive = newLiveHubWithContext[TaskLiveEvent](s.ctx, defaultMaxLiveSubscribers)
@@ -338,11 +356,24 @@ func (s *Server) approvalLiveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unsub()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	if !sseWrite(w, flusher, "retry: 3000\n\n") {
+		return
+	}
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
+	var srvDone <-chan struct{}
+	if s.ctx != nil {
+		srvDone = s.ctx.Done()
+	}
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-srvDone:
 			return
 		case ev := <-ch:
 			if !writeSSEJSON(w, flusher, "approvals", ev) {

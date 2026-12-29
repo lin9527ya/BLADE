@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -160,9 +162,51 @@ func (i *Interceptor) CheckCredentialBudget(_ context.Context, taskID int64, too
 }
 
 // structuredCredentialAttempt 识别结构化执行工具（loot_exec/foothold_exec/tunnel_open/
-// loot_upload/loot_download）实际使用的凭据。只对口令/哈希计数：私钥与令牌不会触发
-// 目标侧账号锁定，计入预算只会制造噪音。读不到节点时按"认不出来"处理，不猜。
+// loot_upload/loot_download/session_login）实际使用的凭据。只对口令/哈希计数：私钥与
+// 令牌不会触发目标侧账号锁定，计入预算只会制造噪音。读不到节点时按"认不出来"处理，不猜。
 func (i *Interceptor) structuredCredentialAttempt(toolName string, input json.RawMessage) (*db.CredentialUsage, bool) {
+	if toolName == "session_login" {
+		var in struct {
+			URL          string          `json:"url"`
+			Username     string          `json:"username"`
+			Password     string          `json:"password"`
+			CredentialID json.RawMessage `json:"credential_id"`
+			AssetID      json.RawMessage `json:"asset_id"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, false
+		}
+		host := ""
+		if u, err := url.Parse(strings.TrimSpace(in.URL)); err == nil {
+			host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+		}
+		if host == "" {
+			return nil, false
+		}
+		if credID := parseRawInt64(in.CredentialID); credID > 0 {
+			if use, err := i.db.CredentialUsage(credID, host); err == nil && use != nil {
+				if !use.CountsAgainstBudget() {
+					return nil, false
+				}
+				return use, true
+			}
+		}
+		account := strings.TrimSpace(in.Username)
+		if account == "" {
+			if aid := parseRawInt64(in.AssetID); aid > 0 {
+				account = fmt.Sprintf("asset:%d", aid)
+			}
+		}
+		if account == "" && strings.TrimSpace(in.Password) == "" && parseRawInt64(in.CredentialID) <= 0 && parseRawInt64(in.AssetID) <= 0 {
+			return nil, false
+		}
+		return &db.CredentialUsage{
+			Host:           host,
+			Username:       account,
+			CredentialKind: "password",
+			Service:        "http",
+		}, true
+	}
 	switch toolName {
 	case "loot_exec", "foothold_exec", "tunnel_open", "loot_upload", "loot_download":
 	default:
@@ -188,6 +232,18 @@ func (i *Interceptor) structuredCredentialAttempt(toolName string, input json.Ra
 		return nil, false
 	}
 	return use, true
+}
+
+func parseRawInt64(raw json.RawMessage) int64 {
+	s := strings.Trim(strings.TrimSpace(string(raw)), "\"")
+	if s == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 func (i *Interceptor) credentialDecision(action, msg string) Decision {

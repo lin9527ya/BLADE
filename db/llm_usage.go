@@ -695,9 +695,9 @@ func (d *DB) RequestSurfaceSummary(taskID string) ([]RequestSurfaceSummary, erro
 	}
 	rows, err := d.Query(`SELECT COALESCE(worker,''),COALESCE(request_surface->>'model',''),COALESCE(request_surface->>'format',''),COALESCE(request_surface->>'build_version',''),
       COALESCE(request_surface->>'system_sha',''),COALESCE(request_surface->>'tools_sha',''),COALESCE(request_surface->>'parameters_sha',''),COALESCE(request_surface->>'endpoint_sha',''),
-      count(*),count(*) FILTER (WHERE COALESCE((request_surface->>'changed_during_call')::boolean,false)),
+      count(*),count(*) FILTER (WHERE request_surface->'changed_during_call' = 'true'::jsonb),
       COALESCE(sum(input_tokens),0)/GREATEST(count(*),1),COALESCE(sum(output_tokens),0)/GREATEST(count(*),1),COALESCE(sum(cache_read),0)
-      FROM llm_usage WHERE task_id=$1 AND COALESCE((request_surface->>'observed')::boolean,false)
+      FROM llm_usage WHERE task_id=$1 AND request_surface->'observed' = 'true'::jsonb
       GROUP BY 1,2,3,4,5,6,7,8 ORDER BY 1,9 DESC`, taskID)
 	if err != nil {
 		return nil, err

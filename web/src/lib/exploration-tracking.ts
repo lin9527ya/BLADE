@@ -42,6 +42,14 @@ export interface ScheduleExplanation {
   blocked_reason?: string;
   requires_missing?: { index: number; type?: string; node_id?: string; key?: string; reason: string }[];
 }
+export interface SchedulingCVEStats {
+  cve_running: number;
+  cve_cap: number;
+  aux_cap: number;
+  validation_running: number;
+  non_cve_claimable: number;
+  fail_open: boolean;
+}
 export interface SchedulingReport {
   evaluated_at: string;
   open_total: number;
@@ -56,6 +64,7 @@ export interface SchedulingReport {
   continuation_ids?: number[];
   exploration_focus?: ExplorationFocusInfo;
   deferred_parked_total?: number;
+  cve_stats?: SchedulingCVEStats;
 }
 export type LeadTraceState =
   | "pending"
@@ -141,6 +150,8 @@ const WAIT_LABELS: Record<string, string> = {
   llm_unavailable: "模型当前不可用",
   engine_not_started: "任务引擎尚未启动",
   worker_slots_busy: "并发 Worker 已满，等待空闲额度",
+  known_cve_cap: "已知 CVE 并发已达软上限（优先推进目标原生探索，无其他候选时自动放行）",
+  combined_aux_cap: "验证与已知 CVE 联合并发已达上限（为目标原生探索保留槽位）",
   not_drain_continuation: "达标收尾只允许原在跑方向续读输出",
   not_open: "当前不是待领意图，不参与实时排序",
   read_unknown: "读取失败，暂不能判断",

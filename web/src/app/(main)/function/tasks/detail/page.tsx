@@ -64,7 +64,7 @@ import { api, sseUrl } from "@/lib/api";
 import { createLatestRequest, HttpError, runLatestRequest } from "@/lib/request-lifecycle";
 import { taskIsTerminal } from "@/lib/status";
 import { canonicalTaskID, failedTaskRead, type TaskReadState } from "@/lib/task-read-state";
-import type { LLMProfile, Task, TaskLiveEvent } from "@/lib/types";
+import type { LLMProfile, Stats, Task, TaskLiveEvent } from "@/lib/types";
 
 // Tab bodies are loaded on demand so opening one tab does not ship every other
 // tab's charts/dialogs/state machine in the task-detail initial chunk.
@@ -269,6 +269,7 @@ function TaskDetailInner({ id }: { id: string }) {
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab") ?? "";
   const [task, setTask] = React.useState<Task | null>(null);
+  const [stats, setStats] = React.useState<Stats | null>(null);
   const [paused, setPaused] = React.useState(false);
   const [readState, setReadState] = React.useState<TaskReadState>("loading");
   const [readError, setReadError] = React.useState("");
@@ -332,6 +333,8 @@ function TaskDetailInner({ id }: { id: string }) {
       .catch(() => setProfiles([]));
   }, []);
 
+  const isTerminal = task ? taskIsTerminal(task.status) : false;
+
   usePolling(
     (alive) =>
       !id
@@ -339,8 +342,8 @@ function TaskDetailInner({ id }: { id: string }) {
         : api.interceptTaskCount(id).then((n) => {
             if (alive()) setInterceptPendingCount(n);
           }),
-    taskSSE.connected ? 30000 : 5000,
-    [id, taskSSE.connected],
+    isTerminal ? 0 : taskSSE.connected ? 30000 : 5000,
+    [id],
   );
 
   const load = React.useCallback(() => {
@@ -348,24 +351,25 @@ function TaskDetailInner({ id }: { id: string }) {
     return runLatestRequest(
       requestOwner,
       async (signal) => {
-        const [task, stats] = await Promise.all([api.task(id, signal), api.stats(id, signal).catch(() => null)]);
-        if (canonicalTaskID(task.id) !== id) throw new HttpError("响应任务身份不一致", 502);
-        const base = { ...task };
-        const active = stats?.active_task;
+        const [taskResp, statsResp] = await Promise.all([api.task(id, signal), api.stats(id, signal).catch(() => null)]);
+        if (canonicalTaskID(taskResp.id) !== id) throw new HttpError("响应任务身份不一致", 502);
+        const base = { ...taskResp };
+        const active = statsResp?.active_task;
         if (active) {
           base.in_flight = active.in_flight;
           base.goals_total = active.goals_total;
           base.goals_met = active.goals_met;
-          base.engine_mode = stats?.engine_mode ?? active.engine_mode;
+          base.engine_mode = statsResp?.engine_mode ?? active.engine_mode;
           base.paused = active.paused;
         }
-        return base;
+        return { task: base, stats: statsResp };
       },
       {
         success: (next) => {
-          taskRef.current = next;
-          setTask(next);
-          setPaused(next.paused ?? false);
+          taskRef.current = next.task;
+          setTask(next.task);
+          if (next.stats) setStats(next.stats);
+          setPaused(next.task.paused ?? false);
           setReadState("ready");
           setReadError("");
         },
@@ -376,6 +380,7 @@ function TaskDetailInner({ id }: { id: string }) {
           if (state === "notFound") {
             taskRef.current = null;
             setTask(null);
+            setStats(null);
           }
         },
         settled: () => {},
@@ -383,7 +388,7 @@ function TaskDetailInner({ id }: { id: string }) {
     );
   }, [id, requestOwner]);
   refreshRef.current = () => load().catch(() => undefined);
-  usePolling(load, taskSSE.connected ? 30000 : 5000, [load, taskSSE.connected]);
+  usePolling(load, isTerminal ? 0 : taskSSE.connected ? 30000 : 5000, [load]);
   const writable = readState === "ready" && task?.id === id;
 
   async function togglePause() {
@@ -646,12 +651,17 @@ function TaskDetailInner({ id }: { id: string }) {
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
           <SectionErrorBoundary name="会话流" resetKey={`${id}:sessions`}>
-            <SessionsTab taskId={id} />
+            <SessionsTab taskId={id} pendingInterceptsCount={interceptPendingCount} isTerminal={terminal} />
           </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <SectionErrorBoundary name="任务总览" resetKey={`${id}:overview`}>
-            <OverviewTab taskId={id} sseConnected={taskSSE.connected} />
+            <OverviewTab
+              taskId={id}
+              sseConnected={taskSSE.connected}
+              sharedTask={task}
+              sharedStats={stats}
+            />
           </SectionErrorBoundary>
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
