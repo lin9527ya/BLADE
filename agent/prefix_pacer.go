@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	// PrefixPacer 默认参数（按 2.A 策略：平衡 5 并发吞吐与 92%+ KV 命中）。
-	defaultPrefixPacerMaxInFlight = 2
+	// PrefixPacer 默认参数：放宽至 5 并发以匹配多 Worker 发散探索，遇真实漂移时由 AIMD 自动退避。
+	defaultPrefixPacerMaxInFlight = 5
 	defaultPrefixPacerStagger     = 200 * time.Millisecond
-	defaultPrefixPacerWarmDelay   = 2000 * time.Millisecond
+	defaultPrefixPacerWarmDelay   = 800 * time.Millisecond
 	defaultPrefixPacerWarmTTL     = 5 * time.Minute
 	defaultPrefixPacerMaxStagger  = 600 * time.Millisecond
 	defaultPrefixPacerStaggerStep = 150 * time.Millisecond

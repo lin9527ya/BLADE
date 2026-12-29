@@ -16,6 +16,8 @@ func TestPlannerScheduleAndConsumeAutoResetLifecycle(t *testing.T) {
 	t.Cleanup(func() { PlannerAutoResetCooldown = prevCooldown })
 
 	p := NewPlanner(nil, "test-model", t.TempDir(), nil, 0, 0)
+	// Explicitly opt into automatic context reset to verify lifecycle behavior.
+	p.SetAutoContextResetEnabled(func() bool { return true })
 	const expID int64 = 77
 	p.hot = agentcore.NewSession(agentcore.Options{})
 	p.hotTools = &ToolSet{}
@@ -145,6 +147,7 @@ func TestPlannerObserveRoundYieldProgressAndAnchoringSignals(t *testing.T) {
 	}
 
 	p := NewPlanner(nil, "test-model", t.TempDir(), nil, 0, 0)
+	p.SetAutoContextResetEnabled(func() bool { return true })
 	const expID int64 = 99
 
 	// Baseline round initializes tracker.
@@ -207,5 +210,19 @@ func TestPlannerObserveRoundYieldProgressAndAnchoringSignals(t *testing.T) {
 	p.autoResetMu.Unlock()
 	if finalKind != AutoResetReasonLowYieldReconcile {
 		t.Fatalf("expected %q at full-reconcile boundary, got %q", AutoResetReasonLowYieldReconcile, finalKind)
+	}
+}
+
+func TestPlannerAutoContextResetDisabledByDefault(t *testing.T) {
+	p := NewPlanner(nil, "test-model", t.TempDir(), nil, 0, 0)
+	if p.autoContextResetEnabled() {
+		t.Fatal("auto-context-reset must default to disabled to preserve Planner reasoning continuity")
+	}
+	if p.ScheduleAutoContextReset(123, AutoResetReasonPersistentDrift, "should stay disabled by default") {
+		t.Fatal("ScheduleAutoContextReset must refuse when disabled by default")
+	}
+	// Manual ResetContext remains available regardless of the automatic toggle.
+	if st, err := p.ResetContext(nil, 0, false); err != nil || st.ContextSeg < 1 {
+		t.Fatalf("manual ResetContext failed when auto-reset disabled by default: st=%+v err=%v", st, err)
 	}
 }

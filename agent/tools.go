@@ -2851,19 +2851,18 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		case reason == "":
 			reason = "no_open_goal"
 		case reason != "cleanup" && len(openIDs) > 0:
-			// 除 cleanup 外，有未达成目标时所有无目标声明共享有界配额，防止外围探索
-			// 无限积压淹没目标主线，同时保留足够配额支持必要的全局侦察。
+			// 无目标外围探索不再硬拒绝，仅在超出软参考线时给温和提醒（总量仍由全局 hardCap 兜底）。
 			exploreClaimable := exploreClaimableOverride
 			if exploreClaimable < 0 {
 				if cnt, cerr := t.ts.CountLiveUnlinkedDeclared(); cerr == nil {
 					exploreClaimable = cnt
 				}
 			}
-			exploreCap := max(6, t.effectiveWorkerConcurrency()*2)
-			if exploreClaimable >= exploreCap {
-				return 0, warnings, false, false, "", fmt.Errorf(
-					"当前存在未达成目标 %v，无目标探索(goal_unlinked_reason=%q)活跃数量已达上限 (%d >= %d)：请优先绑定服务的 goal_id 推进目标，或待现有外围探测返回后再拓展",
-					openIDs, reason, exploreClaimable, exploreCap)
+			exploreSoftRef := max(6, t.effectiveWorkerConcurrency()*2)
+			if exploreClaimable >= exploreSoftRef {
+				warnings = append(warnings, fmt.Sprintf(
+					"提示：当前存在未达成目标 %v，无目标外围探索(goal_unlinked_reason=%q)活跃数较多 (%d >= %d)，已放行入队；若该方向服务具体目标，直接绑定 goal_id 即可",
+					openIDs, reason, exploreClaimable, exploreSoftRef))
 			}
 		}
 	} else if !goalPresent && reason == "" {
@@ -3052,10 +3051,18 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		if rerr != nil {
 			return 0, warnings, false, false, "", fmt.Errorf("目标关联校验失败：%w", rerr)
 		}
-		goalLinkVerified = reachable || !hasBranches
-		if hasBranches && !reachable {
+		// Top-level divergent hypotheses bound to an open goal with concrete
+		// in-scope assets OR an explicit route/hypothesis/mechanism are genuine
+		// autonomous exploration angles toward the goal — never penalize them
+		// just because they didn't branch off the first intent.
+		freshDivergentHypothesis := len(parents) == 0 && (len(anchors) > 0 ||
+			strings.TrimSpace(it.Route) != "" ||
+			strings.TrimSpace(it.Hypothesis) != "" ||
+			strings.TrimSpace(it.Mechanism) != "")
+		goalLinkVerified = reachable || !hasBranches || freshDivergentHypothesis
+		if !goalLinkVerified {
 			warnings = append(warnings, fmt.Sprintf(
-				"意图与目标 %d 无结构关联（parent_ids/asset_ids 均不在该目标分支上）：已创建，但不计入目标优先级加分、也不享受 hard_cap 豁免。若确属目标外探索请改用 goal_unlinked_reason=exploration",
+				"意图与目标 %d 缺少具体资产/假设/血缘锚点：已创建但暂标 goal_link_verified=false；建议补充 asset_ids、hypothesis 或 route 以明确目标推进路径",
 				goalID))
 		}
 		if goalRequiresCapability && !db.ProducesCapability(it.Produces) {
@@ -3257,7 +3264,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				routeKey, claimable, hardCap))
 		case claimable >= softCap && !isHighPriorityBreakthrough:
 			warnings = append(warnings, fmt.Sprintf(
-				"活跃队列偏高 (%d >= soft_cap %d)：建议先用 set_exploration_focus(deepen) + reprioritize_intents 集中打穿高价值路线并暂缓/封存边缘分支，避免外围发散拖慢主目标",
+				"当前待领队列较充裕 (%d >= soft_cap %d)：可按需用 reprioritize_intents 把最有突破潜力的方向排到队头",
 				claimable, softCap))
 		}
 	}

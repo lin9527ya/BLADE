@@ -38,8 +38,8 @@ func clampInt(v, lo, hi int) int {
 
 func (t *ToolSet) frontierBudgetCaps() (softCap, hardCap int) {
 	workers := t.effectiveWorkerConcurrency()
-	softCap = max(10, workers*3)
-	hardCap = max(20, workers*5)
+	softCap = max(16, workers*4)
+	hardCap = max(32, workers*8)
 	return softCap, hardCap
 }
 
@@ -308,26 +308,28 @@ func (b frontierBudgetInfo) toMap() map[string]any {
 	}
 	switch {
 	case b.AtHardCap:
-		m["recommendation"] = "队列已达硬上限：必须先用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority>=8 或直接派生自高危/关键战果)允许入队。"
-	case b.Overloaded:
+		m["recommendation"] = "队列已达硬上限：请先用 reprioritize_intents 调整优先级或清理不再推进的旧分支，再补充新的高价值方向。"
+	case b.IdleWorkers > 0 && (b.CapabilityBottleneck || b.GoalGapCount > 0):
 		m["recommendation"] = fmt.Sprintf(
-			"活跃队列已过载（claimable=%d, soft_cap=%d）：停止继续铺散低优广度；优先切入 set_exploration_focus(deepen) 并用 reprioritize_intents 集中打穿逼近目标的最优路线，边缘线索留在 leads。",
-			b.Claimable, b.SoftCap)
-	case b.CapabilityBottleneck || b.GoalGapCount > 0:
-		// A starving goal or capability bottleneck must not be drowned out by
-		// generic "fill idle workers / top up standby buffer" advice: that is
-		// what pulled the planner into offline/info audits.
-		m["recommendation"] = fmt.Sprintf(
-			"存在目标缺口/能力瓶颈（goal_gap=%d，capability_bottleneck=%v）：本轮优先为缺口目标补充能产生能力证据的意图（contract.produces 声明 capability/rce/foothold/credential/access 等）；作为能力链前置的新面侦察/源码审计仍可派，避免用重复 info 审计或纯 standby 缓冲凑数；若无新的能力方向，可只做 goal_board 复核与 reprioritize_intents（本轮 0 新增是允许的）。",
-			b.GoalGapCount, b.CapabilityBottleneck)
+			"当前尚有 %d 个空闲 Worker 槽位且目标尚未破局（running=%d, claimable=%d, workers=%d, goal_gap=%d）：请用满并发，围绕目标同时铺开多条机理完全不同的发散攻击假设（覆盖不同入口/协议/认证越权/业务逻辑/注入解析/配置缺陷），切忌只盯着单一浅层方向或 0 新增空转。",
+			b.IdleWorkers, b.Running, b.Claimable, b.Workers, b.GoalGapCount,
+		)
 	case b.IdleWorkers > 0:
 		m["recommendation"] = fmt.Sprintf(
-			"当前尚有 %d 个空闲 Worker 槽位（running=%d, claimable=%d, workers=%d, paused_deferred=%d, standby_target=%d）：目标未达成时请勿以『仍有在跑意图/硬底线未触发』直接结束，优先补派独立可并行方向、未测资产/线索或恢复 paused_deferred 支线用满并发；若已验证事实自然支持更多独立下一跳，补满空闲后可顺带预留 1–%d 条高优待领缓冲防换手空泡（切勿硬凑低质重复意图）；仅当确认其余方向均被在跑前置或授权边界阻塞时才 0 新增并说明具体阻塞依据。",
+			"当前尚有 %d 个空闲 Worker 槽位（running=%d, claimable=%d, workers=%d, paused_deferred=%d, standby_target=%d）：目标未达成时请积极用满并发，围绕目标铺开多条本质不同的独立攻击假设、未测入口或恢复 paused_deferred 支线；若已有线索自然分叉出高信号下一跳，补满空闲后可顺带预留 1–%d 条高优待领缓冲。",
 			b.IdleWorkers, b.Running, b.Claimable, b.Workers, b.PausedDeferred, b.StandbyTarget, b.StandbyTarget,
 		)
+	case b.Overloaded:
+		m["recommendation"] = fmt.Sprintf(
+			"当前待领队列较充裕（claimable=%d, soft_cap=%d）：可按需用 reprioritize_intents 把最有突破潜力的方向排到队头；若发现新的独立高价值攻击思路仍可高优补充。",
+			b.Claimable, b.SoftCap)
+	case b.CapabilityBottleneck || b.GoalGapCount > 0:
+		m["recommendation"] = fmt.Sprintf(
+			"全部 Worker 均在忙，当前目标尚未取得高危/据点/凭据级突破（goal_gap=%d，capability_bottleneck=%v）：请审视在跑方向是否过于集中在单一浅层维度，准备与现有路线本质不同的下一跳突破假设以备换手推进。",
+			b.GoalGapCount, b.CapabilityBottleneck)
 	case b.StandbyDeficit > 0:
 		m["recommendation"] = fmt.Sprintf(
-			"全部 %d 个 Worker 均在忙，但待领缓冲偏薄（running=%d, claimable=%d, focus_mode=%s, standby_target=%d, standby_deficit=%d）：一旦某条在跑结束将因无预备单而空等约 1–2 分钟规划耗时。若已验证事实/未检线索或 paused_deferred 已自然分叉出互不重叠、前置已备的高信号下一跳，建议顺带补留 1–%d 条高优待领缓冲实现无缝交接；若暂无需新增独立方向则保持等待即可，勿为凑缓冲硬派低质量或重复测试。",
+			"全部 %d 个 Worker 均在忙，待领缓冲偏薄（running=%d, claimable=%d, focus_mode=%s, standby_target=%d, standby_deficit=%d）：若已验证事实或未检线索自然分叉出独立高信号下一跳，可顺带预留 1–%d 条高优待领缓冲减少换手空等。",
 			b.Workers, b.Running, b.Claimable, b.FocusMode, b.StandbyTarget, b.StandbyDeficit, b.StandbyDeficit,
 		)
 	}

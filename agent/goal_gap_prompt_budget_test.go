@@ -7,21 +7,36 @@ import (
 	"testing"
 )
 
-// When a goal gap or capability bottleneck is active, the round must not push
-// the planner to fill idle workers / standby buffer with generic exploration.
-func TestGoalGapSuppressesIdleWorkerBudgetAdvice(t *testing.T) {
+// When workers are idle AND a goal gap / capability bottleneck is active,
+// idle-worker fan-out MUST take priority so Planner diverges across parallel
+// hypotheses instead of sitting idle with 0 new intents.
+func TestCapabilityBottleneckDoesNotSuppressIdleWorkerFanOut(t *testing.T) {
 	info := frontierBudgetInfo{
 		Workers: 4, IdleWorkers: 2, StandbyDeficit: 2, StandbyTarget: 4,
 		GoalGapCount: 1, CapabilityBottleneck: true,
 	}
 	mapv := info.toMap()
 	rec, _ := mapv["recommendation"].(string)
-	if !strings.Contains(rec, "目标缺口/能力瓶颈") || strings.Contains(rec, "空闲 Worker") {
-		t.Fatalf("gap/bottleneck recommendation must override idle-fill advice, got %q", rec)
+	if !strings.Contains(rec, "2 个空闲 Worker") || !strings.Contains(rec, "发散") {
+		t.Fatalf("idle workers with goal gap/bottleneck must encourage parallel divergent fan-out, got %q", rec)
+	}
+	if strings.Contains(rec, "本轮 0 新增是允许的") {
+		t.Fatalf("recommendation must not encourage 0-new-intent idling, got %q", rec)
 	}
 	banner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": mapv})
-	if !strings.Contains(banner, "目标缺口优先") || strings.Contains(banner, "算力空闲提醒") || strings.Contains(banner, "队列缓冲提示") {
-		t.Fatalf("gap banner must replace idle/standby banner, got %q", banner)
+	if !strings.Contains(banner, "并行发散突破") || strings.Contains(banner, "本轮 0 新增是允许的") {
+		t.Fatalf("banner must encourage parallel divergent breakthrough when workers are idle, got %q", banner)
+	}
+
+	// When all workers are busy (IdleWorkers == 0), goal-gap/bottleneck banner
+	// still guides prioritization without encouraging 0-intent idling.
+	busy := frontierBudgetInfo{
+		Workers: 4, Running: 4, IdleWorkers: 0,
+		GoalGapCount: 1, CapabilityBottleneck: true,
+	}
+	busyBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": busy.toMap()})
+	if !strings.Contains(busyBanner, "目标缺口优先") || strings.Contains(busyBanner, "本轮 0 新增是允许的") {
+		t.Fatalf("busy goal-gap banner mismatch: %q", busyBanner)
 	}
 }
 

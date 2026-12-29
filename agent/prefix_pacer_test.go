@@ -239,3 +239,19 @@ func TestPrefixPacerAIMDDriftBackoffAndRecovery(t *testing.T) {
 		t.Fatalf("expected full recovery after second cooldown, got %+v", snap)
 	}
 }
+
+func TestPrefixPacerDefaultConfigAllowsFiveConcurrentWorkers(t *testing.T) {
+	t.Setenv("BLADE_PREFIX_PACER_MAX_INFLIGHT", "")
+	t.Setenv("BLADE_PREFIX_PACER_WARM_DELAY_MS", "")
+	cfg := defaultPrefixPacerConfigFromEnv()
+	if cfg.MaxInFlight != 5 {
+		t.Fatalf("default MaxInFlight = %d, want 5", cfg.MaxInFlight)
+	}
+	if cfg.WarmFlushDelay != 800*time.Millisecond {
+		t.Fatalf("default WarmFlushDelay = %v, want 800ms", cfg.WarmFlushDelay)
+	}
+	pacer := NewPrefixPacer(PrefixPacerConfig{})
+	if pacer.cfg.MaxInFlight != 5 {
+		t.Fatalf("zero-config NewPrefixPacer MaxInFlight = %d, want 5", pacer.cfg.MaxInFlight)
+	}
+}

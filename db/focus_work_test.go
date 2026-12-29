@@ -320,14 +320,14 @@ func TestRouteMomentumFiveConsecutiveEmptyOverridesBreakthrough(t *testing.T) {
 		t.Fatalf("after 4 empties expected +40 breakthrough momentum, got %v", sig4.RouteMomentum["hot-chain"])
 	}
 
-	// 5th consecutive empty run overrides early breakthrough and cools down the dead route (-40).
+	// 5th consecutive empty run applies gentle cooldown (-10) without hard-freezing the route.
 	addEmptyRun("no_output", 5)
 	sig5, err := s.IntentDispatchSignals([]int64{pending}, map[int64]string{pending: "hot-chain"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sig5.RouteMomentum["hot-chain"] != -40 {
-		t.Fatalf("after 5 consecutive empties expected -40 cooldown, got %v", sig5.RouteMomentum["hot-chain"])
+	if sig5.RouteMomentum["hot-chain"] != -10 {
+		t.Fatalf("after 5 consecutive empties expected -10 gentle cooldown, got %v", sig5.RouteMomentum["hot-chain"])
 	}
 }
 

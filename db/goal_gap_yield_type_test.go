@@ -92,10 +92,10 @@ func TestCapabilityGoalStarvationClearedByConfirmedHighFinding(t *testing.T) {
 	}
 }
 
-// For a starving capability goal, prefer candidates that actually declare
-// capability produces when at least one exists; an info-only intent does not
-// drain the GoalDemand bonus away from capability-producing work.
-func TestGoalDemandBonusOnlyForCapabilityCandidates(t *testing.T) {
+// For a starving capability goal, every verified goal-linked candidate receives
+// GoalDemand regardless of whether it declared a fixed produces enum (recon /
+// source audit / prerequisite exploration can all unlock breakthroughs).
+func TestGoalDemandBonusIncludesAllVerifiedGoalCandidates(t *testing.T) {
 	d, s := intentLeaseFixture(t)
 	goal, err := s.AddGoal(map[string]any{"text": "获取服务器权限并执行 id/whoami"}, "planner")
 	if err != nil {
@@ -122,11 +122,8 @@ func TestGoalDemandBonusOnlyForCapabilityCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sig.GoalDemand[capIntent] {
-		t.Fatalf("capability-declared candidate should be demandable: %+v", sig.GoalDemand)
-	}
-	if sig.GoalDemand[infoIntent] {
-		t.Fatalf("info-only candidate must not drain goal gap when capability candidate exists: %+v", sig.GoalDemand)
+	if !sig.GoalDemand[capIntent] || !sig.GoalDemand[infoIntent] {
+		t.Fatalf("all verified goal-linked candidates should be demandable: %+v", sig.GoalDemand)
 	}
 	if !sig.ActionableGoalGap || sig.GoalGapCount != 1 {
 		t.Fatalf("gap=%d actionable=%v", sig.GoalGapCount, sig.ActionableGoalGap)

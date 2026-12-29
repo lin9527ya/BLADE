@@ -564,9 +564,9 @@ type settingsRequest struct {
 
 func (s *Server) plannerAutoContextResetEnabled() bool {
 	if s == nil || s.m == nil || s.m.pg == nil {
-		return true
+		return false
 	}
-	return s.m.pg.GetBool(settingPlannerAutoContextReset, true)
+	return s.m.pg.GetBool(settingPlannerAutoContextReset, false)
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {

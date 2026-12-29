@@ -51,6 +51,30 @@ func TestBreadthReservationPicksDivergentRoute(t *testing.T) {
 	if out[0].ID != 2 {
 		t.Fatalf("breadth reservation should promote the highest-ranked divergent route, got %d", out[0].ID)
 	}
+
+	// In deepen mode (Focus >= 100) with 8 workers (BreadthReserveSlots=2),
+	// up to 2 independent breadth slots are preserved (maxPerRoute=6) instead of
+	// clamping reserve down to 1.
+	deepenSignals := IntentDispatchSignals{
+		RunningByRoute: map[string]int{"dominant": 6, "side": 1},
+		RouteMomentum:  map[string]float64{},
+	}
+	deepenHead := &Node{
+		ID: 10, Priority: 9, State: "open",
+		Schedule: &IntentScheduleExplanation{
+			Components: ScheduleComponents{Focus: 120},
+		},
+	}
+	deepenAlt := &Node{ID: 11, Priority: 6, State: "open", Schedule: &IntentScheduleExplanation{}}
+	deepenOut := applyBreadthSlotReservation(
+		[]*Node{deepenHead, deepenAlt},
+		map[int64]string{10: "dominant", 11: "side2"},
+		deepenSignals,
+		8,
+	)
+	if deepenOut[0].ID != 11 {
+		t.Fatalf("deepen mode with 8 workers should preserve 2 independent breadth slots, got %d", deepenOut[0].ID)
+	}
 }
 
 func nowForTest() time.Time { return time.Now() }

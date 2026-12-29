@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,19 +135,45 @@ func TestMaybeScheduleDriftAutoResetEscalatesOnSecondWake(t *testing.T) {
 	})
 	tk := &Task{ID: "9", ExpID: 55}
 
-	// First two drift wakes stay in the hot session to preserve deep multi-step chains and KV cache.
+	// Default (auto-context-reset disabled): even wake #3 must NOT wipe hot context.
+	if e.maybeScheduleDriftAutoReset(tk, 3) {
+		t.Fatal("wake #3 must NOT schedule auto context reset when disabled by default")
+	}
+
+	// When explicitly enabled via settings, first two wakes stay in hot session
+	// and wake #3 escalates to a lossless cognitive un-anchoring reset.
+	planner.SetAutoContextResetEnabled(func() bool { return true })
 	if e.maybeScheduleDriftAutoReset(tk, 1) {
 		t.Fatal("wake #1 must NOT schedule auto context reset")
 	}
 	if e.maybeScheduleDriftAutoReset(tk, 2) {
 		t.Fatal("wake #2 must NOT schedule auto context reset")
 	}
-	// Third persistent drift wake escalates to a lossless cognitive un-anchoring reset.
 	if !e.maybeScheduleDriftAutoReset(tk, 3) {
-		t.Fatal("wake #3 must schedule auto context reset")
+		t.Fatal("wake #3 must schedule auto context reset when opted in")
 	}
 	// Subsequent wake while already pending is cleanly deduped.
 	if e.maybeScheduleDriftAutoReset(tk, 4) {
 		t.Fatal("already-pending auto context reset must be deduped")
+	}
+}
+
+func TestDriftCorrectionDetailEncouragesDivergence(t *testing.T) {
+	if driftWakeAfter != 20*time.Minute || driftRewakeAfter != 30*time.Minute {
+		t.Fatalf("unexpected drift cadence: wake=%v rewake=%v", driftWakeAfter, driftRewakeAfter)
+	}
+	detail := formatDriftCorrectionDetail(db.DriftCorrectionAssessment{
+		Active: true,
+		Goals: []db.DriftCorrectionGoal{{
+			GoalID:    7,
+			Text:      "获取后台权限",
+			InfoFacts: 5,
+			Reasons:   []string{"info_only"},
+		}},
+	}, 3)
+	for _, want := range []string{"破局发散提醒", "横向发散", "goal-7"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("drift detail missing %q: %s", want, detail)
+		}
 	}
 }

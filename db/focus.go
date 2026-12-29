@@ -902,14 +902,13 @@ WHERE exploration_id=$1 AND id=ANY($2::bigint[])`, s.expID, ids); qerr == nil {
 			if !ok || !st.Starving {
 				continue
 			}
-			// For capability goals, prefer candidates that actually declare
-			// capability produces when at least one exists; fall back to any
-			// goal-linked candidate only when none exist so progress never stalls.
-			if st.RequiresCapability && hasCapForGoal[gid] && !producesCap[intentID] {
-				continue
-			}
+			// Every verified intent linked to a starving goal gets GoalDemand
+			// without requiring a fixed produces enum so creative divergent
+			// hypotheses are never starved.
 			sig.GoalDemand[intentID] = true
 		}
+		_ = hasCapForGoal
+		_ = producesCap
 	}
 	// Candidates with neither a goal edge nor a declared reason are silent drift.
 	// Declared reasons (exploration/seed/human_direct/cleanup) keep their upside:
@@ -1095,35 +1094,15 @@ GROUP BY r.route`, s.expID)
 		}
 		switch {
 		case recentTotal >= 5 && recentEmpty == recentTotal:
-			// Consecutive 5 empty outcomes cool down dead routes and stop
-			// applyBreadthSlotReservation from repeatedly re-picking them.
-			sig.RouteMomentum[route] = -40
+			// Gentle same-tier nudge after 5 consecutive empty runs; never
+			// blacklists deep/hard attack paths.
+			sig.RouteMomentum[route] = -10
 		case breakthroughs >= 2:
 			sig.RouteMomentum[route] = 60
 		case breakthroughs == 1:
 			sig.RouteMomentum[route] = 40
 		}
 		_ = caps // fact enables are clues; only verified breakthroughs earn momentum
-	}
-	// Mild cost-aware information-gain damping: routes that spend >= 150k
-	// incremental (non-cached) tokens without any breakthrough receive a gentle
-	// capped score penalty (max -25). CacheRead is intentionally excluded so
-	// warm, high-cache-hit deep chains are not penalized for cheap cached context.
-	if costs, cerr := s.RouteCostStats(20); cerr == nil && len(costs) > 0 {
-		for _, c := range costs {
-			if c.Route == "" || sig.RouteMomentum[c.Route] > 0 {
-				continue
-			}
-			totalTokens := c.InputTokens + c.OutputTokens + c.CacheWrite
-			if totalTokens < 150_000 {
-				continue
-			}
-			penalty := -float64(totalTokens/50_000) * 5.0
-			if penalty < -25 {
-				penalty = -25
-			}
-			sig.RouteCostPenalty[c.Route] = penalty
-		}
 	}
 	return sig, rrows.Err()
 }

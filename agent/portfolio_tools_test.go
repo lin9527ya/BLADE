@@ -76,7 +76,7 @@ func goalRow0(t *testing.T, ts *db.ExplorationStore) int64 {
 
 func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=10, hardCap=20
+	tools.SetWorkerConcurrency(2) // softCap=16, hardCap=32
 
 	// An open goal must exist: self-assigned priority only matters (and only may
 	// be distrusted) while there is a goal to serve. Link the seed intent so the
@@ -92,7 +92,7 @@ func TestAddIntentBackpressureAllowsHighPriorityBreakthroughs(t *testing.T) {
 	// Fill up to hardCap directly via store (already includes 1 open intent from
 	// newToolWorker). Backlog rows are goal-linked so the shared unlinked quota
 	// does not intercept the request before the hardCap check.
-	for i := 0; i < 19; i++ {
+	for i := 0; i < 31; i++ {
 		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("backlog %d", i), "goal_id": goalRow0(t, ts)}, 5, nil, "planner", []db.IntentEdge{{From: goalRow0(t, ts), Rel: db.RelSpawns}}); err != nil {
 			t.Fatal(err)
 		}
@@ -170,8 +170,8 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 		}
 	}
 
-	// Overloaded queue (claimable >= softCap=12) suppresses idle/standby nudges and restores backpressure banner.
-	for i := 0; i < 12; i++ {
+	// Overloaded queue (claimable >= softCap=16) suppresses idle/standby nudges and shows load hint banner.
+	for i := 0; i < 16; i++ {
 		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("queue %d", i)}, 5, nil, "planner"); err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 		t.Fatalf("expected overloaded with 0 idle/standby deficit, got %+v", overBudget)
 	}
 	overBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": overBudget.toMap()})
-	if !strings.Contains(overBanner, "队列背压提示") {
+	if !strings.Contains(overBanner, "队列负载提示") {
 		t.Fatalf("expected overload banner, got %q", overBanner)
 	}
 }
@@ -230,10 +230,10 @@ func TestFrontierBudgetStandbyTargetPure(t *testing.T) {
 		wantSoft int
 		wantHard int
 	}{
-		{2, 10, 20},
-		{3, 10, 20},
-		{4, 12, 20},
-		{8, 24, 40},
+		{2, 16, 32},
+		{3, 16, 32},
+		{4, 16, 32},
+		{8, 32, 64},
 	} {
 		nilTools.SetWorkerConcurrency(tc.workers)
 		soft, hard := nilTools.frontierBudgetCaps()

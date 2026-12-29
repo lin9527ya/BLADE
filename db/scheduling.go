@@ -250,11 +250,11 @@ func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signal
 	if reserve <= 0 || len(ranked) <= 1 || ranked[0] == nil {
 		return ranked
 	}
-	// Under active deepen focus with multi-worker concurrency (workers >= 3),
-	// keep at most 1 breadth slot for independent high-value routes (aligned with
-	// adaptiveFocusBlock) while concentrating the remaining workers on focus.
-	if ranked[0].Schedule != nil && ranked[0].Schedule.Components.Focus >= 100 && reserve > 1 {
-		reserve = 1
+	// Under active deepen focus with multi-worker concurrency, still preserve
+	// up to 2 independent breadth slots (when workers >= 4) so divergent attack
+	// angles keep moving alongside the focused chain.
+	if ranked[0].Schedule != nil && ranked[0].Schedule.Components.Focus >= 100 && reserve > 2 {
+		reserve = 2
 	}
 	maxPerRoute := workers - reserve
 	if maxPerRoute < 1 {

@@ -58,8 +58,8 @@ const (
 
 // Drift correction thresholds. vars so tests can shrink them.
 var (
-	driftWakeAfter   = 10 * time.Minute
-	driftRewakeAfter = 20 * time.Minute
+	driftWakeAfter   = 20 * time.Minute
+	driftRewakeAfter = 30 * time.Minute
 	// driftMinCheckInterval bounds event-driven assessments: worker settles can
 	// be frequent, and the assessment runs several read queries.
 	driftMinCheckInterval = 10 * time.Second
@@ -174,7 +174,7 @@ func (e *Engine) maybeScheduleDriftAutoReset(t *Task, wakes int) bool {
 	if e == nil || t == nil || wakes < 3 {
 		return false
 	}
-	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlannerAutoContextReset, true) {
+	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlannerAutoContextReset, false) {
 		return false
 	}
 	planner, _ := e.snapshotFor(t)
@@ -216,7 +216,7 @@ func driftCorrectionSignature(a db.DriftCorrectionAssessment) string {
 
 func formatDriftCorrectionDetail(a db.DriftCorrectionAssessment, wakes int) string {
 	var b strings.Builder
-	b.WriteString("检测到能力目标持续产出错误类型的证据：")
+	b.WriteString("能力目标阶段性尚未取得高危/凭据/立足点级突破：")
 	for _, g := range a.Goals {
 		age := "从未有证明证据"
 		if g.LastEvidenceAge >= 0 {
@@ -231,9 +231,9 @@ func formatDriftCorrectionDetail(a db.DriftCorrectionAssessment, wakes int) stri
 				a.OffGoalLiveIntents, int(a.UnlinkedYieldShare*float64(a.YieldedFacts)+0.5), a.YieldedFacts, a.UnlinkedYieldShare*100)
 		}
 	}
-	fmt.Fprintf(&b, "这是第 %d 次偏航纠偏。", wakes)
+	fmt.Fprintf(&b, "这是第 %d 次破局发散提醒。", wakes)
 	if wakes >= 3 {
-		b.WriteString("连续多次纠偏仍未出现能力证据：停止重复同类外围审计，优先切换利用链或聚焦高价值突破口；若确已穷尽授权内技术路径，评估 abandon_goal 并在计划中说明阻塞原因。")
+		b.WriteString("多轮尝试仍未突破：建议跳出已停滞路径，大胆横向发散至新的攻击面、协议/接口、隐藏业务流程、前置源码/JS/API 契约审计或组合利用链；仅在授权范围内所有实质技术路线确已穷尽时，才评估 abandon_goal。")
 	}
 	return b.String()
 }

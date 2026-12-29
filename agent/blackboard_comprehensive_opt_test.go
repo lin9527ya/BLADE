@@ -82,7 +82,7 @@ func TestRenderWorkerScopedContextAndCheckpointProjection(t *testing.T) {
 		"completed login bypass check",
 		"本方向 2 跳因果前提",
 		"JWT uses HS256",
-		"同资产/同路线已证实死胡同",
+		"同区域历史未命中记录",
 		"SQLi on /login excluded",
 		"prepared statement",
 		"weak JWT secret",
