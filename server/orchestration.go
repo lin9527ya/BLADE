@@ -756,6 +756,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedPlaybookPromptForTechnique() // 打法沉淀提示词支持独立技巧卡与部分成果(一次性)
 	s.seedPlaybookTechniqueTools()       // 推送 playbook 工具新字段并播种 record_technique(一次性)
 	s.reseedPentestPrompt()              // pentest 提示词:加 lookup_playbooks 打法复用(一次性)
+	s.reseedLeanAutonomyPrompts()        // planner/worker 极简高自主默认提示词迁移（仅 origin=system，保留 append，一次性）
 	s.upgradeReporterTriggerMessage()    // 老库补迁移:让 reporter 回传 evidence_version(一次性)
 	s.seedFindingTrafficTools()          // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingWorkflowTools()
@@ -905,6 +906,45 @@ func (s *Server) reseedMainAgentPrompt() {
 		return
 	}
 	log.Printf("[prompts] mainagent 提示词已追加新默认版本(加入目标达成后反问建目标,一次性)")
+}
+
+// reseedLeanAutonomyPrompts upgrades untouched system-origin planner & worker
+// prompts in existing DBs to the lean autonomy templates while preserving any
+// user-edited prompts (origin != "system") and preserving append_text.
+func (s *Server) reseedLeanAutonomyPrompts() {
+	const flag = "lean_autonomy_prompts_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	targets := []struct {
+		key  string
+		body string
+	}{
+		{"planner", agent.PlannerPromptBody()},
+		{"worker", agent.WorkerPromptBody()},
+	}
+	for _, tgt := range targets {
+		if strings.TrimSpace(tgt.body) == "" {
+			continue
+		}
+		a, err := s.m.pg.GetAgentByKey(tgt.key)
+		if err != nil || a == nil {
+			continue
+		}
+		if origin, err := s.m.pg.CurrentPromptOrigin(a.ID); err != nil || origin != "system" {
+			continue
+		}
+		if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && strings.TrimSpace(cur) == strings.TrimSpace(tgt.body) {
+			continue
+		}
+		curAppend, _ := s.m.pg.CurrentPromptAppend(a.ID)
+		if _, err := s.m.pg.SavePromptWithAppendOrigin(a.ID, tgt.body, curAppend, "极简高自主内核默认提示词", "system", "system"); err != nil {
+			log.Printf("[prompts] %s 极简默认提示词迁移失败: %v", tgt.key, err)
+			continue
+		}
+		log.Printf("[prompts] %s 提示词已平滑迁移至极简高自主默认版本（已保留 append 与历史版本）", tgt.key)
+	}
 }
 
 // reporterToolCallMessage 必须无条件要求先读一次 get_finding_traffic 再写报告。

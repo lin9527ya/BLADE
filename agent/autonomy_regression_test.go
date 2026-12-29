@@ -9,9 +9,8 @@ import (
 func TestPlannerPromptsDoNotHardBanInfoOrReconIntentions(t *testing.T) {
 	texts := map[string]string{
 		"plannerDefaultTmpl": plannerDefaultTmpl,
-		"plannerCore":        plannerCoreContractBlock,
+		"plannerKernel":      plannerKernelContractBlock,
 		"scopeExpansion":     scopeExpansionBlock,
-		"blackboardView":     blackboardViewBlock,
 		"projectionBudget":   projectionBudgetBlock,
 	}
 	for name, body := range texts {
@@ -25,9 +24,6 @@ func TestPlannerPromptsDoNotHardBanInfoOrReconIntentions(t *testing.T) {
 				t.Fatalf("%s 含绝对禁令 %q：探索信号不应封杀前置侦察/源码审计", name, banned)
 			}
 		}
-	}
-	if !strings.Contains(plannerCoreContractBlock, "能力链前置") {
-		t.Fatal("planner 提示需明确 info/离线源码审计在能力链前置时仍可派")
 	}
 	if !strings.Contains(scopeExpansionBlock, "agent_scope_expansion_policy") {
 		t.Fatal("planner 范围提示需说明可配置的扩面策略")

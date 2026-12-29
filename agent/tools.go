@@ -2881,26 +2881,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("当前有未达成目标 %v：新意图必须填写 goal_id，或显式声明 goal_unlinked_reason=exploration（纯探索/全局侦察）", openIDs)
 		case reason == "":
 			reason = "no_open_goal"
-		case reason != "cleanup" && len(openIDs) > 0:
-			// 无目标外围探索不再硬拒绝，仅在超出软参考线时给温和提醒（总量仍由全局 hardCap 兜底）。
-			exploreClaimable := exploreClaimableOverride
-			if exploreClaimable < 0 {
-				if cnt, cerr := t.ts.CountLiveUnlinkedDeclared(); cerr == nil {
-					exploreClaimable = cnt
-				}
-			}
-			exploreSoftRef := max(6, t.effectiveWorkerConcurrency()*2)
-			if exploreClaimable >= exploreSoftRef {
-				warnings = append(warnings, fmt.Sprintf(
-					"提示：当前存在未达成目标 %v，无目标外围探索(goal_unlinked_reason=%q)活跃数较多 (%d >= %d)，已放行入队；若该方向服务具体目标，直接绑定 goal_id 即可",
-					openIDs, reason, exploreClaimable, exploreSoftRef))
-			}
 		}
 	} else if !goalPresent && reason == "" {
 		reason = "no_open_goal"
 	}
-	goalRequiresCapability := false
-	capabilityProducesMissing := false
+	_ = exploreClaimableOverride
 	if goalPresent {
 		goal, err := t.ts.GetNode(goalID)
 		if err != nil {
@@ -2917,11 +2902,6 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		} else if prereq > 0 {
 			return 0, warnings, false, false, "", fmt.Errorf("目标 %d 被前置目标 %d 阻塞：先推进前置目标；不要为阻塞目标创建占位/文档/汇总意图。若确有独立的前置准备，改用 goal_unlinked_reason=exploration；若前置关系标错，先 remove", goalID, prereq)
 		}
-		var gp struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(goal.Payload, &gp)
-		goalRequiresCapability = db.GoalRequiresCapabilityEvidence(gp.Text)
 	}
 	// 意图可以派生自事实/发现，也可以直接派生自战果（据点/凭据）与已摄入的
 	// AD/云对象：目标本身可能就是“拿到某台机器 Shell”或“拿到某条凭据”，强迫
@@ -3070,36 +3050,10 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			return 0, warnings, false, false, "", fmt.Errorf("%s", b.String())
 		}
 	}
-	// goal_id 不是免费标签。带 goal_id 的意图要能沿证据图追溯到该目标分支，
-	// 或与目标已有分支共享资产；否则标记 goal_link_verified=false。创建仍然
-	// 放行（交付类目标可能确实没有 parent/asset），但该标记会让它失去
-	// GoalTier=+2 与 priority>=8 的 hardCap 豁免——正是"贴标签白嫖"的两个口子。
-	// 生产数据里"零目标请求"的离线分析意图 100% 都贴了 goal_id，且 24/31 条
-	// 摘要含"离线/本地源码"，说明这个缺口是实际被利用的，而不是理论风险。
-	goalLinkVerified := false
-	if goalID > 0 {
-		reachable, hasBranches, rerr := t.ts.GoalBranchReachability(goalID, parents, anchors)
-		if rerr != nil {
-			return 0, warnings, false, false, "", fmt.Errorf("目标关联校验失败：%w", rerr)
-		}
-		// Top-level divergent hypotheses bound to an open goal with concrete
-		// in-scope assets OR an explicit route/hypothesis/mechanism are genuine
-		// autonomous exploration angles toward the goal — never penalize them
-		// just because they didn't branch off the first intent.
-		freshDivergentHypothesis := len(parents) == 0 && (len(anchors) > 0 ||
-			strings.TrimSpace(it.Route) != "" ||
-			strings.TrimSpace(it.Hypothesis) != "" ||
-			strings.TrimSpace(it.Mechanism) != "")
-		goalLinkVerified = reachable || !hasBranches || freshDivergentHypothesis
-		if !goalLinkVerified {
-			warnings = append(warnings, fmt.Sprintf(
-				"意图与目标 %d 缺少具体资产/假设/血缘锚点：已创建但暂标 goal_link_verified=false；建议补充 asset_ids、hypothesis 或 route 以明确目标推进路径",
-				goalID))
-		}
-		if goalRequiresCapability && !db.ProducesCapability(it.Produces) {
-			capabilityProducesMissing = true
-		}
-	}
+	// Lean Autonomy Kernel: every intent bound to a validated open goal_id is
+	// trusted as a legitimate exploration angle toward that goal (no graph-reach
+	// penalty or warning that discourages fresh divergent hypotheses).
+	goalLinkVerified := goalID > 0
 	if t.ts != nil {
 		if similar, serr := t.ts.SimilarLiveIntents(it.Summary, 3); serr == nil && len(similar) > 0 {
 			ids := make([]string, 0, len(similar))
@@ -3114,10 +3068,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	payload := map[string]any{"summary": it.Summary}
 	if goalID > 0 {
 		payload["goal_id"] = goalID
-		payload["goal_link_verified"] = goalLinkVerified
-		if capabilityProducesMissing {
-			payload["capability_produces_missing"] = true
-		}
+		payload["goal_link_verified"] = true
 	}
 	if reason != "" {
 		payload["goal_unlinked_reason"] = reason
@@ -3256,11 +3207,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 	// goal_unlinked_reason still cannot bypass the cap (label gaming).
 	isHighPriorityBreakthrough := breakthroughParent || (priority >= 8 && (goalLinkVerified || noOpenGoals))
 	if t.ts != nil {
-		softCap, hardCap := t.frontierBudgetCaps()
+		_, hardCap := t.frontierBudgetCaps()
 		claimable := claimableOverride
 		if claimable < 0 {
 			if snap, serr := t.ts.IntentDispatchSnapshot(); serr == nil {
-				_, claimable = snap.ExploreWorkCounts() // 自动验证不占自主探索的 hard/soft cap
+				_, claimable = snap.ExploreWorkCounts() // 自动验证不占自主探索的 hard cap
 			}
 		}
 		routeLive := 0
@@ -3287,26 +3238,12 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 				routeKey, routeLive, routeBacklogCap, claimable, hardCap)
 		case claimable >= hardCap && !isHighPriorityBreakthrough && !freshBreadthBypass:
 			return 0, warnings, false, false, routeKey, fmt.Errorf(
-				"活跃队列已达硬上限 (%d >= %d)：禁止继续堆积常规广度意图（priority=%d）。请先调用 reprioritize_intents 降权/暂缓(park)/封存(retire)无关支线或 drop_intent 清理低效分支；仅高价值突破方向(priority >= 8 或直接派生自高危确认发现/战果)或全新独立路线保留名额允许入队",
-				claimable, hardCap, priority)
+				"活跃队列已达硬上限 (%d >= %d)：请先用 reprioritize_intents / drop_intent 清理旧分支后再追加新方向",
+				claimable, hardCap)
 		case claimable >= hardCap && freshBreadthBypass:
 			warnings = append(warnings, fmt.Sprintf(
 				"已启用全新独立路线广度保留名额（route=%s 在队列积压 %d >= hard_cap %d 时仍准予入队）",
 				routeKey, claimable, hardCap))
-		case claimable >= softCap && !isHighPriorityBreakthrough:
-			warnings = append(warnings, fmt.Sprintf(
-				"当前待领队列较充裕 (%d >= soft_cap %d)：可按需用 reprioritize_intents 把最有突破潜力的方向排到队头",
-				claimable, softCap))
-		}
-	}
-	if db.IsKnownCVEText(it.Route, it.Mechanism, it.Summary) {
-		if cveStats, cerr := t.ts.CVEIntentStats(); cerr == nil {
-			cveSoftCap := db.KnownCVEConcurrencyCap(t.effectiveWorkerConcurrency())
-			if cveStats.CVELive >= cveSoftCap {
-				warnings = append(warnings, fmt.Sprintf(
-					"提示：当前已有 %d 条已知 CVE/历史漏洞核验意图在队列中（非 CVE 目标实测 %d 条），已放行入队；即使已识别精确 CMS/组件版本，也建议将同一资产的多个版本 CVE 合并为 1–2 条集中核验，其余并发优先投入不依赖 CMS 核心版本的自定义接口、鉴权越权、业务逻辑、其他端口服务与配置缺陷实测",
-					cveStats.CVELive, cveStats.NonCVELive))
-			}
 		}
 	}
 	if it.AllowDuplicate {

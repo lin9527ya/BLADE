@@ -739,30 +739,10 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 	}
 	if len(drift) > 0 {
-		// Advisory only: highlight signals that usually deserve a second look.
-		// They never change scheduling or reject intents; the planner decides.
+		// Lean Autonomy Kernel: surface only objective mechanical loop/honeypot
+		// and open proof-gap signals; never nag the model with subjective
+		// "too many CVEs / unlinked share / self-assigned priority" scolding.
 		var review []string
-		if share, ok := drift["unlinked_branch_yield_share"].(float64); ok && share >= 0.5 {
-			review = append(review, "多数产出来自无目标分支")
-		}
-		if share, ok := drift["priority_self_assigned_gt8_share"].(float64); ok && share >= 0.25 {
-			review = append(review, "大量高优先级由规划者自行指定")
-		}
-		if gaps, ok := drift["goal_gaps"].([]map[string]any); ok && len(gaps) > 0 {
-			review = append(review, "存在目标缺口")
-		}
-		if mins, ok := drift["focus_age_min"].(int); ok && mins >= 120 {
-			review = append(review, "当前 focus 已持续较久")
-		}
-		if n, ok := drift["intents_goal_link_unverified"].(int); ok && n > 0 {
-			review = append(review, "存在与目标无结构关联的活跃意图")
-		}
-		if n, ok := drift["intents_capability_produces_missing"].(int); ok && n > 0 {
-			review = append(review, "存在未声明能力产出的能力目标意图")
-		}
-		if n, ok := drift["unanchored_observed_facts"].(int); ok && n > 0 {
-			review = append(review, "存在只有文字说明、无结构化锚点的 observed 事实")
-		}
 		if loops, ok := drift["repeated_command_intents"].([]map[string]any); ok && len(loops) > 0 {
 			review = append(review, "有运行中的意图重复执行相同命令")
 		}
@@ -780,21 +760,13 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 				}
 			}
 		}
-		if low, lerr := t.ts.LowSeverityDerivedLiveIntents(3); lerr == nil && len(low) > 0 {
-			review = append(review, "有低危发现派生的意图仍在占用运行槽位")
-		}
-		if (cveStats.CVETotal >= 2 && cveStats.Total > 0 && float64(cveStats.CVETotal)/float64(cveStats.Total) >= 0.4) ||
-			(cveStats.CVELive >= 2 && cveStats.NonCVELive == 0) {
-			review = append(review, "当前较多探索集中在已知 CVE/组件指纹核验，请确保主力并发投入目标自身接口、参数、权限、业务逻辑与配置缺陷实测；已知 CVE 仅在精确版本命中时作少量旁路")
-		}
-		if zeroEndpointWebGap {
-			review = append(review, "存活 Web 服务尚未梳理出具体业务接口/参数面（endpoints=0），请优先派发前端 JS/API 契约/目录与业务功能面测绘，再开展针对性漏洞实测")
-		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review
 		}
 		out["drift"] = drift
 	}
+	_ = cveStats
+	_ = zeroEndpointWebGap
 	// Advisory breadth/depth signals: facts only, no prescription. The planner
 	// decides whether to deepen a productive route, switch width, or keep waiting.
 	if stats, err := t.ts.RouteScorecard(12); err == nil && len(stats) > 0 {

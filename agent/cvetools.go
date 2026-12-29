@@ -23,26 +23,7 @@ import (
 //   - cve_exploit 只执行并返回输出，不自动产生 any 节点；真实回显由 worker 核验后
 //     用现有的 report_finding/report_foothold 登记。
 
-const cveLookupNote = "CVE/版本/指纹匹配只是受限旁路线索，不是漏洞证据；先按实际行为验证。" +
-	"不要把查 CVE 当主线，更不要对无版本号或通用栈反复搜公网历史 CVE；目标自身接口、参数、鉴权、业务逻辑与配置实测始终优先。" +
-	"cve_exploit 只执行库内脚本并返回输出/execution_id，不会自动产生 finding 或据点；" +
-	"真实可复现的输出才能用 report_finding/report_foothold 登记。"
-
-// cveToolBlock 是代码持有的 CVE 纪律，追加在 worker 可编辑提示词之后。
-// 与 hintLifecycleBlock 同一模式：旧库里的自定义提示词也能收到这条纪律。
-const cveToolBlock = `
-
-**已知 CVE 核验（受限旁路，不替代目标实测）**：
-- **定位**：CVE 匹配只是发现**非通用组件的明确版本号**或**强唯一指纹**时的快速旁路核验，**不是**渗透测试主线；即使拿到精确 CMS/框架版本号（厂商常 backport 修复，且真正高危洞常在自定义业务、插件、伴生接口或配置层），也禁止把整轮精力耗在逐条翻测老 CVE 上而跳过目标自身接口、参数、鉴权、业务逻辑与配置实测。
-- **精确触发与快速止损**：仅在拿到具体产品+明确版本（或强唯一指纹）时，用 lookup_cves(asset_id) 快速核对本地库；优先验证 1–2 条最匹配的高危 CVE，若确认已修复/受阻则及时写回结论并转向目标自定义功能面与非 CMS 攻击面，不沉迷于继续刷第 4、5 个陈旧历史 CVE。
-- **未命中或版本未知即转向实测**：本地库无匹配、版本未知、或目标只暴露通用基础栈（nginx/apache/iis/php/jquery/vue/react 等）时，**不要**反复用 web_search/Bash 泛搜历史 CVE——立即回到目标自身攻击面做实际行为测试。仅在确切掌握特定组件精确版本号且高价值时，才允许最多 1 次定向公网核对并立刻回目标实测。
-- 本地库有条目、版本匹配且有脚本时才可 cve_exploit(cve_id, asset_id, target, args)；公网找到但本地库没有的 CVE 不能 cve_exploit，按实际机理构造最小请求验证。
-- cve_exploit 只执行并返回输出/execution_id，**不会自动产生 finding 或据点**；输出必须自己核实，真实可复现才用 report_finding/report_foothold 登记。
-- **本地匹配和公网搜索结果都只是线索，不是证据**；不能据此报漏洞或据此判定目标达成。`
-
-const cveLookupBlock = `
-
-**已知 CVE 核验（受限旁路，不替代目标实测）**：仅当识别到非通用组件的确切版本号或强唯一指纹时，可用 lookup_cves(asset_id) 快速核对本地线索。即使命中精确 CMS/框架版本，CVE 验证也只作 ≤1/3 并发的合并旁路（同资产多个版本 CVE 合并为 1–2 条集中核验，绝不挤占不依赖 CMS 核心版本的自定义接口/插件/业务/鉴权/注入/伴生服务/配置实测主航道）。本地库无匹配、版本未知或仅通用技术栈时，不要派发「去公网搜 CVE」类意图，直接规划目标自身攻击面与行为测试。脚本执行由 worker 的 cve_exploit 负责（规划层/主 Agent 只查线索，不执行脚本，匹配不是证据）。`
+const cveLookupNote = "CVE 匹配只是线索，不是漏洞证据；请回到目标按实际行为验证。cve_exploit 只返回执行输出，不会自动登记 finding 或据点。"
 
 func cveAgentView(c db.CVE) map[string]any {
 	return map[string]any{

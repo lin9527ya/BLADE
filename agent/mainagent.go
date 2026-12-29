@@ -284,19 +284,19 @@ func mainAgentSystemParts(goal, dataDir, workDir string) (staticPart, dynamicPar
 	}
 	if !usesDynamicVar {
 		body := renderSystem("mainagent", staticTmpl, MainVars{DataDir: dataDir, Now: nowStr()})
-		staticPart = body + cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
+		staticPart = body + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
 		dynamicPart = "当前任务目标：" + strings.TrimSpace(goal) + artifactSpec(workDir)
 		return staticPart, dynamicPart
 	}
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	staticPart = cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
+	staticPart = egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
 	dynamicPart = body + artifactSpec(workDir)
 	return staticPart, dynamicPart
 }
 
 func mainAgentSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + artifactSpec(workDir) + cveLookupBlock + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
+	return body + artifactSpec(workDir) + egressDisciplineBlock(false) + untrustedDataBlock() + mainAgentCallbackBlock + authorizedTestingBlock
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if

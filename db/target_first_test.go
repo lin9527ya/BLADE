@@ -190,9 +190,10 @@ func TestTaskAttackSurfaceSummaryAndCVEIntentStats(t *testing.T) {
 	}
 }
 
-func TestIsKnownCVETextAndBreadthBucketing(t *testing.T) {
+func TestIsKnownCVETextClassification(t *testing.T) {
 	// Historical CMS/component advisory descriptions (with or without explicit CVE ID)
-	// must be classified as known-CVE intents.
+	// are classified as known-CVE intents for read-only stats without interfering
+	// with scheduler routing.
 	for _, tc := range []struct {
 		route, mech, summary string
 		want                 bool
@@ -201,7 +202,7 @@ func TestIsKnownCVETextAndBreadthBucketing(t *testing.T) {
 		{"wp-advisory", "", "测试 WordPress 6.4.2 历史漏洞与公开 PoC", true},
 		{"scan", "", "运行 nuclei 模板批量扫描 Drupal 10.1", true},
 		{"cnvd", "", "核验 CNVD-2023-12345 组件漏洞", true},
-		// Target-native custom behavior on a CMS site must NOT be flagged as known-CVE!
+		// Target-native custom behavior on a CMS site must NOT be flagged as known-CVE.
 		{"wp-custom-upload", "upload", "测试 WordPress 自定义插件 /api/upload 文件上传绕过", false},
 		{"orders-idor", "idor", "测试 /api/v2/orders 水平越权 IDOR", false},
 		{"nginx-misconfig", "misconfig", "检测反代路径穿越与配置泄露", false},
@@ -209,21 +210,5 @@ func TestIsKnownCVETextAndBreadthBucketing(t *testing.T) {
 		if got := IsKnownCVEText(tc.route, tc.mech, tc.summary); got != tc.want {
 			t.Fatalf("IsKnownCVEText(%q, %q, %q) = %v, want %v", tc.route, tc.mech, tc.summary, got, tc.want)
 		}
-	}
-
-	// Distinct CVE routes must collapse into one __known_cve__ breadth bucket so
-	// 5 CMS CVEs cannot impersonate 5 diverse routes and starve non-CVE testing.
-	cveA := &Node{ID: 1, Priority: 9, State: "open", Payload: []byte(`{"summary":"验证 CVE-2022-24086","route":"cve-2022-24086"}`), Schedule: &IntentScheduleExplanation{}}
-	cveB := &Node{ID: 2, Priority: 9, State: "open", Payload: []byte(`{"summary":"验证 CVE-2024-34102","route":"cve-2024-34102"}`), Schedule: &IntentScheduleExplanation{}}
-	native := &Node{ID: 3, Priority: 6, State: "open", Payload: []byte(`{"summary":"测试自定义支付接口越权","route":"checkout-idor"}`), Schedule: &IntentScheduleExplanation{}}
-	routes := map[int64]string{1: "cve-2022-24086", 2: "cve-2024-34102", 3: "checkout-idor"}
-	sig := IntentDispatchSignals{
-		RunningByRoute:  map[string]int{"cve-2021-99999": 1},
-		KnownCVERunning: 1,
-		RouteMomentum:   map[string]float64{},
-	}
-	out := applyBreadthSlotReservation([]*Node{cveA, cveB, native}, routes, sig, 5)
-	if out[0].ID != native.ID {
-		t.Fatalf("expected non-CVE target-native intent #%d to be promoted over clustered CVEs, got #%d", native.ID, out[0].ID)
 	}
 }
