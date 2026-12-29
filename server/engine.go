@@ -1362,7 +1362,12 @@ const (
 	steerFromPlanner        steerSource = iota // planner / 主 Agent 的 steer_work 工具（或 TMS/反蜜罐等紧急硬指令）
 	steerFromHuman                             // 人在会话页直接对运行中的 Worker 发的提示
 	steerFromSystemAdvisory                    // 后台自动观测建议（停滞提醒、非人工突破广播等）：非阻塞尾部注入，不中断工具调用
+	steerFromPeerShare                         // 同伴 Worker 实时分享的已验证绕过技巧/共享会话：非阻塞尾部注入，不受停滞冷却拦截
 )
+
+func (s steerSource) isNonBlockingAdvisory() bool {
+	return s == steerFromSystemAdvisory || s == steerFromPeerShare
+}
 
 // steerMsg 是一条待投递的即时指令（FIFO 队列元素）。
 type steerMsg struct {
@@ -1379,6 +1384,8 @@ func (m steerMsg) render() string {
 		return "【人工实时提示】" + m.text + "\n（这是人（操作者）对本意图的即时指令" + tail
 	case steerFromSystemAdvisory:
 		return "【系统观测提示（仅供参考，非强制指令）】" + m.text
+	case steerFromPeerShare:
+		return "【同伴实时技巧共享】" + m.text
 	}
 	return "【规划者实时纠偏】" + m.text + "\n（这是规划者对本意图的即时指令" + tail
 }
@@ -1491,7 +1498,7 @@ func (e *Engine) drainBlockingSteer(intentID int64) (steerMsg, bool) {
 	defer e.steerMu.Unlock()
 	q := e.steerBox[intentID]
 	for i, msg := range q {
-		if msg.from == steerFromSystemAdvisory {
+		if msg.from.isNonBlockingAdvisory() {
 			continue
 		}
 		if len(q) == 1 {
@@ -1517,7 +1524,7 @@ func (e *Engine) drainAdvisorySteers(intentID int64) []string {
 	var out []string
 	kept := q[:0]
 	for _, msg := range q {
-		if msg.from == steerFromSystemAdvisory {
+		if msg.from.isNonBlockingAdvisory() {
 			out = append(out, msg.render())
 		} else {
 			kept = append(kept, msg)

@@ -104,6 +104,7 @@ type Worker struct {
 	notifyWake               func(wokenIntentIDs []int64, causeNodeID int64)
 	notifyPremiseInvalidated func(impactedIntentIDs []int64, causeNodeID, causeIntentID int64, summary string)
 	notifyRace               func(outcome db.RaceOutcome)
+	notifyPeerTechnique      func(ev PeerTechniqueEvent)
 	notifyAsset              func(summary string)
 	notifyWorkers            func()
 	// injectConstraints resolves whether this task's operation constraints get
@@ -373,8 +374,12 @@ func (w *Worker) SetNotifyPremiseInvalidated(fn func(impactedIntentIDs []int64, 
 
 // SetNotifyRace wires the race-resolution callback (see ToolSet.notifyRace).
 func (w *Worker) SetNotifyRace(fn func(outcome db.RaceOutcome)) { w.notifyRace = fn }
-func (w *Worker) SetNotifyAsset(fn func(summary string))        { w.notifyAsset = fn }
-func (w *Worker) SetNotifyWorkers(fn func())                    { w.notifyWorkers = fn }
+
+// SetNotifyPeerTechnique wires the real-time sibling broadcast callback for
+// proven in-task bypass techniques and shared HTTP sessions.
+func (w *Worker) SetNotifyPeerTechnique(fn func(ev PeerTechniqueEvent)) { w.notifyPeerTechnique = fn }
+func (w *Worker) SetNotifyAsset(fn func(summary string))                { w.notifyAsset = fn }
+func (w *Worker) SetNotifyWorkers(fn func())                            { w.notifyWorkers = fn }
 
 func (w *Worker) SetCompactionWindowResolver(fn func() int) { w.windowFn = fn }
 
@@ -533,10 +538,13 @@ const writebackBaselineBlock = `
 // techniqueCaptureBlock 是**代码持有**的部分成果沉淀纪律：旧库用户改过默认提示词也生效。
 const techniqueCaptureBlock = `
 
-【过程技巧沉淀（代码持有）】
-- 绕过 CDN/WAF/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证成功后，即使还没拿到 shell/据点、目标未达成，也立即用 record_technique 上报（title/barriers/steps/evidence，evidence 写前后对照关键回显）；猜测/未验证不要报。
-- 遇到上述障碍时可先 lookup_playbooks(barriers=[...], asset_id=...) 查技巧卡；技巧卡是局部经验，套用前先核对当前指纹/障碍/现象，不要把技巧当完整利用链。
-- record_technique 只是登记待沉淀事实，不改变目标证明；真正可复用的经验由打法沉淀 agent 核对 trace 后写入玩法库。`
+【过程技巧沉淀（代码持有）· 同伴实时共享】
+- 绕过 CDN/WAF/Cloudflare/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证成功后，即使还没拿到 shell/据点、目标未达成，也立即用 record_technique 上报（title/barriers/steps/evidence，evidence 写前后对照关键回显）；猜测/未验证不要报。
+- **立即共享给同任务同伴**：调用 record_technique 会实时广播给本任务内所有并发在跑的同伴 Worker；若拿到了可复用的 Cookie（如 cf_clearance/登录态）或配套 User-Agent/绕过 Header，务必传 session（及可选 headers、host）写入任务级共享会话，同伴即可直接用 http_request(session="...") 复用。
+- **其他有用情报也一键互通**：当你发现对其他并发同伴有直接复用价值的信息（例如真实源站 IP、隐藏 API 前缀、全局必填 Header/签名规律、限速阈值、关键源码路径、有效测试账号特征等），在 record_fact 时传 share_with_peers=true 即可实时广播全队；此外 report_credential / report_foothold / report_finding 及高价值共享会话也会自动通知同伴。
+- **优先复用同伴技巧与共享情报**：收到【同伴实时技巧共享】通知，或启动上下文出现【本任务同伴已验证绕过/实操技巧】/【本任务已有共享 HTTP 会话】/【本任务同伴最新共享情报与战果】时，优先直接复用（可用 http_request(session="...")、session_login(credential_id=...) 或 node_detail 查完整细节），不要重复攻克已被同伴打通的同一障碍或重复摸排。
+- 遇到上述障碍时也可先 lookup_playbooks(barriers=[...], asset_id=...) 查技巧卡；技巧卡是局部经验，套用前先核对当前指纹/障碍/现象，不要把技巧当完整利用链。
+- record_technique 只是登记待沉淀事实并做任务内同伴共享，不改变目标证明；真正可复用的跨任务经验由打法沉淀 agent 核对 trace 后写入玩法库。`
 
 // workerTrafficBlock is 段 [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.
@@ -895,6 +903,75 @@ func renderWorkerScopedContext(view *db.WorkerScopedView) string {
 			b.WriteString(fmt.Sprintf("\n- #%d [%s, +%d/-%d] %s", h.ID, h.State, h.Supports, h.Refutes, clipLine(SanitizeUntrusted(text), 180)))
 		}
 	}
+	if len(view.TaskTechniques) > 0 {
+		b.WriteString("\n\n【本任务同伴已验证绕过/实操技巧（全任务共享，直接复用，勿重复攻克同类障碍；完整细节可调 node_detail(id)）】")
+		for _, tech := range view.TaskTechniques {
+			tag := "technique"
+			if len(tech.Barriers) > 0 {
+				tag = strings.Join(tech.Barriers, "/")
+			}
+			line := fmt.Sprintf("\n- #%d [%s] %s", tech.ID, clipLine(SanitizeUntrusted(tag), 40), clipLine(SanitizeUntrusted(tech.Title), 140))
+			if tech.Session != "" {
+				line += fmt.Sprintf(" | 可直接复用 session=%q（http_request(session=%q)）", tech.Session, tech.Session)
+			}
+			if tech.Host != "" {
+				line += " | host=" + clipLine(SanitizeUntrusted(tech.Host), 60)
+			}
+			if tech.Steps != "" {
+				line += " | 步骤：" + clipLine(SanitizeUntrusted(tech.Steps), 220)
+			}
+			b.WriteString(line)
+		}
+	}
+	if len(view.TaskSharedIntel) > 0 {
+		b.WriteString("\n\n【本任务同伴最新共享情报与战果（全任务共享，可直接复用/串联，完整细节查 node_detail(id)）】")
+		for _, item := range view.TaskSharedIntel {
+			label := item.Kind
+			if item.Tag != "" {
+				label += "/" + item.Tag
+			}
+			line := fmt.Sprintf("\n- #%d [%s] %s", item.ID, clipLine(SanitizeUntrusted(label), 48), clipLine(SanitizeUntrusted(item.Summary), 160))
+			if item.Kind == db.KindCredential {
+				if item.Username != "" {
+					line += " | user=" + clipLine(SanitizeUntrusted(item.Username), 40)
+				}
+				line += fmt.Sprintf(" | 可直接用 session_login(credential_id=%d, ...)", item.ID)
+			}
+			if item.Host != "" {
+				line += " | host=" + clipLine(SanitizeUntrusted(item.Host), 60)
+			}
+			if item.Detail != "" {
+				line += " | 详情：" + clipLine(SanitizeUntrusted(item.Detail), 180)
+			}
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+func renderWorkerSharedSessions(taskRoot string) string {
+	sessions := ListSharedSessions(taskRoot)
+	if len(sessions) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n【本任务已有共享 HTTP 会话（可直接通过 http_request(session=\"名称\") 复用 Cookie 与配套 Header，勿重复过校验/登录）】")
+	for _, s := range sessions {
+		var parts []string
+		if len(s.Hosts) > 0 {
+			parts = append(parts, "hosts="+strings.Join(s.Hosts, ","))
+		}
+		if len(s.CookieNames) > 0 {
+			parts = append(parts, "cookies="+strings.Join(s.CookieNames, ","))
+		}
+		if len(s.HeaderNames) > 0 {
+			parts = append(parts, "headers="+strings.Join(s.HeaderNames, ","))
+		}
+		b.WriteString(fmt.Sprintf("\n- session=%q", s.Name))
+		if len(parts) > 0 {
+			b.WriteString(" (" + strings.Join(parts, "; ") + ")")
+		}
+	}
 	return b.String()
 }
 
@@ -1058,6 +1135,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetNotifyWake(w.notifyWake)                             // 前置事实满足 → 唤醒休眠意图
 	tsx.SetNotifyPremiseInvalidated(w.notifyPremiseInvalidated) // 前置事实被推翻/替代 → 实时纠偏在跑 Worker
 	tsx.SetNotifyRace(w.notifyRace)                             // 先证者胜 → 取消同组兄弟
+	tsx.SetNotifyPeerTechnique(w.notifyPeerTechnique)           // 绕过技巧/共享会话 → 实时广播给同任务并发同伴
 	tsx.SetNotifyAsset(w.notifyAsset)                           // 新资产登记 → 语义触发
 	tsx.SetNotifyWorkers(w.notifyWorkers)                       // 自动打法验证意图落库 → 立即唤醒调度
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
@@ -1268,6 +1346,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if block := renderWorkerScopedContext(scoped); block != "" {
 			intentTurn += block
 		}
+	}
+	if sessBlock := renderWorkerSharedSessions(filepath.Join(w.workDir, "tasks", strconv.FormatInt(taskID, 10))); sessBlock != "" {
+		intentTurn += sessBlock
 	}
 	input := overview
 	if strings.TrimSpace(input) == "" {

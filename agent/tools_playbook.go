@@ -528,15 +528,16 @@ func (t *ToolSet) recordPlaybook() actool.CoreTool {
 }
 
 // recordTechnique 让 worker 在**未打穿目标**时也能即时上报一条实测有效的绕过/中间技巧。
-// 它只写一条 observation fact（不直接写打法卡，也不带 capability enables），由调度层的
-// on_tool_call 触发器唤醒 playbook agent 核对 trace 后再用 record_playbook 沉淀。
+// 它写一条结构化 observation fact，立即通过 notifyPeerTechnique 广播给本任务内其他正在运行的
+// 同伴 Worker，并由调度层的 on_tool_call 触发器唤醒 playbook agent 核对 trace 后沉淀为技巧卡。
 func (t *ToolSet) recordTechnique() actool.CoreTool {
 	return t.writeExpTool("record_technique",
-		"记录一条**中途得来的可复用技巧**（不要求打穿目标、不要求拿到 shell 或达成 goal）：绕过 CDN/WAF/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证方法等。\n"+
-			"调用后平台会唤醒打法沉淀 agent 核对执行过程并沉淀为技巧卡（card_kind=technique）。只要本次实测确实绕过成功或取得可观测进展就立即上报，不要因为还没拿下目标而丢掉。\n"+
+		"记录一条**中途得来的可复用技巧**（不要求打穿目标、不要求拿到 shell 或达成 goal）：绕过 CDN/WAF/Cloudflare/人机验证/验证码/限速/登录墙、参数/编码变形、入口/指纹发现或局部验证方法等。\n"+
+			"调用后会**立即实时广播给本任务内所有并发在跑的同伴 Worker**（避免同伴重复攻克同一障碍），同时唤醒打法沉淀 agent 核对并沉淀为技巧卡（card_kind=technique）。\n"+
+			"若已拿到可复用的 Cookie（如 cf_clearance/登录态）或配套请求头（如 User-Agent/绕过头），请传 session（与可选 headers、host），平台会自动写入任务级共享会话，同伴直接调用 http_request(session=...) 即可复用。\n"+
 			"只报真实观察到的：必须给 evidence（前后对照请求/命令/关键回显）与 steps；只是猜测/未验证不要报。一条技巧只报一次，已有技巧不要重复报。",
 		obj(map[string]any{
-			"title":         str("【必填】一句话技巧名（如「Cloudflare 拦截 → 换编码后绕过」）"),
+			"title":         str("【必填】一句话技巧名（如「Cloudflare 挑战绕过 → 共享 cf_bypass 会话」）"),
 			"barriers":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "【必填】障碍标签：waf/cdn/captcha/rate_limit/auth/tls/other（可多个）"},
 			"technique_key": str("可选：手法 slug，同一技巧去重用"),
 			"summary":       str("可选：一行适用条件 + 效果"),
@@ -544,6 +545,9 @@ func (t *ToolSet) recordTechnique() actool.CoreTool {
 			"after":         str("可选：绕过后的可观测变化（状态码/正文/头/可访问资源）"),
 			"steps":         str("【必填】怎么绕过的可复用步骤"),
 			"evidence":      str("【必填】前后对照的原始证据：请求/命令与关键回显"),
+			"session":       str("可选：可复用的任务级共享 HTTP 会话名（如 cf_bypass / admin）；填写后同伴可用 http_request(session=...) 直接复用"),
+			"host":          str("可选：配合 session/headers 生效的目标主机名（如 target.com，默认 *）"),
+			"headers":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "可选：配套请求头（如 {\"User-Agent\": \"...\", \"Cookie\": \"cf_clearance=...\"}）；提供 session 时自动持久化到共享会话"},
 			"asset_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选）"},
 			"intent_id":     idp("当前意图 id（你领到的意图；默认取当前运行意图）"),
 		}, "title", "barriers", "steps", "evidence"),
@@ -557,6 +561,9 @@ func (t *ToolSet) recordTechnique() actool.CoreTool {
 				After        string            `json:"after"`
 				Steps        string            `json:"steps"`
 				Evidence     string            `json:"evidence"`
+				Session      string            `json:"session"`
+				Host         string            `json:"host"`
+				Headers      map[string]string `json:"headers"`
 				AssetIDs     []json.RawMessage `json:"asset_ids"`
 				IntentID     json.RawMessage   `json:"intent_id"`
 			}
@@ -579,12 +586,45 @@ func (t *ToolSet) recordTechnique() actool.CoreTool {
 			if evidence == "" {
 				return actool.Errorf("evidence 必填：给出前后对照的请求/命令与关键回显；没有实测证据不要报"), nil
 			}
+			sessionName := SanitizeSessionName(a.Session)
+			host := strings.ToLower(strings.TrimSpace(a.Host))
+			var headerNames []string
+			var cookieNames []string
+			sessionSaved := false
+			if sessionName != "" && len(a.Headers) > 0 {
+				for k, v := range a.Headers {
+					kn := strings.TrimSpace(k)
+					if kn == "" || strings.TrimSpace(v) == "" {
+						continue
+					}
+					headerNames = append(headerNames, kn)
+					if strings.EqualFold(kn, "Cookie") {
+						for _, part := range strings.Split(v, ";") {
+							if cn, _, ok := strings.Cut(strings.TrimSpace(part), "="); ok && strings.TrimSpace(cn) != "" {
+								cookieNames = append(cookieNames, strings.TrimSpace(cn))
+							}
+						}
+					}
+				}
+				if root := t.taskRootDir(); root != "" {
+					if _, serr := SaveSessionHeaders(root, sessionName, host, a.Headers); serr == nil {
+						sessionSaved = true
+					}
+				}
+			}
+
 			detail := "障碍：" + strings.Join(barriers, "/")
 			if v := strings.TrimSpace(a.TechniqueKey); v != "" {
 				detail += "\n手法键：" + v
 			}
 			if v := strings.TrimSpace(a.Summary); v != "" {
 				detail += "\n摘要：" + v
+			}
+			if sessionName != "" {
+				detail += "\n共享会话：http_request(session=" + strconv.Quote(sessionName) + ")"
+				if host != "" {
+					detail += "（host=" + host + "）"
+				}
 			}
 			if v := strings.TrimSpace(a.Before); v != "" {
 				detail += "\n受阻现象：" + v
@@ -593,24 +633,67 @@ func (t *ToolSet) recordTechnique() actool.CoreTool {
 			if v := strings.TrimSpace(a.After); v != "" {
 				detail += "\n绕过结果：" + v
 			}
+
+			extra := map[string]any{
+				"fact_type":          "technique",
+				"technique_title":    title,
+				"technique_barriers": barriers,
+				"technique_steps":    steps,
+			}
+			if v := strings.TrimSpace(a.TechniqueKey); v != "" {
+				extra["technique_key"] = v
+			}
+			if sessionName != "" {
+				extra["technique_session"] = sessionName
+			}
+			if host != "" {
+				extra["technique_host"] = host
+			}
+
 			id, err := t.recordOneFact(factItem{
-				Summary:    fmt.Sprintf("[绕过技巧] barriers=%s %s", strings.Join(barriers, ","), title),
-				Detail:     detail,
-				Evidence:   evidence,
-				Confidence: db.ConfidenceObserved,
-				Polarity:   factPolarityPos,
-				IntentID:   a.IntentID,
-				AssetIDs:   a.AssetIDs,
+				Summary:      fmt.Sprintf("[绕过技巧] barriers=%s %s", strings.Join(barriers, ","), title),
+				Detail:       detail,
+				Evidence:     evidence,
+				Confidence:   db.ConfidenceObserved,
+				Polarity:     factPolarityPos,
+				IntentID:     a.IntentID,
+				AssetIDs:     a.AssetIDs,
+				ExtraPayload: extra,
 			}, 0)
 			if err != nil {
 				return actool.Errorf("记录绕过技巧失败：" + err.Error()), nil
 			}
-			return jsonResult(map[string]any{
-				"fact_id":  id,
-				"status":   "queued_playbook_distill",
-				"barriers": barriers,
-				"note":     "已登记为过程技巧事实；打法沉淀 agent 会核对执行过程后决定是否写入技巧卡。该记录不作为目标达成/能力证明。",
-			})
+			srcIntent := t.ownerNode
+			if parsed := pid(a.IntentID); parsed > 0 {
+				srcIntent = parsed
+			}
+			if t.notifyPeerTechnique != nil {
+				t.notifyPeerTechnique(PeerTechniqueEvent{
+					Kind:           "technique",
+					SourceIntentID: srcIntent,
+					FactID:         id,
+					Title:          title,
+					Barriers:       barriers,
+					Steps:          steps,
+					Session:        sessionName,
+					Host:           host,
+					TechniqueKey:   strings.TrimSpace(a.TechniqueKey),
+					CookieNames:    cookieNames,
+					HeaderNames:    headerNames,
+				})
+			}
+			resp := map[string]any{
+				"fact_id":          id,
+				"status":           "queued_playbook_distill",
+				"barriers":         barriers,
+				"peer_broadcasted": t.notifyPeerTechnique != nil,
+				"note":             "已实时广播给本任务内并发在跑的同伴 Worker，并登记为过程技巧事实；打法沉淀 agent 会核对执行过程后决定是否写入技巧卡。该记录不作为目标达成/能力证明。",
+			}
+			if sessionName != "" {
+				resp["session"] = sessionName
+				resp["session_saved"] = sessionSaved
+			}
+			return jsonResult(resp)
 		})
 }
 

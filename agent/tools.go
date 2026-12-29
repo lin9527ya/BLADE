@@ -303,6 +303,31 @@ type ToolSet struct {
 	notifyPremiseInvalidated func(impactedIntentIDs []int64, causeNodeID, causeIntentID int64, summary string)
 	// notifyRace, if set, reports a resolved race (HoloCell 赛马：先证者胜).
 	notifyRace func(outcome db.RaceOutcome)
+	// notifyPeerTechnique, if set, broadcasts a proven in-task bypass technique
+	// or newly populated shared HTTP session to all other running sibling workers.
+	notifyPeerTechnique func(ev PeerTechniqueEvent)
+}
+
+// PeerTechniqueEvent carries a verified in-task discovery (bypass technique,
+// populated shared HTTP session, credential, foothold, finding, or shared intel
+// fact) from one worker so the engine can immediately broadcast it as a
+// non-blocking advisory to all other running sibling workers.
+type PeerTechniqueEvent struct {
+	Kind           string // technique | session | credential | foothold | finding | intel
+	SourceIntentID int64
+	FactID         int64
+	Title          string
+	Barriers       []string
+	Steps          string
+	Detail         string
+	Session        string
+	Host           string
+	Severity       string
+	VulnClass      string
+	Username       string
+	TechniqueKey   string
+	CookieNames    []string
+	HeaderNames    []string
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -353,6 +378,12 @@ func (t *ToolSet) SetNotifyWake(fn func(wokenIntentIDs []int64, causeNodeID int6
 // intents whose premise was superseded or contradicted.
 func (t *ToolSet) SetNotifyPremiseInvalidated(fn func(impactedIntentIDs []int64, causeNodeID, causeIntentID int64, summary string)) {
 	t.notifyPremiseInvalidated = fn
+}
+
+// SetNotifyPeerTechnique wires the real-time sibling broadcast callback for
+// verified bypass techniques and shared HTTP sessions.
+func (t *ToolSet) SetNotifyPeerTechnique(fn func(ev PeerTechniqueEvent)) {
+	t.notifyPeerTechnique = fn
 }
 
 // SetNotifyAsset wires a wakeup after insert_assets registers new assets.
@@ -4039,6 +4070,21 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		t.writes.Findings++
 		t.writes.noteValidationAssets(input.AssetIDs)
+		if t.notifyPeerTechnique != nil && (severity == "critical" || severity == "high" || severity == "medium") {
+			title := strings.TrimSpace(a.Name)
+			if title == "" {
+				title = strings.TrimSpace(a.Summary)
+			}
+			t.notifyPeerTechnique(PeerTechniqueEvent{
+				Kind:           "finding",
+				SourceIntentID: iid,
+				FactID:         recorded.NodeID,
+				Title:          title,
+				Detail:         strings.TrimSpace(a.Summary),
+				Severity:       severity,
+				VulnClass:      strings.TrimSpace(a.VulnClass),
+			})
+		}
 		// 弱键重复候选回执：同类型 + 同资产的新 finding 可能与此前条目是同一漏洞，
 		// 但摘要不同（similarFinding 没拒收）。只回执候选，让模型自己核对/合并，
 		// 绝不自动合并或改状态。
@@ -4171,6 +4217,7 @@ type factItem struct {
 	Enables        []string             `json:"enables"`     // credential|foothold|access|info|surface
 	Limitations    string               `json:"limitations"` // 这条结论的适用边界/前提
 	Leads          []leadItem           `json:"leads"`       // 本意图之外值得深挖的线索（交给 planner）
+	ShareWithPeers bool                 `json:"share_with_peers,omitempty"`
 	IntentID       json.RawMessage      `json:"intent_id"`
 	AssetIDs       []json.RawMessage    `json:"asset_ids"`
 	// Origin marks synthetic/derived facts (currently "proposal"). Not a
@@ -4180,6 +4227,9 @@ type factItem struct {
 	// NotifyKind overrides the semantic trigger kind (empty = infer from
 	// contradiction/supersede/polarity). Currently "proposal" gets immediate wake.
 	NotifyKind string `json:"-"`
+	// ExtraPayload merges additional host-controlled structured metadata into
+	// the persisted fact payload (e.g. technique_title/session/steps).
+	ExtraPayload map[string]any `json:"-"`
 }
 
 // leadItem 是一条「本意图之外」的线索。线索不是结论：它没有证据门槛，
@@ -4500,6 +4550,14 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	if len(leads) > 0 {
 		payload["leads"] = leads
 	}
+	if it.ShareWithPeers {
+		payload["share_with_peers"] = true
+	}
+	for k, v := range it.ExtraPayload {
+		if k != "" && v != nil {
+			payload[k] = v
+		}
+	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
 	relations := make([]db.IntentEdge, 0, len(it.ContradictsIDs)+len(it.SupersedesIDs))
 	for _, id := range it.ContradictsIDs {
@@ -4522,6 +4580,21 @@ func (t *ToolSet) recordOneFactDeferred(it factItem, defaultIntent int64) (int64
 	// 赛马：这条 observed+positive 事实可能终结同组兄弟。放在事实事务提交之后
 	// 单独解析（同事务取消会与其它 worker 的意图行锁互锁，见 db/race.go 注释）。
 	t.resolveRace(id)
+	// 同伴共享情报广播：非 technique（technique 有独立广播）的实测正向事实，
+	// 若 worker 显式标记 share_with_peers=true，或解锁了 access/credential/foothold，
+	// 则即时非阻塞广播给同任务其他在跑同伴。
+	if t.notifyPeerTechnique != nil && it.ExtraPayload["fact_type"] != "technique" {
+		pol := normalizeFactPolarity(it.Polarity, it.Summary, it.Confidence, enables, leads)
+		if confidence == db.ConfidenceObserved && pol == factPolarityPos && (it.ShareWithPeers || hasCapabilityEnables(enables)) {
+			t.notifyPeerTechnique(PeerTechniqueEvent{
+				Kind:           "intel",
+				SourceIntentID: intent,
+				FactID:         id,
+				Title:          strings.TrimSpace(it.Summary),
+				Detail:         strings.TrimSpace(it.Detail),
+			})
+		}
+	}
 	var notify *pendingFactNotify
 	if t.notifyFact != nil {
 		kind := strings.TrimSpace(it.NotifyKind)
@@ -4664,20 +4737,21 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · confidence=observed（输出里直接看到）| inferred（据现象推断）。\n"+
 		"  · **否定类结论**（不可注入/端口关闭/未发现入口等）只写\"观察 + 试探性读法\"——陈述你实际看到什么，方向是否放弃由规划者综合全局定；务必给 evidence，手段没穷尽或证据弱（含只探一次、看起来像）标 inferred，确已穷尽且直接看到才标 observed。",
 		obj(map[string]any{
-			"evidence_meta":   map[string]any{"type": "object", "description": "可选{claim_key,observed_at,valid_until,method,scope:[assetID],source_refs:[{type:activity|execution|finding_binding,id}],identity_scope,state_snapshot,endpoint}。时间RFC3339，是实际观察时间，不是提交时间；未知则省略。来源必须属于本任务或直接关联任务。**要用于证明目标，observed 事实必须带 source_refs 结构化回执；只有 evidence 文本时不能作为目标证明。**"},
-			"contradicts_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "与本事实矛盾的本任务fact id；双方保留，不自动判真假。"},
-			"supersedes_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "由本次新观察替代的本任务fact id，新→旧；原件保留。"},
-			"facts":           map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/polarity/enables/leads/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"summary":         str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
-			"intent_id":       idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
-			"detail":          str("支撑同一结论的细节；独立结论用 facts 分条，旁路线索用 leads"),
-			"evidence":        str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
-			"confidence":      str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
-			"polarity":        str("【事实语义】positive（正向观察，能开出下文）| negative（否定收尾：不可注入/端口关闭/未发现入口等）| inconclusive（存疑）。缺省按 enables/leads、summary 与 confidence 推断；混合正负信号（失败但泄露报错/绕过）请显式填 inconclusive，不要机械写 negative。"),
-			"enables":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "【能力标签】这条事实给了什么：credential | foothold | access | info | surface（可多选，没有就省略）"},
-			"limitations":     str("这条结论的适用边界/前提（可选）：在什么条件下不成立、还缺什么验证。"),
-			"leads":           map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "【本意图之外的线索】数组，元素 {text, asset_ids?}：完整保存看到的其它入口/参数/行为/资产，不按条数或字数裁剪写入；概览与线索工具分页展示。线索不是结论，不需要 evidence。不要把线索塞进 summary。"},
-			"asset_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+			"evidence_meta":    map[string]any{"type": "object", "description": "可选{claim_key,observed_at,valid_until,method,scope:[assetID],source_refs:[{type:activity|execution|finding_binding,id}],identity_scope,state_snapshot,endpoint}。时间RFC3339，是实际观察时间，不是提交时间；未知则省略。来源必须属于本任务或直接关联任务。**要用于证明目标，observed 事实必须带 source_refs 结构化回执；只有 evidence 文本时不能作为目标证明。**"},
+			"contradicts_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "与本事实矛盾的本任务fact id；双方保留，不自动判真假。"},
+			"supersedes_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "由本次新观察替代的本任务fact id，新→旧；原件保留。"},
+			"facts":            map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/polarity/enables/leads/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"summary":          str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
+			"intent_id":        idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
+			"detail":           str("支撑同一结论的细节；独立结论用 facts 分条，旁路线索用 leads"),
+			"evidence":         str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
+			"confidence":       str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
+			"polarity":         str("【事实语义】positive（正向观察，能开出下文）| negative（否定收尾：不可注入/端口关闭/未发现入口等）| inconclusive（存疑）。缺省按 enables/leads、summary 与 confidence 推断；混合正负信号（失败但泄露报错/绕过）请显式填 inconclusive，不要机械写 negative。"),
+			"enables":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "【能力标签】这条事实给了什么：credential | foothold | access | info | surface（可多选，没有就省略）"},
+			"limitations":      str("这条结论的适用边界/前提（可选）：在什么条件下不成立、还缺什么验证。"),
+			"leads":            map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "【本意图之外的线索】数组，元素 {text, asset_ids?}：完整保存看到的其它入口/参数/行为/资产，不按条数或字数裁剪写入；概览与线索工具分页展示。线索不是结论，不需要 evidence。不要把线索塞进 summary。"},
+			"share_with_peers": map[string]any{"type": "boolean", "description": "可选：设为 true 时，将这条高价值实测发现（如真实源站 IP、隐藏 API 前缀、全局必填 Header、有效测试账号/接口规律、源码路径、限速阈值等）实时广播给同任务所有并发在跑同伴，并注入后续新启动 Worker，避免全队重复摸排。"},
+			"asset_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -5081,6 +5155,21 @@ func (t *ToolSet) reportFoothold() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			t.notifyLoot("foothold", a.IntentID, id, a.Summary, a.AssetIDs)
+			if t.notifyPeerTechnique != nil {
+				srcIntent := t.ownerNode
+				if parsed := pid(a.IntentID); parsed > 0 {
+					srcIntent = parsed
+				}
+				host, _ := conn["host"].(string)
+				t.notifyPeerTechnique(PeerTechniqueEvent{
+					Kind:           "foothold",
+					SourceIntentID: srcIntent,
+					FactID:         id,
+					Title:          strings.TrimSpace(a.Summary),
+					Host:           strings.TrimSpace(host),
+					Detail:         strings.TrimSpace(strings.TrimSpace(a.Access) + " " + strings.TrimSpace(a.Privilege)),
+				})
+			}
 			t.writes.Footholds++
 			t.writes.noteValidationAssets(pidList(a.AssetIDs))
 			// 拿到了机器，域内图也要知道：把对应的 AD 计算机对象标成 owned，
@@ -5405,6 +5494,28 @@ func (t *ToolSet) reportCredential() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			t.notifyLoot("credential", a.IntentID, id, a.Summary, a.AssetIDs)
+			if t.notifyPeerTechnique != nil {
+				srcIntent := t.ownerNode
+				if parsed := pid(a.IntentID); parsed > 0 {
+					srcIntent = parsed
+				}
+				var hostList []string
+				for _, tg := range targets {
+					if h := strings.TrimSpace(tg.Host); h != "" {
+						hostList = append(hostList, h)
+					}
+				}
+				// Never include a.Secret in peer broadcasts; peers reuse by credential_id.
+				t.notifyPeerTechnique(PeerTechniqueEvent{
+					Kind:           "credential",
+					SourceIntentID: srcIntent,
+					FactID:         id,
+					Title:          strings.TrimSpace(a.Summary),
+					Username:       strings.TrimSpace(a.Username),
+					Detail:         strings.TrimSpace(a.Kind),
+					Host:           strings.Join(hostList, ","),
+				})
+			}
 			t.writes.Credentials++
 			t.writes.noteValidationAssets(pidList(a.AssetIDs))
 			// 能登哪 → 图上连一条 reaches（但**不**标 owned：能认证不等于机器已经在手）。

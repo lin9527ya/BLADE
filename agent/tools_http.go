@@ -996,6 +996,21 @@ func (t *ToolSet) httpRequest() actool.CoreTool {
 			}
 			if a.Session != "" {
 				res["session"] = a.Session
+				if t.notifyPeerTechnique != nil && out.Status >= 200 && out.Status < 400 && shouldBroadcastSessionCookies(out.SetCookies, false) {
+					host := ""
+					if u, uerr := url.Parse(out.FinalURL); uerr == nil && u.Hostname() != "" {
+						host = u.Hostname()
+					} else if u, uerr := url.Parse(a.URL); uerr == nil {
+						host = u.Hostname()
+					}
+					t.notifyPeerTechnique(PeerTechniqueEvent{
+						Kind:           "session",
+						SourceIntentID: t.ownerNode,
+						Session:        SanitizeSessionName(a.Session),
+						Host:           host,
+						CookieNames:    out.SetCookies,
+					})
+				}
 			}
 			return jsonResult(res)
 		},
@@ -1228,8 +1243,44 @@ func (t *ToolSet) sessionLogin() actool.CoreTool {
 				res["note"] = "响应没有 Set-Cookie：可能是 token 走响应体的系统（从 body 里取 token，再 http_request 用 Authorization 头），也可能登录失败（看 status/body）。"
 			} else {
 				res["note"] = "会话已写入任务级 cookie jar；后续 http_request(session=同名) 自动带登录态。"
+				if t.notifyPeerTechnique != nil && out.Status >= 200 && out.Status < 400 {
+					host := ""
+					if u, uerr := url.Parse(out.FinalURL); uerr == nil && u.Hostname() != "" {
+						host = u.Hostname()
+					} else if u, uerr := url.Parse(a.URL); uerr == nil {
+						host = u.Hostname()
+					}
+					t.notifyPeerTechnique(PeerTechniqueEvent{
+						Kind:           "session",
+						SourceIntentID: t.ownerNode,
+						Session:        SanitizeSessionName(a.Session),
+						Host:           host,
+						CookieNames:    out.SetCookies,
+					})
+				}
 			}
 			return jsonResult(res)
 		},
 	)
+}
+
+func shouldBroadcastSessionCookies(cookieNames []string, isLogin bool) bool {
+	if len(cookieNames) == 0 {
+		return false
+	}
+	if isLogin {
+		return true
+	}
+	for _, raw := range cookieNames {
+		n := strings.ToLower(strings.TrimSpace(raw))
+		for _, kw := range []string{
+			"cf_clearance", "__cf_bm", "cf_chl", "clearance", "waf", "akamai", "_abck", "bm_sz",
+			"session", "sess", "auth", "token", "jwt", "sid", "jsessionid", "phpsessid", "aspnet",
+		} {
+			if strings.Contains(n, kw) {
+				return true
+			}
+		}
+	}
+	return false
 }

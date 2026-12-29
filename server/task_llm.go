@@ -1450,6 +1450,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		}
 	})
 	wk.SetNotifyRace(s.wireNotifyRace(t))
+	wk.SetNotifyPeerTechnique(func(ev agent.PeerTechniqueEvent) {
+		s.engine.BroadcastPeerTechnique(t.ID, ev)
+	})
 	wk.SetNotifyAsset(t.NotifyAsset)
 	wk.SetNotifyWorkers(t.NotifyWorkers)
 	wk.SetProxyFunc(func() (string, string) { return s.m.ProxySnapshotForTask(t.ID) })

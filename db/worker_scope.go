@@ -44,15 +44,45 @@ type ScopedHypothesis struct {
 	Refutes    int    `json:"refutes"`
 }
 
+// TaskTechnique is a confirmed positive bypass/operational technique recorded
+// anywhere in the current exploration (not limited to 2-hop causal neighbors),
+// so sibling workers immediately inherit proven WAF/Cloudflare/captcha/auth
+// bypasses without rediscovering them.
+type TaskTechnique struct {
+	ID           int64    `json:"id"`
+	Title        string   `json:"title"`
+	Barriers     []string `json:"barriers,omitempty"`
+	Steps        string   `json:"steps,omitempty"`
+	Session      string   `json:"session,omitempty"`
+	Host         string   `json:"host,omitempty"`
+	TechniqueKey string   `json:"technique_key,omitempty"`
+}
+
+// SharedPeerIntel is a high-signal in-task discovery shared across all workers
+// (explicit share_with_peers facts, active credentials without secret values,
+// active footholds, and confirmed high/critical findings), independent of the
+// 2-hop causal graph.
+type SharedPeerIntel struct {
+	ID       int64  `json:"id"`
+	Kind     string `json:"kind"` // credential | foothold | finding | fact
+	Tag      string `json:"tag,omitempty"`
+	Summary  string `json:"summary"`
+	Detail   string `json:"detail,omitempty"`
+	Host     string `json:"host,omitempty"`
+	Username string `json:"username,omitempty"`
+}
+
 // WorkerScopedView holds the bounded, high-signal, intent-local blackboard
 // projection appended at the tail of a worker's initial turn (preserving the
 // shared task-level KV-cache prefix).
 type WorkerScopedView struct {
-	IntentID     int64              `json:"intent_id"`
-	LocalFacts   []ScopedFact       `json:"local_facts,omitempty"`
-	AreaDeadEnds []AreaDeadEnd      `json:"area_dead_ends,omitempty"`
-	Hypotheses   []ScopedHypothesis `json:"hypotheses,omitempty"`
-	Checkpoint   map[string]any     `json:"checkpoint,omitempty"`
+	IntentID        int64              `json:"intent_id"`
+	LocalFacts      []ScopedFact       `json:"local_facts,omitempty"`
+	AreaDeadEnds    []AreaDeadEnd      `json:"area_dead_ends,omitempty"`
+	Hypotheses      []ScopedHypothesis `json:"hypotheses,omitempty"`
+	TaskTechniques  []TaskTechnique    `json:"task_techniques,omitempty"`
+	TaskSharedIntel []SharedPeerIntel  `json:"task_shared_intel,omitempty"`
+	Checkpoint      map[string]any     `json:"checkpoint,omitempty"`
 }
 
 // ScopedWorkerContext returns the 2-hop causal subgraph, full-history same-area
@@ -239,6 +269,166 @@ LIMIT 5`, s.expID, intentID, assetIDs)
 		out.Hypotheses = append(out.Hypotheses, h)
 	}
 	if err := hypRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 5. Task-wide confirmed positive techniques (WAF/Cloudflare/captcha/auth
+	// bypasses recorded by any sibling worker in this exploration). Deliberately
+	// NOT restricted to 2-hop causal neighbors so independent parallel intents
+	// reuse proven bypasses immediately.
+	techRows, err := s.db.Query(`SELECT n.id, n.payload
+FROM exploration_nodes n
+WHERE n.exploration_id=$1
+  AND n.kind='fact'
+  AND n.state='confirmed'
+  AND COALESCE(n.payload->>'polarity','') <> 'negative'
+  AND (
+    COALESCE(n.payload->>'fact_type','')='technique'
+    OR COALESCE(n.payload->>'summary','') LIKE '[绕过技巧]%'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM exploration_edges sup
+    WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id
+  )
+ORDER BY n.id DESC
+LIMIT 8`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer techRows.Close()
+	for techRows.Next() {
+		var id int64
+		var raw []byte
+		if err := techRows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Summary      string   `json:"summary"`
+			Detail       string   `json:"detail"`
+			Title        string   `json:"technique_title"`
+			Barriers     []string `json:"technique_barriers"`
+			Steps        string   `json:"technique_steps"`
+			Session      string   `json:"technique_session"`
+			Host         string   `json:"technique_host"`
+			TechniqueKey string   `json:"technique_key"`
+		}
+		if json.Unmarshal(raw, &p) != nil {
+			continue
+		}
+		title := strings.TrimSpace(p.Title)
+		if title == "" {
+			title = strings.TrimSpace(p.Summary)
+			title = strings.TrimPrefix(title, "[绕过技巧]")
+			title = strings.TrimSpace(title)
+		}
+		if title == "" {
+			continue
+		}
+		steps := strings.TrimSpace(p.Steps)
+		if steps == "" {
+			steps = strings.TrimSpace(p.Detail)
+		}
+		out.TaskTechniques = append(out.TaskTechniques, TaskTechnique{
+			ID:           id,
+			Title:        title,
+			Barriers:     p.Barriers,
+			Steps:        steps,
+			Session:      strings.TrimSpace(p.Session),
+			Host:         strings.TrimSpace(p.Host),
+			TechniqueKey: strings.TrimSpace(p.TechniqueKey),
+		})
+	}
+	if err := techRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 6. Task-wide shared peer intel & active loot (credentials without secrets,
+	// footholds, confirmed high/critical findings, and share_with_peers facts) so
+	// newly launched sibling workers immediately reuse cross-branch breakthroughs.
+	intelRows, err := s.db.Query(`SELECT n.id, n.kind, n.state, n.payload
+FROM exploration_nodes n
+WHERE n.exploration_id=$1
+  AND NOT EXISTS (
+    SELECT 1 FROM exploration_edges sup
+    WHERE sup.exploration_id=$1 AND sup.rel='supersedes' AND sup.dst_id=n.id
+  )
+  AND (
+    (n.kind='credential' AND n.state IN ('active',''))
+    OR (n.kind='foothold' AND n.state IN ('active',''))
+    OR (n.kind='finding' AND n.state='confirmed' AND lower(COALESCE(n.payload->>'severity','')) IN ('critical','high'))
+    OR (n.kind='fact' AND n.state='confirmed'
+        AND COALESCE(n.payload->>'polarity','') <> 'negative'
+        AND COALESCE(n.payload->>'fact_type','') <> 'technique'
+        AND COALESCE((n.payload->>'share_with_peers')::boolean, false) = true)
+  )
+ORDER BY
+  CASE n.kind WHEN 'foothold' THEN 1 WHEN 'credential' THEN 2 WHEN 'finding' THEN 3 ELSE 4 END ASC,
+  n.id DESC
+LIMIT 8`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer intelRows.Close()
+	for intelRows.Next() {
+		var id int64
+		var kind, state string
+		var raw []byte
+		if err := intelRows.Scan(&id, &kind, &state, &raw); err != nil {
+			return nil, err
+		}
+		var p struct {
+			Summary   string `json:"summary"`
+			Detail    string `json:"detail"`
+			Kind      string `json:"kind"`
+			Username  string `json:"username"`
+			Host      string `json:"host"`
+			Access    string `json:"access"`
+			Privilege string `json:"privilege"`
+			Severity  string `json:"severity"`
+			VulnClass string `json:"vulnclass"`
+		}
+		if json.Unmarshal(raw, &p) != nil {
+			continue
+		}
+		summary := strings.TrimSpace(p.Summary)
+		if summary == "" {
+			continue
+		}
+		item := SharedPeerIntel{
+			ID:      id,
+			Kind:    kind,
+			Summary: summary,
+			Host:    strings.TrimSpace(p.Host),
+		}
+		switch kind {
+		case KindCredential:
+			item.Tag = strings.TrimSpace(p.Kind)
+			item.Username = strings.TrimSpace(p.Username)
+		case KindFoothold:
+			parts := []string{}
+			if v := strings.TrimSpace(p.Access); v != "" {
+				parts = append(parts, v)
+			}
+			if v := strings.TrimSpace(p.Privilege); v != "" {
+				parts = append(parts, v)
+			}
+			item.Tag = strings.Join(parts, "/")
+		case KindFinding:
+			parts := []string{}
+			if v := strings.TrimSpace(p.Severity); v != "" {
+				parts = append(parts, v)
+			}
+			if v := strings.TrimSpace(p.VulnClass); v != "" {
+				parts = append(parts, v)
+			}
+			item.Tag = strings.Join(parts, "/")
+		default:
+			item.Tag = "shared_intel"
+			item.Detail = strings.TrimSpace(p.Detail)
+		}
+		out.TaskSharedIntel = append(out.TaskSharedIntel, item)
+	}
+	if err := intelRows.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil

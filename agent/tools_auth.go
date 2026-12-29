@@ -483,6 +483,154 @@ func ListSavedSessionNames(taskRoot string) []string {
 	return out
 }
 
+// SharedSessionInfo summarizes one populated task-shared HTTP session stored
+// under tasks/<id>/shared/sessions/. It exposes ONLY session/host/cookie/header
+// names — never secret cookie or token values.
+type SharedSessionInfo struct {
+	Name        string   `json:"name"`
+	Hosts       []string `json:"hosts,omitempty"`
+	CookieNames []string `json:"cookie_names,omitempty"`
+	HeaderNames []string `json:"header_names,omitempty"`
+}
+
+// ListSharedSessions scans tasks/<id>/shared/sessions for populated cookie jars
+// (.jar) and companion auth/bypass header files (.headers.json).
+func ListSharedSessions(taskRoot string) []SharedSessionInfo {
+	if strings.TrimSpace(taskRoot) == "" {
+		return nil
+	}
+	dir := filepath.Join(taskRoot, "shared", "sessions")
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	type acc struct {
+		hosts   map[string]struct{}
+		cookies map[string]struct{}
+		headers map[string]struct{}
+	}
+	byName := map[string]*acc{}
+	ensure := func(name string) *acc {
+		a, ok := byName[name]
+		if !ok {
+			a = &acc{
+				hosts:   map[string]struct{}{},
+				cookies: map[string]struct{}{},
+				headers: map[string]struct{}{},
+			}
+			byName[name] = a
+		}
+		return a
+	}
+	for _, de := range entries {
+		if de.IsDir() {
+			continue
+		}
+		fn := de.Name()
+		full := filepath.Join(dir, fn)
+		switch {
+		case strings.HasSuffix(fn, ".jar"):
+			name := strings.TrimSuffix(fn, ".jar")
+			if name == "" {
+				continue
+			}
+			raw, err := os.ReadFile(full)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			var a *acc
+			for _, line := range strings.Split(string(raw), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || (strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "#HttpOnly_")) {
+					continue
+				}
+				line = strings.TrimPrefix(line, "#HttpOnly_")
+				cols := strings.Split(line, "\t")
+				if len(cols) < 7 {
+					continue
+				}
+				dom := strings.TrimPrefix(strings.TrimSpace(cols[0]), ".")
+				cname := strings.TrimSpace(cols[5])
+				if cname == "" {
+					continue
+				}
+				if a == nil {
+					a = ensure(name)
+				}
+				a.cookies[cname] = struct{}{}
+				if dom != "" {
+					a.hosts[dom] = struct{}{}
+				}
+			}
+		case strings.HasSuffix(fn, ".headers.json"):
+			name := strings.TrimSuffix(fn, ".headers.json")
+			if name == "" {
+				continue
+			}
+			raw, err := os.ReadFile(full)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			var st SessionHeaderStore
+			if json.Unmarshal(raw, &st) != nil || len(st.Hosts) == 0 {
+				continue
+			}
+			var a *acc
+			for host, hdrs := range st.Hosts {
+				for k := range hdrs {
+					k = strings.TrimSpace(k)
+					if k == "" {
+						continue
+					}
+					if a == nil {
+						a = ensure(name)
+					}
+					a.headers[k] = struct{}{}
+					if h := strings.TrimSpace(host); h != "" && h != "*" {
+						a.hosts[h] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if len(byName) == 0 {
+		return nil
+	}
+	sortedKeys := func(m map[string]struct{}, limit int) []string {
+		if len(m) == 0 {
+			return nil
+		}
+		xs := make([]string, 0, len(m))
+		for k := range m {
+			xs = append(xs, k)
+		}
+		sort.Strings(xs)
+		if limit > 0 && len(xs) > limit {
+			xs = xs[:limit]
+		}
+		return xs
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]SharedSessionInfo, 0, len(names))
+	for _, name := range names {
+		a := byName[name]
+		if len(a.cookies) == 0 && len(a.headers) == 0 {
+			continue
+		}
+		out = append(out, SharedSessionInfo{
+			Name:        name,
+			Hosts:       sortedKeys(a.hosts, 4),
+			CookieNames: sortedKeys(a.cookies, 6),
+			HeaderNames: sortedKeys(a.headers, 6),
+		})
+	}
+	return out
+}
+
 // sessionJarPath 返回任务级 cookie jar 路径（tasks/<id>/shared/sessions/<name>.jar）。
 // 空/无法识别的任务根或非法会话名返回空串。跨意图复用同一任务目录，登录一次即可多处使用。
 // （红队版 v0.7.0 同款实现，随 http_request/session_login 一并下放。）
