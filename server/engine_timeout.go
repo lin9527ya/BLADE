@@ -509,18 +509,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 		}
 		// 目标断粮检查：有未达成目标连续 goalGapWakeAfter 没有任何有产出的活分支时，
-		// 主动叫醒 planner。这是把"目标断粮"从"等下一次随机写回顺带看见"变成事件；
-		// 每目标节流，不会退化成周期心跳。
+		// 主动叫醒 planner（纯活性兜底，防止目标完全空闲无人接手）。
 		if time.Since(lastGoalGapSweep) >= goalGapSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
 			lastGoalGapSweep = time.Now()
 			e.sweepStarvingGoals(t)
 		}
-		// 能力目标偏离检查：目标有产出但产出类型不对（info/surface/medium），
-		// 或大量产出走未绑定目标分支。按签名+冷却唤醒，不是周期心跳。
-		if time.Since(lastDriftSweep) >= driftSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
-			lastDriftSweep = time.Now()
-			e.maybeWakeDriftCorrection(t)
-		}
+		// Lean Autonomy Kernel：不再由后台定时按 info/surface vs high 机械分类并催促 Planner，
+		// 方向收敛与发散由 Planner 依据客观黑板自主判断（保留 lastDriftSweep 以免未用变量）。
+		_ = lastDriftSweep
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；
 		// 预算值被改过则重新生效（budgetAck 存的是当时的预算值）。

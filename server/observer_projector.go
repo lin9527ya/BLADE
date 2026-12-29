@@ -180,11 +180,17 @@ func (e *Engine) runObserverTick(ctx context.Context, t *Task, st *observerTaskS
 		}
 	}
 
-	// Pass 2: Event-driven breakthrough broadcaster (credentials / footholds / hints).
+	// Pass 2: Event-driven breakthrough broadcaster (human hints + out-of-band loot).
+	// Worker-produced credentials/footholds (ProducerID > 0) are already broadcast
+	// in real time to all running siblings by BroadcastPeerTechnique, so skip them
+	// here to avoid duplicate advisories on the same asset.
 	if breakthroughs, berr := t.Store.RecentBreakthroughsAfter(st.lastBreakthroughID, 20); berr == nil {
 		for _, b := range breakthroughs {
 			if b.ID > st.lastBreakthroughID {
 				st.lastBreakthroughID = b.ID
+			}
+			if b.Kind != db.KindHint && b.ProducerID > 0 {
+				continue
 			}
 			if len(b.AssetIDs) == 0 {
 				continue
@@ -295,7 +301,7 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 		e.maybeEmitMidRunCheck(t, intentID, sig, yields, st, entry)
 		return
 	}
-	isLooping := sig.MaxSameCommand >= 4 || sig.MaxSameOutput >= 3
+	isLooping := sig.MaxSameCommand >= 6 || sig.MaxSameOutput >= 5
 	grew := sig.MaxSameCommand > entry.lastMaxCmd || sig.MaxSameOutput > entry.lastMaxOut
 	if !isLooping || !grew {
 		e.maybeEmitMidRunCheck(t, intentID, sig, yields, st, entry)
@@ -306,10 +312,10 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 	}
 	var msg string
 	if entry.steerCount < 2 {
-		msg = fmt.Sprintf("【自动停滞提醒】检测到本意图已连续重复相似命令或产生完全相同的输出（max_same_command=%d, max_same_output=%d）且期间零新增事实/发现。请立刻核对 stop_condition：若当前路径已撞墙/陷入重复响应，请切换打法、换参数或身份，不要继续盲目重复同一试探。",
+		msg = fmt.Sprintf("【重复循环提示】检测到本意图已连续出现多次相同命令或相同输出（max_same_command=%d, max_same_output=%d）且期间无新增写回。请自主判断是否切换探测方向、调整构造或收尾。",
 			sig.MaxSameCommand, sig.MaxSameOutput)
 	} else {
-		msg = fmt.Sprintf("【自动止损建议】多次纠偏后仍持续产生相同输出/命令（max_same_command=%d, max_same_output=%d）且无新进展。建议立刻调用 save_checkpoint 记下已尝试边界，并用 record_fact(polarity=\"negative\") + conclude_intent 优雅收尾以释放并发槽位。",
+		msg = fmt.Sprintf("【持续重复提示】本意图仍持续产生相同命令/输出（max_same_command=%d, max_same_output=%d）且无新进展；若当前路径确无新信息，可记录边界并结束以释放槽位。",
 			sig.MaxSameCommand, sig.MaxSameOutput)
 	}
 	if sent, err := e.SteerWorkAdvisory(intentID, "observer_stagnation", msg); err == nil && sent {
@@ -328,7 +334,7 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 	// artifacts/yields (and no live background execution), record an explicit
 	// precondition-scoped Dead-End fact and an advisory Planner fork hint.
 	// By default (stagnation_auto_conclude=false), the worker is NOT killed.
-	if entry.steerCount >= 3 && (sig.MaxSameCommand >= 5 || sig.MaxSameOutput >= 4) && !entry.deadEndWritten {
+	if entry.steerCount >= 3 && (sig.MaxSameCommand >= 8 || sig.MaxSameOutput >= 6) && !entry.deadEndWritten {
 		entry.deadEndWritten = true
 		e.recordStagnationDeadEnd(t, intentID, sig)
 	}

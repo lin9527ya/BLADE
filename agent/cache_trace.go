@@ -82,6 +82,69 @@ func cacheMessagePartOf(raw json.RawMessage) cachePart {
 	return cachePart{Bytes: len(raw), SHA256: hex.EncodeToString(sum[:])}
 }
 
+const ephemeralContextIndexPrefix = "【平台锚点备忘"
+
+// stripEphemeralContextIndexMessage removes the transient per-turn CacheSkip
+// context-index block (DomainCompactor.View) from the trailing user message
+// before prefix-continuity hashing. Without this, every turn looks like the
+// previous turn's last message was rewritten (shared == N-1) and triggers a
+// false CACHE_BREAK cause=history_rewritten alarm even at 95%+ cache hit rate.
+// Returns (cleanedRaw, keep); keep=false when the trailing message consisted
+// solely of the ephemeral context index.
+func stripEphemeralContextIndexMessage(raw json.RawMessage) (json.RawMessage, bool) {
+	var msg map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&msg); err != nil || msg == nil {
+		return raw, true
+	}
+	role, _ := msg["role"].(string)
+	if role != "user" {
+		return raw, true
+	}
+	switch content := msg["content"].(type) {
+	case string:
+		trimmed := strings.TrimSpace(content)
+		if strings.HasPrefix(trimmed, ephemeralContextIndexPrefix) {
+			return nil, false
+		}
+		if idx := strings.LastIndex(content, "\n\n"+ephemeralContextIndexPrefix); idx >= 0 {
+			msg["content"] = content[:idx]
+			out, err := json.Marshal(msg)
+			if err == nil {
+				return out, true
+			}
+		}
+		return raw, true
+	case []any:
+		changed := false
+		kept := make([]any, 0, len(content))
+		for _, item := range content {
+			if m, ok := item.(map[string]any); ok {
+				if txt, ok := m["text"].(string); ok && strings.HasPrefix(strings.TrimSpace(txt), ephemeralContextIndexPrefix) {
+					changed = true
+					continue
+				}
+			}
+			kept = append(kept, item)
+		}
+		if !changed {
+			return raw, true
+		}
+		if len(kept) == 0 {
+			return nil, false
+		}
+		msg["content"] = kept
+		out, err := json.Marshal(msg)
+		if err == nil {
+			return out, true
+		}
+		return raw, true
+	default:
+		return raw, true
+	}
+}
+
 func requestCacheSignature(raw string) (cacheSignature, error) {
 	var req struct {
 		Model        string            `json:"model"`
@@ -127,7 +190,14 @@ func requestCacheSignature(raw string) (cacheSignature, error) {
 	out.System = cachePartOf(req.System)
 	out.SystemStatic = systemStaticPartOf(req.System, out.System)
 	out.Tools = cachePartOf(req.Tools)
-	for _, msg := range req.Messages {
+	for i, msg := range req.Messages {
+		if i == len(req.Messages)-1 {
+			cleaned, keep := stripEphemeralContextIndexMessage(msg)
+			if !keep {
+				continue
+			}
+			msg = cleaned
+		}
 		out.Messages = append(out.Messages, cacheMessagePartOf(msg))
 	}
 	// 断点只报标准结构位置，不遍历自定义工具入参或输出原文。

@@ -2089,11 +2089,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			t.NotifyWorkers()
 		}
 		e.endPlannerRun(t.ID, roundSeq, roundCancel)
-		// 事件驱动纠偏：worker 结算/finding 刚被本轮消费，能力目标若继续只产
-		// info/medium，立刻评估一次；签名+冷却保证不会每轮重复唤醒。
-		if err == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) && !e.isSettling(t.ID) && t.takeDriftDirty() {
-			e.maybeWakeDriftCorrection(t)
-		}
+		// Lean Autonomy Kernel：消费脏标记但不再触发机械能力偏航催促唤醒。
+		t.takeDriftDirty()
 		if leftover := e.drainAllPlannerSteer(t.ID); len(leftover) > 0 && !stoppedByUser && !contextReset && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
 			t.NotifyUrgentTrigger(agent.TriggerEvent{
 				Kind:         "human_chat",

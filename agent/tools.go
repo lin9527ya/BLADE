@@ -5431,6 +5431,25 @@ func (t *ToolSet) reportCredential() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			// Deduplicate active credentials with identical (kind, username, secret)
+			// — e.g. when sibling workers share and independently report the same account.
+			if existing, merged := t.dedupActiveCredential(a, targets); existing > 0 {
+				t.writes.Credentials++
+				t.writes.noteValidationAssets(pidList(a.AssetIDs))
+				if len(targets) > 0 {
+					hosts := make([]string, 0, len(targets))
+					for _, tg := range targets {
+						if strings.TrimSpace(tg.Host) != "" {
+							hosts = append(hosts, tg.Host)
+						}
+					}
+					t.linkReaches(existing, hosts...)
+				}
+				if merged {
+					return actool.Text(fmt.Sprintf("credential already recorded: %d (deduplicated, targets merged)", existing)), nil
+				}
+				return actool.Text(fmt.Sprintf("credential already recorded: %d (deduplicated)", existing)), nil
+			}
 			id, err := t.recordLoot(db.KindCredential, a.lootBase, map[string]any{
 				"kind": a.Kind, "username": a.Username, "secret": a.Secret, "targets": targets,
 				// 探索中由 Agent 发现并登记的凭据一律打不可变污点标记 target-supplied，
@@ -5477,6 +5496,70 @@ func (t *ToolSet) reportCredential() actool.CoreTool {
 			}
 			return actool.Text(fmt.Sprintf("credential recorded: %d", id)), nil
 		})
+}
+
+// dedupActiveCredential returns (existingID, mergedTargets) when an active
+// credential with identical (kind, username, secret) already exists in this
+// exploration, merging any newly supplied targets onto the existing node.
+func (t *ToolSet) dedupActiveCredential(a credentialItem, targets []db.CredentialTarget) (int64, bool) {
+	if t == nil || t.ts == nil {
+		return 0, false
+	}
+	// Let recordLoot handle missing required fields with its standard error messages.
+	if strings.TrimSpace(a.Summary) == "" || strings.TrimSpace(a.Evidence) == "" || !db.ValidConfidence(a.Confidence) {
+		return 0, false
+	}
+	kind := strings.ToLower(strings.TrimSpace(a.Kind))
+	user := strings.ToLower(strings.TrimSpace(a.Username))
+	secret := strings.TrimSpace(a.Secret)
+	if secret == "" && user == "" {
+		return 0, false
+	}
+	nodes, err := t.ts.ListByKind(db.KindCredential, 200)
+	if err != nil || len(nodes) == 0 {
+		return 0, false
+	}
+	for _, n := range nodes {
+		if n == nil || n.State != db.StateLootActive {
+			continue
+		}
+		cur := db.ParseCredential(n)
+		curKind := strings.ToLower(strings.TrimSpace(cur.Kind))
+		curUser := strings.ToLower(strings.TrimSpace(cur.Username))
+		curSecret := strings.TrimSpace(cur.Secret)
+		if curKind != kind || curUser != user {
+			continue
+		}
+		if secret != "" {
+			if curSecret != secret {
+				continue
+			}
+		} else {
+			if curSecret != "" || !strings.EqualFold(strings.TrimSpace(cur.Summary), strings.TrimSpace(a.Summary)) {
+				continue
+			}
+		}
+		mergedAny := false
+		if len(targets) > 0 {
+			var payload map[string]any
+			if json.Unmarshal(n.Payload, &payload) == nil && payload != nil {
+				merged := cur.Targets
+				before := len(merged)
+				for _, tg := range targets {
+					merged = db.MergeCredentialTarget(merged, tg)
+				}
+				db.SortCredentialTargets(merged)
+				if len(merged) != before || len(targets) > 0 {
+					payload["targets"] = merged
+					if t.ts.SetNodePayload(n.ID, db.KindCredential, payload) == nil {
+						mergedAny = true
+					}
+				}
+			}
+		}
+		return n.ID, mergedAny
+	}
+	return 0, false
 }
 
 // detectionItem 是一次检测验证的记录。
