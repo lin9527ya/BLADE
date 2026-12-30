@@ -2,7 +2,13 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [0.9.56] - 2026-12-29
+## [0.9.56] - 2026-12-30
+
+### Blackboard 2.0 五支柱、长程黑板补强与数据面治理
+
+- **Blackboard 2.0 五支柱优化**：升级单事务 8 跳递归 TMS 污点传播（`propagateTaintTx`）与 `RelContradicts` 双端对称级联、重算目标证明并防死锁；加固非阻塞同伴共享尾部注入（`AttachTransientTail` + 不可信数据围栏）与共享会话头域名作用域/并发安全；修复 `PrefixGuard` 数组 content 假断链告警、恢复纯调度层 fail-open 已知 CVE 并发上限与广度槽跳过冷却路线；修复异常 JSONB 布尔值查询崩溃、长任务运行时 Map 清理与通知队列上限，以及 SSE `LiveHub` 迟到订阅重放与真实 HTTP 429 门禁。
+- **长程黑板 KV 前缀隔离与死循环安全阀**：彻底隔离 Worker Turn-1 冻结前缀与 Planner 专有 `system_advisories`（`workerOverviewEpoch` 仅对人工战略提示哈希），消除系统建议击穿并发 Worker 缓存；Planner Delta 轮增量透出未过期 `delta_system_advisories`；Worker 窗口裁剪说明补回 `save_checkpoint` / `add_hypothesis` 提示；修复 `IntentYieldCount` 把 observer 自写 `dead_end` 误判为 Worker 新产出的自重置 Bug；新增极端机械死循环（`15/12` + 已写 Dead-End + 无后台长任务/零进展）硬安全阀与可观测指标；默认开启纯客观 `low_yield_reconcile`（≥12 轮零高价值产出无损解锚），并将 `PrefixPacer` 首路预热窗口调优至 1500ms（保持 5 路并发）。
+- **黑板数据面孤儿治理与核心大文件拆分**：修复 `blackboard_flush` 延迟触发器向已删探索写回孤儿版本/事件的泄漏并新增 `AFTER DELETE ON explorations` 自动清理触发器；移除 `blackboard_events.revision` 升级全表回填改为 O(1) 元数据加列，并以基于主键的递归索引跳跃扫描实现千万级表秒级孤儿清理（`PurgeOrphanBlackboardState` 接入存储清理）；清理已解绑的 `drift_correction` 引擎死代码，并将 `agent/tools.go`（6,815→708 行）与 `db/exploration.go`（5,320→1,444 行）按领域无行为变更拆分。
 
 ### 自主探索护栏、同伴共享与提示词精简
 
