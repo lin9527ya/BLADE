@@ -420,15 +420,56 @@ func (r OrphanBlackboardPurgeResult) Total() int64 {
 	return r.Events + r.Operations + r.Outbox + r.Versions + r.Watermarks + r.Artifacts
 }
 
+// findOrphanBlackboardEventExps uses an index skip-scan over blackboard_events_pkey
+// (exploration_id, seq) to collect up to limit distinct exploration_ids that no
+// longer exist in explorations, avoiding full heap scans on multi-million-row tables.
+func (d *DB) findOrphanBlackboardEventExps(ctx context.Context, limit int) ([]int64, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := d.QueryContext(ctx, `WITH RECURSIVE distinct_exps(id) AS (
+  (SELECT exploration_id FROM blackboard_events ORDER BY exploration_id ASC LIMIT 1)
+  UNION ALL
+  SELECT (
+    SELECT exploration_id FROM blackboard_events
+    WHERE exploration_id > d.id
+    ORDER BY exploration_id ASC LIMIT 1
+  )
+  FROM distinct_exps d
+  WHERE d.id IS NOT NULL
+)
+SELECT d.id
+FROM distinct_exps d
+WHERE d.id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM explorations x WHERE x.id = d.id)
+LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // CountOrphanBlackboardEvents returns how many rows in blackboard_events belong
 // to explorations that no longer exist.
 func (d *DB) CountOrphanBlackboardEvents(ctx context.Context) (int64, error) {
 	if d == nil {
 		return 0, nil
 	}
+	ids, err := d.findOrphanBlackboardEventExps(ctx, 10000)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
 	var n int64
-	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM blackboard_events e
-WHERE NOT EXISTS (SELECT 1 FROM explorations x WHERE x.id = e.exploration_id)`).Scan(&n)
+	err = d.QueryRowContext(ctx, `SELECT COUNT(*) FROM blackboard_events WHERE exploration_id = ANY($1::bigint[])`, ids).Scan(&n)
 	return n, err
 }
 
@@ -468,11 +509,45 @@ func (d *DB) PurgeOrphanBlackboardState(ctx context.Context, batch int) (OrphanB
 			}
 		}
 	}
+	purgeEventsByIndex := func() (int64, error) {
+		var total int64
+		for {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			orphanExps, err := d.findOrphanBlackboardEventExps(ctx, 200)
+			if err != nil {
+				return total, fmt.Errorf("扫描孤儿 blackboard_events: %w", err)
+			}
+			if len(orphanExps) == 0 {
+				return total, nil
+			}
+			for {
+				if err := ctx.Err(); err != nil {
+					return total, err
+				}
+				res, err := d.ExecContext(ctx, fmt.Sprintf(`DELETE FROM blackboard_events WHERE ctid IN (
+  SELECT ctid FROM blackboard_events WHERE exploration_id = ANY($1::bigint[]) LIMIT %d
+)`, batch), orphanExps)
+				if err != nil {
+					return total, fmt.Errorf("清理孤儿 blackboard_events: %w", err)
+				}
+				n, err := res.RowsAffected()
+				if err != nil {
+					return total, err
+				}
+				total += n
+				if n < int64(batch) {
+					break
+				}
+			}
+		}
+	}
 	var err error
 	if out.Outbox, err = purgeTable("blackboard_outbox", "id"); err != nil {
 		return out, err
 	}
-	if out.Events, err = purgeTable("blackboard_events", "ctid"); err != nil {
+	if out.Events, err = purgeEventsByIndex(); err != nil {
 		return out, err
 	}
 	if out.Operations, err = purgeTable("blackboard_operations", "id"); err != nil {

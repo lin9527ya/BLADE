@@ -68,7 +68,7 @@ func TestPurgeOrphanBlackboardStateReclaimsOrphansAndPreservesLive(t *testing.T)
 	if _, err := d.Exec(`INSERT INTO blackboard_versions(exploration_id, epoch, revision, event_seq) VALUES($1,'e',3,3) ON CONFLICT DO NOTHING`, ghostExpID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`INSERT INTO blackboard_events(exploration_id, seq, epoch, revision, entity, object_key, operation) VALUES($1,1,'e',1,'node','1','insert'),($1,2,'e',2,'node','2','insert')`, ghostExpID); err != nil {
+	if _, err := d.Exec(`INSERT INTO blackboard_events(exploration_id, seq, epoch, revision, entity, object_key, operation) VALUES($1,1,'e',1,'node','1','insert'),($1,2,'e',2,'node','2','insert') ON CONFLICT DO NOTHING`, ghostExpID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`INSERT INTO observer_watermarks(exploration_id, stream, last_seq) VALUES($1,'s',2) ON CONFLICT DO NOTHING`, ghostExpID); err != nil {

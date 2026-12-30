@@ -55,15 +55,9 @@ CREATE INDEX IF NOT EXISTS idx_blackboard_events_created ON blackboard_events(cr
 CREATE INDEX IF NOT EXISTS idx_blackboard_events_exp_epoch_seq ON blackboard_events(exploration_id,epoch,seq);
 ALTER TABLE blackboard_outbox ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE blackboard_events ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
-DO $$ BEGIN
- IF NOT EXISTS (
-   SELECT 1 FROM information_schema.columns
-   WHERE table_schema = current_schema() AND table_name = 'blackboard_events' AND column_name = 'revision'
- ) THEN
-   ALTER TABLE blackboard_events ADD COLUMN revision BIGINT;
-   UPDATE blackboard_events SET revision=seq WHERE revision IS NULL;
- END IF;
-END $$;
+-- Nullable metadata-only column add (O(1) on multi-million-row tables); all
+-- readers already coalesce COALESCE(revision, seq) for historical rows.
+ALTER TABLE blackboard_events ADD COLUMN IF NOT EXISTS revision BIGINT;
 INSERT INTO blackboard_versions(exploration_id) SELECT id FROM explorations ON CONFLICT DO NOTHING;
 
 CREATE OR REPLACE FUNCTION blackboard_init_version() RETURNS trigger LANGUAGE plpgsql AS $$
