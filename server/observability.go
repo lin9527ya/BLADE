@@ -98,6 +98,8 @@ func (s *Server) metricsPrometheus(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "blade_observer_steers_total{reason=\"tms_premise_invalidated\"} %d\n", tmsCascadeSteersTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_observer_dead_ends_total Explicit precondition-scoped Dead-End facts recorded by the stagnation observer.\n# TYPE blade_observer_dead_ends_total counter\n")
 	fmt.Fprintf(&b, "blade_observer_dead_ends_total %d\n", observerDeadEndsTotal.Load())
+	fmt.Fprintf(&b, "# HELP blade_observer_stagnation_hard_safety_total Extreme mechanical dead-loop worker cancellations triggered by the hard safety valve.\n# TYPE blade_observer_stagnation_hard_safety_total counter\n")
+	fmt.Fprintf(&b, "blade_observer_stagnation_hard_safety_total %d\n", observerStagnationHardSafetyTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_observer_midrun_checks_total Low-noise Planner check-in advisories emitted for long-running zero-yield workers.\n# TYPE blade_observer_midrun_checks_total counter\n")
 	fmt.Fprintf(&b, "blade_observer_midrun_checks_total %d\n", observerMidRunChecksTotal.Load())
 	fmt.Fprintf(&b, "# HELP blade_peer_technique_broadcasts_total Real-time non-blocking peer technique/session/intel broadcasts delivered to running sibling workers.\n# TYPE blade_peer_technique_broadcasts_total counter\n")

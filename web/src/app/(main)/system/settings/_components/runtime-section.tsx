@@ -234,15 +234,15 @@ export function RuntimeSection({ s }: { s: ReturnType<typeof useSettingsState> }
         <SwitchRow
           id="stagnation-auto-conclude"
           label="客观停滞自动止损释放槽位"
-          hint="默认关闭：当某意图在多次纠偏后仍连续零新增节点/零新输出且无在跑长任务时，仅写入带生效前提的 Dead-End 避坑记录并提醒 Planner 分叉，不打断 Worker；开启后将由宿主自动止损释放并发槽位。"
+          hint="默认关闭：常规重复停滞（8/6）仅写带生效前提的 Dead-End 并提醒 Planner 分叉，不打断正常深挖；极端机械死循环（无后台长任务、零进展且已写 Dead-End 后仍重复达 15/12）由安全阀兜底止损。开启后在首次写入 Dead-End 时即自动止损。"
           checked={stagnationAutoConclude}
           disabled={!loaded || savingStagnationAutoConclude}
           onChange={toggleStagnationAutoConclude}
         />
         <SwitchRow
           id="planner-auto-context-reset"
-          label="Planner 持续偏航 / 长期零产出自动清空旧上下文"
-          hint="默认关闭：默认保留 Planner 热会话上下文以最大化历史 KV 缓存命中，必要时可手动清空。开启后，在连续偏航纠偏（≥2 次）或热会话长期零产出且存在停滞路线时自动切换至干净上下文解除认知锚定（保留黑板事实、待办与在跑意图）。"
+          label="Planner 长期零产出自动无损清空旧上下文"
+          hint="默认开启：当热会话连续 ≥12 轮未新增高价值成果且存在停滞路线或目标缺口时，于全量对账边界无损切换至干净上下文解除长程认知锚定（保留黑板事实、待办与在跑意图，不催促不打断 Worker）；关闭后仅支持手动清空。"
           checked={plannerAutoContextReset}
           disabled={!loaded || savingPlannerAutoContextReset}
           onChange={togglePlannerAutoContextReset}

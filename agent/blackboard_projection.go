@@ -9,9 +9,8 @@ import (
 	"github.com/lin9527ya/blade/db"
 )
 
-// populateGoalsAndHints fills goals, active hints, and exact pending_hints
-// count into out using compact projections shared across Planner and Worker.
-func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
+// populateGoals fills goals (and active_goal_id for planner) into out.
+func (t *ToolSet) populateGoals(out map[string]any, goalsCap int) {
 	if goalsCap <= 0 {
 		goalsCap = 100
 	}
@@ -64,11 +63,12 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 			out["active_goal_id"] = id
 		}
 	}
+}
 
-	// Use the single-source-of-truth DB hint queries so human hints and
-	// unexpired system advisories never crowd each other out.
+// populateHumanHints fills only human-authored active strategic hints and the
+// exact pending_hints count into out.
+func (t *ToolSet) populateHumanHints(out map[string]any) {
 	humanHints, _ := t.ts.ListActiveHumanHints(db.MaxActiveHints)
-	sysHints, _ := t.ts.ListActiveSystemAdvisories(db.MaxSystemHintsInView, false)
 	hsum := make([]map[string]any, 0, len(humanHints))
 	for _, h := range humanHints {
 		var p map[string]any
@@ -82,6 +82,26 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 		}
 		hsum = append(hsum, hint)
 	}
+	out["hints"] = hsum
+	out["pending_hints"] = len(hsum)
+}
+
+// populateGoalsAndHumanHints fills goals and human strategic hints only (never
+// planner-facing system_advisories), preserving worker KV-cache prefix stability.
+func (t *ToolSet) populateGoalsAndHumanHints(out map[string]any, goalsCap int) {
+	t.populateGoals(out, goalsCap)
+	t.populateHumanHints(out)
+}
+
+// populateGoalsAndHints fills goals, active human hints, pending_hints, and
+// unexpired platform system advisories for Planner full projections.
+func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
+	t.populateGoals(out, goalsCap)
+	t.populateHumanHints(out)
+
+	// Use the single-source-of-truth DB hint queries so human hints and
+	// unexpired system advisories never crowd each other out.
+	sysHints, _ := t.ts.ListActiveSystemAdvisories(db.MaxSystemHintsInView, false)
 	sysSum := make([]map[string]any, 0, len(sysHints))
 	for _, h := range sysHints {
 		var p map[string]any
@@ -96,8 +116,6 @@ func (t *ToolSet) populateGoalsAndHints(out map[string]any, goalsCap int) {
 		}
 		sysSum = append(sysSum, hint)
 	}
-	out["hints"] = hsum
-	out["pending_hints"] = len(hsum)
 	if len(sysSum) > 0 {
 		out["system_advisories"] = sysSum
 	}
@@ -258,7 +276,7 @@ func (t *ToolSet) populateActiveTunnels(out map[string]any) {
 // cold graph loads, folded_facts N+1 queries, and unused AD scans on non-AD tasks.
 func (t *ToolSet) workerSituationData() map[string]any {
 	out := map[string]any{}
-	t.populateGoalsAndHints(out, 10)
+	t.populateGoalsAndHumanHints(out, 10)
 	t.populatePassiveHoneypotSignals(out)
 	t.populatePriorKnowledge(out)
 	t.populateTaskAndScope(out)
@@ -519,8 +537,8 @@ func (t *ToolSet) populateDeltaChangedEntities(out map[string]any, changes db.Bl
 		return
 	}
 	const deltaEntityCap = 8
-	var findingIDs, footholdIDs, credentialIDs []int64
-	seenFinding, seenFoothold, seenCred := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
+	var findingIDs, footholdIDs, credentialIDs, hintIDs []int64
+	seenFinding, seenFoothold, seenCred, seenHint := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
 	for _, c := range changes.Changes {
 		if c.NodeID == nil || c.Operation == "delete" {
 			continue
@@ -536,6 +554,46 @@ func (t *ToolSet) populateDeltaChangedEntities(out map[string]any, changes db.Bl
 			footholdIDs = appendUniqueCap(footholdIDs, seenFoothold, *c.NodeID, deltaEntityCap)
 		case db.KindCredential:
 			credentialIDs = appendUniqueCap(credentialIDs, seenCred, *c.NodeID, deltaEntityCap)
+		case db.KindHint:
+			hintIDs = appendUniqueCap(hintIDs, seenHint, *c.NodeID, db.MaxSystemHintsInView*2)
+		}
+	}
+	if len(hintIDs) > 0 {
+		if nodes, err := t.ts.NodesByIDs(hintIDs); err == nil && len(nodes) > 0 {
+			now := time.Now()
+			sysSum := make([]map[string]any, 0, len(nodes))
+			for _, h := range nodes {
+				if h == nil || h.Kind != db.KindHint || h.State != db.StateHintActive {
+					continue
+				}
+				if db.IsHumanHintPayload(h.Payload) {
+					continue
+				}
+				var p map[string]any
+				if json.Unmarshal(h.Payload, &p) != nil || p == nil {
+					continue
+				}
+				if expStr, ok := p["expires_at"].(string); ok && strings.TrimSpace(expStr) != "" {
+					if exp, err := time.Parse(time.RFC3339, strings.TrimSpace(expStr)); err == nil && !exp.After(now) {
+						continue
+					}
+				}
+				src, _ := p["source"].(string)
+				row := map[string]any{"id": h.ID, "state": h.State, "text": p["text"], "source": src}
+				if p["asset_ids"] != nil {
+					row["asset_ids"] = p["asset_ids"]
+				}
+				if findingTrafficBindingEnabled() && p["traffic_refs"] != nil {
+					row["traffic_refs"] = p["traffic_refs"]
+				}
+				sysSum = append(sysSum, row)
+				if len(sysSum) >= db.MaxSystemHintsInView {
+					break
+				}
+			}
+			if len(sysSum) > 0 {
+				out["delta_system_advisories"] = sysSum
+			}
 		}
 	}
 	if len(findingIDs) > 0 {
@@ -703,46 +761,40 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		drift["repeated_output_intents"] = rows
 	}
-	var cveStats db.CVEIntentDistribution
 	if stats, err := t.ts.CVEIntentStats(); err == nil && stats.CVETotal > 0 {
-		cveStats = stats
 		drift["cve_intents_total"] = stats.CVETotal
 		drift["cve_intents_live"] = stats.CVELive
 		if stats.Total > 0 {
 			drift["cve_intent_share"] = math.Round(float64(stats.CVETotal)/float64(stats.Total)*100) / 100
 		}
 	}
-	var zeroEndpointWebGap bool
-	// Only nudge Web endpoint discovery during open exploration when no active
-	// deepen focus or unadvanced breakthrough chains/findings are already waiting
-	// to be driven home; otherwise surface-mapping advice pulls Planner off-goal.
-	suppressSurfaceNudge := false
+	// Only record the zero-endpoint Web gap metric when no active deepen focus or
+	// unadvanced breakthrough chains/findings are already waiting to be driven home.
+	suppressSurfaceGap := false
 	if focus, ferr := t.ts.GetExplorationFocus(); ferr == nil && focus.Mode == db.ExploreModeDeepen && focus.HasTargets() {
-		suppressSurfaceNudge = true
+		suppressSurfaceGap = true
 	}
-	if !suppressSurfaceNudge {
+	if !suppressSurfaceGap {
 		if chains, ok := out["unadvanced_chains"].([]map[string]any); ok && len(chains) > 0 {
-			suppressSurfaceNudge = true
+			suppressSurfaceGap = true
 		}
 	}
-	if !suppressSurfaceNudge {
+	if !suppressSurfaceGap {
 		if fhs, _ := t.ts.ListByKindState(db.KindFoothold, "active", 1); len(fhs) > 0 {
-			suppressSurfaceNudge = true
+			suppressSurfaceGap = true
 		} else if creds, _ := t.ts.ListByKindState(db.KindCredential, "active", 1); len(creds) > 0 {
-			suppressSurfaceNudge = true
+			suppressSurfaceGap = true
 		}
 	}
-	if !suppressSurfaceNudge && t.as != nil && t.taskID > 0 {
+	if !suppressSurfaceGap && t.as != nil && t.taskID > 0 {
 		if surf, ok := out["attack_surface"].(*db.AttackSurfaceSummary); ok && surf != nil {
 			if surf.HTTPServicesTotal > 0 && surf.EndpointsTotal == 0 {
 				if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
-					zeroEndpointWebGap = true
 					drift["http_services_without_endpoints"] = len(surf.ServicesWithoutEndpoints)
 				}
 			}
 		} else if sum, serr := t.as.TaskAttackSurfaceSummary(t.taskID, t.ts.ID()); serr == nil && sum != nil && sum.HTTPServicesTotal > 0 && sum.EndpointsTotal == 0 {
 			if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
-				zeroEndpointWebGap = true
 				drift["http_services_without_endpoints"] = len(sum.ServicesWithoutEndpoints)
 			}
 		}
@@ -774,8 +826,6 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		out["drift"] = drift
 	}
-	_ = cveStats
-	_ = zeroEndpointWebGap
 	// Advisory breadth/depth signals: facts only, no prescription. The planner
 	// decides whether to deepen a productive route, switch width, or keep waiting.
 	if stats, err := t.ts.RouteScorecard(12); err == nil && len(stats) > 0 {
@@ -1017,8 +1067,11 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	// Delta rounds are 4 out of 5 wakes by default and deliberately stay small
 	// (see blackboard_optimization_test: full-only keys must not leak in). The
 	// task goal is not lost: Plan() pins the live goal anchor at the head of the
-	// per-round input every round, including delta rounds.
-	t.populateGoalsAndHints(out, 100)
+	// per-round input every round, including delta rounds. Newly emitted system
+	// advisories (stagnation / knowledge_source) are surfaced incrementally via
+	// populateDeltaChangedEntities -> delta_system_advisories instead of full
+	// hints/system_advisories lists.
+	t.populateGoals(out, 100)
 	t.populatePassiveHoneypotSignals(out)
 	t.populateCoverageSummary(out)
 	if health := t.graphHealth(); len(health) > 0 {
@@ -1276,9 +1329,6 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	t.appendFocus(out)
 	// Static background sections already live in the hot session's baseline
 	// snapshot; only their changes belong in a delta round.
-	delete(out, "hints")
-	delete(out, "pending_hints")
-	delete(out, "system_advisories")
 	delete(out, "coverage")
 	t.projectionContractDelta(out)
 	return out

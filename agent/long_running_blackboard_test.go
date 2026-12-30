@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/lin9527ya/blade/db"
 )
@@ -121,5 +123,167 @@ func TestStrategicFrontierProjectionBudgetAndStructuredDigest(t *testing.T) {
 	ens, _ := dp["enables"].([]string)
 	if len(aids) != 1 || aids[0] != aid || len(ens) != 2 {
 		t.Fatalf("unexpected structured digest metadata: asset_ids=%v enables=%v", aids, ens)
+	}
+}
+
+func TestWorkerOverviewIsolatesSystemAdvisoriesAndPreservesKVEpoch(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("worker kv epoch", "verify worker prefix stability", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, task.ExplorationID)
+	})
+	st := d.Exploration(task.ExplorationID)
+
+	// Add one human strategic hint first.
+	humanID, _, err := st.AddSystemHint(db.SystemHintSpec{
+		Source: db.HintSourceHuman,
+		Text:   "优先测试管理员审批流",
+	})
+	if err != nil || humanID <= 0 {
+		t.Fatalf("AddSystemHint(human) failed: id=%d err=%v", humanID, err)
+	}
+	epochBefore := workerOverviewEpoch(st, false)
+
+	// Emit platform system advisories (stagnation / knowledge_source / midrun_check).
+	for _, spec := range []db.SystemHintSpec{
+		{Source: db.HintSourceStagnation, Text: "【停滞分叉建议】意图 #1 重复", DedupKey: "stag:1", TTL: 30 * time.Minute},
+		{Source: db.HintSourceKnowledge, Text: "【跨身份差分指针】GET /api/admin", DedupKey: "ks:diff:1", TTL: 30 * time.Minute},
+		{Source: db.HintSourceMidRunCheck, Text: "【运行中意图抽检建议】请调 get_worker_output", DedupKey: "midrun:1", TTL: 15 * time.Minute},
+	} {
+		if _, _, err := st.AddSystemHint(spec); err != nil {
+			t.Fatalf("AddSystemHint(%s) failed: %v", spec.Source, err)
+		}
+	}
+
+	// 1. Worker KV-cache epoch MUST remain identical after system advisory writes.
+	epochAfterSys := workerOverviewEpoch(st, false)
+	if epochAfterSys != epochBefore {
+		t.Fatalf("system advisories busted workerOverviewEpoch: before=%s after=%s", epochBefore, epochAfterSys)
+	}
+
+	// 2. workerSituationData MUST contain only human hints and NEVER planner-only system_advisories.
+	workerTools := NewToolSet(st, "work#1")
+	workerTools.SetTaskID(task.ID)
+	wView := workerTools.graphOverviewDataForWorker()
+	if _, leaked := wView["system_advisories"]; leaked {
+		t.Fatalf("workerSituationData leaked planner-only system_advisories: %+v", wView["system_advisories"])
+	}
+	hints, _ := wView["hints"].([]map[string]any)
+	if len(hints) != 1 || hints[0]["id"] != humanID {
+		t.Fatalf("expected worker hints to contain only human hint #%d, got %+v", humanID, wView["hints"])
+	}
+
+	// 3. Adding a new human strategic hint MUST update workerOverviewEpoch.
+	if _, _, err := st.AddSystemHint(db.SystemHintSpec{
+		Source: db.HintSourceHuman,
+		Text:   "补充重点关注支付回调",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	epochAfterHuman := workerOverviewEpoch(st, false)
+	if epochAfterHuman == epochBefore {
+		t.Fatal("adding a human strategic hint must advance workerOverviewEpoch")
+	}
+}
+
+func TestDeltaProjectionSurfacesNewSystemAdvisoriesWithoutFullHintBloat(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("delta system advisories", "verify delta advisory visibility", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.DeleteTask(task.ID)
+		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, task.ExplorationID)
+	})
+	st := d.Exploration(task.ExplorationID)
+
+	// Capture baseline cursor before system advisories arrive.
+	plannerTools := NewToolSet(st, "planner")
+	plannerTools.SetTaskID(task.ID)
+	baseline := plannerTools.blackboardViewData(20)
+	cursor, _ := baseline["change_cursor"].(string)
+	if cursor == "" {
+		t.Fatalf("expected non-empty baseline change_cursor, got %+v", baseline)
+	}
+
+	// Emit one active stagnation advisory and one already-expired advisory.
+	stagID, _, err := st.AddSystemHint(db.SystemHintSpec{
+		Source:   db.HintSourceStagnation,
+		Text:     "【停滞分叉建议】意图 #9 连续重复，建议开辟新方向",
+		DedupKey: "delta:stag:9",
+		TTL:      30 * time.Minute,
+	})
+	if err != nil || stagID <= 0 {
+		t.Fatalf("AddSystemHint(stagnation) failed: id=%d err=%v", stagID, err)
+	}
+	ksID, _, err := st.AddSystemHint(db.SystemHintSpec{
+		Source:   db.HintSourceKnowledge,
+		Text:     "【跨身份差分指针】GET /api/v1/export 身份差分显著",
+		DedupKey: "delta:ks:export",
+		TTL:      30 * time.Minute,
+	})
+	if err != nil || ksID <= 0 {
+		t.Fatalf("AddSystemHint(knowledge) failed: id=%d err=%v", ksID, err)
+	}
+	expiredID, _, err := st.AddSystemHint(db.SystemHintSpec{
+		Source:   db.HintSourceMidRunCheck,
+		Text:     "expired advisory",
+		DedupKey: "delta:expired:1",
+		TTL:      time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE exploration_nodes SET payload = jsonb_set(payload, '{expires_at}', to_jsonb($2::text)) WHERE id=$1`,
+		expiredID, time.Now().UTC().Add(-5*time.Minute).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next Delta projection must surface the 2 unexpired system advisories via
+	// delta_system_advisories without leaking full-only hints/system_advisories keys.
+	delta := plannerTools.blackboardDeltaData(20, cursor)
+	if resync, _ := delta["resync_required"].(bool); resync {
+		t.Fatalf("expected incremental delta without resync, got %+v", delta)
+	}
+	for _, fullOnly := range []string{"hints", "pending_hints", "system_advisories"} {
+		if _, exists := delta[fullOnly]; exists {
+			t.Fatalf("delta view must not leak full-only key %q", fullOnly)
+		}
+	}
+	advs, ok := delta["delta_system_advisories"].([]map[string]any)
+	if !ok || len(advs) != 2 {
+		t.Fatalf("expected 2 unexpired delta_system_advisories (stagnation + ks), got %+v", delta["delta_system_advisories"])
+	}
+	seen := map[int64]bool{}
+	for _, row := range advs {
+		if id, ok := row["id"].(int64); ok {
+			seen[id] = true
+		}
+	}
+	if !seen[stagID] || !seen[ksID] || seen[expiredID] {
+		t.Fatalf("unexpected delta_system_advisories IDs: want {%d,%d} excluding %d, got %+v", stagID, ksID, expiredID, advs)
+	}
+}
+
+func TestWorkerBudgetBlockAdvertisesSaveCheckpointOnlyWorkerTools(t *testing.T) {
+	if !strings.Contains(workerProjectionBudgetBlock, "save_checkpoint") {
+		t.Fatal("workerProjectionBudgetBlock must advertise save_checkpoint for long-horizon worker intents")
+	}
+	if !strings.Contains(workerProjectionBudgetBlock, "add_hypothesis") {
+		t.Fatal("workerProjectionBudgetBlock must advertise add_hypothesis")
+	}
+	for _, plannerOnly := range []string{"list_facts", "expand_digest", "graph_overview"} {
+		if strings.Contains(workerProjectionBudgetBlock, plannerOnly) {
+			t.Fatalf("workerProjectionBudgetBlock must not reference planner-only tool %q", plannerOnly)
+		}
 	}
 }

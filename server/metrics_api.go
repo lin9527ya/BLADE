@@ -147,6 +147,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		"total":                   stag + brk + tms,
 	}
 	out["observer_dead_ends"] = observerDeadEndsTotal.Load()
+	out["observer_stagnation_hard_safety"] = observerStagnationHardSafetyTotal.Load()
 	out["observer_midrun_checks"] = observerMidRunChecksTotal.Load()
 	out["peer_technique_broadcasts"] = peerTechniqueBroadcastTotal.Load()
 	driftResets, lowYieldResets := agent.PlannerAutoContextResetsSnapshot()

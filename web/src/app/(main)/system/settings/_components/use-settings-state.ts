@@ -169,7 +169,7 @@ export function useSettingsState(initialSection?: SectionId) {
     drafts,
     "plannerAutoContextReset",
     ["planner_auto_context_reset"],
-    false,
+    true,
   );
   const [savingPlannerAutoContextReset, setSavingPlannerAutoContextReset] = React.useState(false);
   const [oastEnabled, setOastEnabled] = useSettingsField(drafts, "oastEnabled", ["oast_enabled"], false);

@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	// PrefixPacer 默认参数：放宽至 5 并发以匹配多 Worker 发散探索，遇真实漂移时由 AIMD 自动退避。
+	// PrefixPacer 默认参数：放宽至 5 并发以匹配多 Worker 发散探索，首路预热窗口保留
+	// 1500ms 保护 DeepSeek 首波 KV 缓存落盘，遇真实漂移时由 AIMD 自动退避。
 	defaultPrefixPacerMaxInFlight = 5
 	defaultPrefixPacerStagger     = 200 * time.Millisecond
-	defaultPrefixPacerWarmDelay   = 800 * time.Millisecond
+	defaultPrefixPacerWarmDelay   = 1500 * time.Millisecond
 	defaultPrefixPacerWarmTTL     = 5 * time.Minute
 	defaultPrefixPacerMaxStagger  = 600 * time.Millisecond
 	defaultPrefixPacerStaggerStep = 150 * time.Millisecond

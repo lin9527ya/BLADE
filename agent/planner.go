@@ -237,9 +237,11 @@ func PlannerPromptCacheKey(explorationID int64) string {
 }
 
 // SetAutoContextResetEnabled wires a runtime resolver deciding whether automatic
-// cognitive un-anchoring resets (persistent_drift / low_yield_reconcile) are allowed.
-// nil = disabled by default so autonomous exploration keeps its reasoning continuity.
-// Manual ResetContext is never blocked by this toggle.
+// cognitive un-anchoring resets (low_yield_reconcile / persistent_drift) are
+// allowed. nil = enabled by default so long-horizon tasks break hot-session
+// anchoring after prolonged zero-yield stagnation while preserving the
+// blackboard, TodoWrite, and running workers. Manual ResetContext is never
+// blocked by this toggle.
 func (p *Planner) SetAutoContextResetEnabled(fn func() bool) {
 	if p == nil {
 		return
@@ -251,13 +253,13 @@ func (p *Planner) SetAutoContextResetEnabled(fn func() bool) {
 
 func (p *Planner) autoContextResetEnabled() bool {
 	if p == nil {
-		return false
+		return true
 	}
 	p.autoResetMu.Lock()
 	fn := p.autoResetEnabledFn
 	p.autoResetMu.Unlock()
 	if fn == nil {
-		return false
+		return true
 	}
 	return fn()
 }
@@ -1852,7 +1854,7 @@ var (
 	// plannerLowYieldResetThreshold is the number of consecutive hot rounds
 	// without any new (findings + footholds + credentials + met goals) before
 	// scheduling a clean un-anchoring reset at a full-reconcile boundary.
-	plannerLowYieldResetThreshold = 10
+	plannerLowYieldResetThreshold = 12
 
 	plannerAutoContextResetsDriftTotal    atomic.Int64
 	plannerAutoContextResetsLowYieldTotal atomic.Int64

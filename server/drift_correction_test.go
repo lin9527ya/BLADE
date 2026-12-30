@@ -135,14 +135,15 @@ func TestMaybeScheduleDriftAutoResetEscalatesOnSecondWake(t *testing.T) {
 	})
 	tk := &Task{ID: "9", ExpID: 55}
 
-	// Default (auto-context-reset disabled): even wake #3 must NOT wipe hot context.
+	// When explicitly disabled via settings: even wake #3 must NOT wipe hot context.
+	planner.SetAutoContextResetEnabled(func() bool { return false })
 	if e.maybeScheduleDriftAutoReset(tk, 3) {
-		t.Fatal("wake #3 must NOT schedule auto context reset when disabled by default")
+		t.Fatal("wake #3 must NOT schedule auto context reset when explicitly disabled")
 	}
 
-	// When explicitly enabled via settings, first two wakes stay in hot session
-	// and wake #3 escalates to a lossless cognitive un-anchoring reset.
-	planner.SetAutoContextResetEnabled(func() bool { return true })
+	// Enabled (default): first two wakes stay in hot session and wake #3 escalates
+	// to a lossless cognitive un-anchoring reset.
+	planner.SetAutoContextResetEnabled(nil)
 	if e.maybeScheduleDriftAutoReset(tk, 1) {
 		t.Fatal("wake #1 must NOT schedule auto context reset")
 	}
@@ -150,7 +151,7 @@ func TestMaybeScheduleDriftAutoResetEscalatesOnSecondWake(t *testing.T) {
 		t.Fatal("wake #2 must NOT schedule auto context reset")
 	}
 	if !e.maybeScheduleDriftAutoReset(tk, 3) {
-		t.Fatal("wake #3 must schedule auto context reset when opted in")
+		t.Fatal("wake #3 must schedule auto context reset when enabled")
 	}
 	// Subsequent wake while already pending is cleanly deduped.
 	if e.maybeScheduleDriftAutoReset(tk, 4) {

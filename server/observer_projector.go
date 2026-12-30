@@ -15,11 +15,12 @@ import (
 )
 
 var (
-	observerSteerStagnationTotal   atomic.Int64
-	observerSteerBreakthroughTotal atomic.Int64
-	observerDeadEndsTotal          atomic.Int64
-	observerMidRunChecksTotal      atomic.Int64
-	tmsCascadeSteersTotal          atomic.Int64
+	observerSteerStagnationTotal      atomic.Int64
+	observerSteerBreakthroughTotal    atomic.Int64
+	observerDeadEndsTotal             atomic.Int64
+	observerStagnationHardSafetyTotal atomic.Int64
+	observerMidRunChecksTotal         atomic.Int64
+	tmsCascadeSteersTotal             atomic.Int64
 )
 
 const (
@@ -30,8 +31,14 @@ const (
 	observerMidRunCheckMaxCount = 2
 	observerMidRunMinRuntime    = 4 * time.Minute
 	observerMidRunTaskCooldown  = 4 * time.Minute
-	observerDeterministicStream = "deterministic_observer"
-	observerLLMStream           = "llm_projector"
+	// Extreme mechanical dead-loop hard safety valve: only triggers AFTER
+	// Dead-End is already recorded and >=4 advisories were ignored while the
+	// worker has zero active background executions and zero new commands/outputs/yields.
+	stagnationHardSafetyMinSteers = 4
+	stagnationHardSafetyMaxCmd    = 15
+	stagnationHardSafetyMaxOut    = 12
+	observerDeterministicStream   = "deterministic_observer"
+	observerLLMStream             = "llm_projector"
 )
 
 type observerIntentState struct {
@@ -46,6 +53,7 @@ type observerIntentState struct {
 	midRunCheckCount     int
 	lastMidRunCheckCalls int
 	deadEndWritten       bool
+	hardStopped          bool
 	initialized          bool
 }
 
@@ -302,6 +310,7 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 		(entry.initialized && (sig.DistinctOutputs > entry.lastDistinctOut || sig.DistinctCommands > entry.lastDistinctCmd)) {
 		entry.steerCount = 0
 		entry.deadEndWritten = false
+		entry.hardStopped = false
 		if yields > entry.lastYields {
 			entry.midRunCheckCount = 0
 			entry.lastMidRunCheckCalls = sig.ToolResults
@@ -350,10 +359,35 @@ func (e *Engine) inspectRunningIntentLoop(t *Task, intentID int64, st *observerT
 	// After >=2 prior steers with sustained identical command/output and zero new
 	// artifacts/yields (and no live background execution), record an explicit
 	// precondition-scoped Dead-End fact and an advisory Planner fork hint.
-	// By default (stagnation_auto_conclude=false), the worker is NOT killed.
+	// By default (stagnation_auto_conclude=false), the worker is NOT killed at
+	// the initial Dead-End threshold.
 	if entry.steerCount >= 3 && (sig.MaxSameCommand >= 8 || sig.MaxSameOutput >= 6) && !entry.deadEndWritten {
 		entry.deadEndWritten = true
 		e.recordStagnationDeadEnd(t, intentID, sig)
+	}
+	// Extreme mechanical dead-loop safety valve: even with stagnation_auto_conclude
+	// disabled (and worker run_seconds=0), if a worker ignores >=4 advisories after
+	// Dead-End and continues emitting the exact same command/output up to 15/12
+	// times with zero new progress and no active background execution, cancel it to
+	// prevent unbounded token burn and slot starvation in long-horizon runs.
+	if !entry.hardStopped && entry.deadEndWritten &&
+		entry.steerCount >= stagnationHardSafetyMinSteers &&
+		(sig.MaxSameCommand >= stagnationHardSafetyMaxCmd || sig.MaxSameOutput >= stagnationHardSafetyMaxOut) {
+		entry.hardStopped = true
+		observerStagnationHardSafetyTotal.Add(1)
+		log.Printf("[observer] task %s intent #%d: stagnation_hard_safety_valve triggered (steer=%d, max_cmd=%d, max_out=%d)",
+			t.ID, intentID, entry.steerCount, sig.MaxSameCommand, sig.MaxSameOutput)
+		if e.m != nil {
+			e.emitActivity(t, db.Activity{
+				NodeID:  &intentID,
+				Worker:  "system",
+				Kind:    "stagnation_hard_safety_valve",
+				Summary: fmt.Sprintf("极端机械死循环安全阀止损：意图 #%d 在 Dead-End 后仍持续重复（max_same_command=%d, max_same_output=%d）", intentID, sig.MaxSameCommand, sig.MaxSameOutput),
+			})
+		}
+		e.cancelWork(intentID, agent.Causef("stagnation_hard_safety_valve",
+			"意图在多次提醒并记录 Dead-End 后仍陷入极端机械死循环，安全阀自动止损释放槽位",
+			"intent #%d (max_same_command=%d, max_same_output=%d)", intentID, sig.MaxSameCommand, sig.MaxSameOutput))
 	}
 }
 

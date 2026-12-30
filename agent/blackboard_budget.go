@@ -162,6 +162,7 @@ const workerProjectionBudgetBlock = `
 【窗口裁剪不是数据丢失】
 - 黑板投影里的 budget_trimmed / truncated_sections / read_status.has_more / text_truncated 只是上下文窗口或预算裁剪，视图里的条目代表总量的一部分，不是删除、不是已排除。
 - 需要全量或原文时按需取：list_findings / node_detail / blackboard_query；托管执行的大输出用 list_execution_events / grep_execution 或 read_artifact(sha256) 分片读取。
+- 长意图中途可在关键阶段调用 save_checkpoint 保存进度快照（防压缩或中断丢上下文）；多步待证假设可按需用 add_hypothesis 登记。
 - 先验与参考字段约定：company_knowledge（同公司他任务只读先验，不代表本任务已测过）；matching_playbooks / matching_cves（高置信度指纹旁路线索，非证据，不得替代目标自身接口/业务逻辑/注入/越权/配置实测，详情查 lookup_playbooks / lookup_cves，验证后 record_playbook_feedback）。`
 
 // markTruncatedSections makes window truncation explicit without re-sending

@@ -159,13 +159,20 @@ func (s *ExplorationStore) IntentHasActiveExecution(intentID int64) (bool, error
 // IntentYieldCount returns how many knowledge nodes (facts, findings, footholds,
 // credentials, artifacts) an intent has yielded so far. Used by the deterministic
 // observer to verify true zero-progress before steering a repeating worker.
+// IntentYieldCount counts genuine worker-produced yields linked from intentID,
+// excluding synthetic stagnation dead_end facts written by the observer itself
+// so recording a Dead-End never tricks the observer into thinking the worker
+// made progress and resetting its stagnation counter.
 func (s *ExplorationStore) IntentYieldCount(intentID int64) (int, error) {
 	if s == nil || s.db == nil || intentID <= 0 {
 		return 0, nil
 	}
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_edges
-WHERE exploration_id=$1 AND src_id=$2 AND rel='yields'`, s.expID, intentID).Scan(&n)
+	err := s.db.QueryRow(`SELECT COUNT(*)
+FROM exploration_edges e
+JOIN exploration_nodes n ON n.id=e.dst_id AND n.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='yields'
+  AND NOT (COALESCE(n.origin,'')='observer' AND COALESCE(n.payload->>'fact_type','')='dead_end')`, s.expID, intentID).Scan(&n)
 	return n, err
 }
 

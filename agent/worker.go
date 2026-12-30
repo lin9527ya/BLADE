@@ -1501,7 +1501,11 @@ func workerOverviewEpoch(ts *db.ExplorationStore, coverageEnabled bool) string {
 		h := sha256.New()
 		fmt.Fprintf(h, "cov=%t;", coverageEnabled)
 		if stats, err := s.Stats(); err == nil {
-			for _, kind := range []string{db.KindGoal, db.KindHint, db.KindFinding, db.KindFoothold, db.KindCredential} {
+			// Deliberately exclude db.KindHint from Stats() so platform-generated
+			// system advisories (stagnation / midrun_check / knowledge_source) never
+			// churn the frozen Turn-1 worker KV-cache prefix. Human strategic hints
+			// are hashed explicitly below via ListActiveHumanHints.
+			for _, kind := range []string{db.KindGoal, db.KindFinding, db.KindFoothold, db.KindCredential} {
 				fmt.Fprintf(h, "%s=%d;", kind, stats[kind])
 			}
 		}
@@ -1518,7 +1522,7 @@ func workerOverviewEpoch(ts *db.ExplorationStore, coverageEnabled bool) string {
 				fmt.Fprintf(h, "g=%d:%s:%d;", g.ID, g.State, g.ContentVersion)
 			}
 		}
-		if hints, err := s.ListByKindState(db.KindHint, db.StateHintActive, db.MaxActiveHints); err == nil {
+		if hints, err := s.ListActiveHumanHints(db.MaxActiveHints); err == nil {
 			for _, ht := range hints {
 				fmt.Fprintf(h, "h=%d:%s:%d;", ht.ID, ht.State, ht.ContentVersion)
 			}

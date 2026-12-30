@@ -213,16 +213,26 @@ func TestPlannerObserveRoundYieldProgressAndAnchoringSignals(t *testing.T) {
 	}
 }
 
-func TestPlannerAutoContextResetDisabledByDefault(t *testing.T) {
+func TestPlannerAutoContextResetEnabledByDefaultAndCanBeDisabled(t *testing.T) {
 	p := NewPlanner(nil, "test-model", t.TempDir(), nil, 0, 0)
+	if !p.autoContextResetEnabled() {
+		t.Fatal("auto-context-reset must default to enabled for objective long-horizon low_yield_reconcile un-anchoring")
+	}
+	if plannerLowYieldResetThreshold != 12 {
+		t.Fatalf("plannerLowYieldResetThreshold = %d, want 12", plannerLowYieldResetThreshold)
+	}
+	if !p.ScheduleAutoContextReset(123, AutoResetReasonLowYieldReconcile, "12 zero-yield hot rounds") {
+		t.Fatal("ScheduleAutoContextReset must succeed when enabled by default")
+	}
+	// Explicit opt-out disables automatic resets while keeping manual ResetContext available.
+	p.SetAutoContextResetEnabled(func() bool { return false })
 	if p.autoContextResetEnabled() {
-		t.Fatal("auto-context-reset must default to disabled to preserve Planner reasoning continuity")
+		t.Fatal("explicit opt-out must disable autoContextResetEnabled")
 	}
-	if p.ScheduleAutoContextReset(123, AutoResetReasonPersistentDrift, "should stay disabled by default") {
-		t.Fatal("ScheduleAutoContextReset must refuse when disabled by default")
+	if p.ScheduleAutoContextReset(124, AutoResetReasonLowYieldReconcile, "opted out") {
+		t.Fatal("ScheduleAutoContextReset must refuse when explicitly disabled")
 	}
-	// Manual ResetContext remains available regardless of the automatic toggle.
 	if st, err := p.ResetContext(nil, 0, false); err != nil || st.ContextSeg < 1 {
-		t.Fatalf("manual ResetContext failed when auto-reset disabled by default: st=%+v err=%v", st, err)
+		t.Fatalf("manual ResetContext failed when auto-reset disabled: st=%+v err=%v", st, err)
 	}
 }

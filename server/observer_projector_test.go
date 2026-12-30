@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lin9527ya/blade/agent"
 	"github.com/lin9527ya/blade/db"
 )
 
@@ -499,5 +500,86 @@ func TestCrossLoopAdvisorySteerArbitration(t *testing.T) {
 	sent, err = e.SteerWorkAdvisory(intentA, "observer_breakthrough", "breakthrough after cooldown")
 	if err != nil || !sent {
 		t.Fatalf("expected advisory steer to succeed after cooldown, got sent=%v err=%v", sent, err)
+	}
+}
+
+func TestObserverStagnationHardSafetyValveTriggersOnlyOnExtremeDeadLoop(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer m.Close()
+
+	e := NewEngine(m)
+	e.advisorySteerCooldown = time.Nanosecond
+	task, err := m.CreateTask("Observer hard safety valve", "verify extreme dead-loop safety valve", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = m.pg.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
+	}()
+
+	intentID, err := task.Store.AddIntentGraph(map[string]any{
+		"summary": "runaway identical loop probe",
+	}, 6, nil, "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Store.SetNodeState(intentID, "running"); err != nil {
+		t.Fatal(err)
+	}
+
+	var cancelCause error
+	tid := parseIntDefault(task.ID)
+	e.workMu.Lock()
+	e.work[intentID] = &workExecution{
+		taskID: tid,
+		cancel: func(err error) { cancelCause = err },
+		done:   make(chan error),
+	}
+	e.workMu.Unlock()
+
+	const sameHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	insertSameExec := func(n int) {
+		for i := 0; i < n; i++ {
+			if _, err := m.pg.Exec(`INSERT INTO tool_executions(task_id, intent_id, worker, tool, command, status, output_sha256, output_bytes)
+VALUES ($1,$2,'work#1','run_execution','curl https://loop.example.test/same','completed',$3,64)`,
+				task.ID, intentID, sameHash); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	st := newObserverTaskState()
+	st.steerCooldown = 0
+
+	// Stage 1: Reach Dead-End threshold (3 steers, 8 identical runs) with stagnation_auto_conclude=false.
+	// Must write Dead-End and MUST NOT cancel the worker yet.
+	insertSameExec(6)
+	e.inspectRunningIntentLoop(task, intentID, st)
+	insertSameExec(1) // 7
+	e.inspectRunningIntentLoop(task, intentID, st)
+	insertSameExec(1) // 8 -> steerCount=3, deadEndWritten=true
+	e.inspectRunningIntentLoop(task, intentID, st)
+	if cancelCause != nil {
+		t.Fatalf("normal Dead-End (8 identical runs) with stagnation_auto_conclude=false must NOT cancel worker, got %v", cancelCause)
+	}
+	if entry := st.intents[intentID]; entry == nil || !entry.deadEndWritten || entry.steerCount != 3 {
+		t.Fatalf("expected Dead-End written at steerCount=3, got %+v", entry)
+	}
+
+	// Stage 2: Ignore advisories and keep repeating exact same command/output up to 12 (>=12 output safety valve).
+	// Must trigger stagnation_hard_safety_valve even though stagnation_auto_conclude=false.
+	beforeHard := observerStagnationHardSafetyTotal.Load()
+	insertSameExec(4) // total 12 identical runs/outputs -> steerCount=4, MaxSameOutput=12
+	e.inspectRunningIntentLoop(task, intentID, st)
+	ac, ok := cancelCause.(*agent.AbortCause)
+	if !ok || ac.Code != "stagnation_hard_safety_valve" {
+		t.Fatalf("expected stagnation_hard_safety_valve AbortCause at 12 identical outputs, got %#v", cancelCause)
+	}
+	if observerStagnationHardSafetyTotal.Load() != beforeHard+1 {
+		t.Fatalf("expected observerStagnationHardSafetyTotal +1, got before=%d after=%d",
+			beforeHard, observerStagnationHardSafetyTotal.Load())
 	}
 }

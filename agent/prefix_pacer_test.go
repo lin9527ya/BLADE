@@ -247,8 +247,8 @@ func TestPrefixPacerDefaultConfigAllowsFiveConcurrentWorkers(t *testing.T) {
 	if cfg.MaxInFlight != 5 {
 		t.Fatalf("default MaxInFlight = %d, want 5", cfg.MaxInFlight)
 	}
-	if cfg.WarmFlushDelay != 800*time.Millisecond {
-		t.Fatalf("default WarmFlushDelay = %v, want 800ms", cfg.WarmFlushDelay)
+	if cfg.WarmFlushDelay != 1500*time.Millisecond {
+		t.Fatalf("default WarmFlushDelay = %v, want 1500ms", cfg.WarmFlushDelay)
 	}
 	pacer := NewPrefixPacer(PrefixPacerConfig{})
 	if pacer.cfg.MaxInFlight != 5 {
