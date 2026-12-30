@@ -207,7 +207,7 @@ func (t *ToolSet) goalBoard() actool.CoreTool {
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
-	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。证据必须是 confirmed/observed 事实（带结构化来源）、confirmed 漏洞或 active 据点/凭据。能力型目标（RCE/控制权/敏感数据/越权等）只能用 high/critical confirmed 漏洞或 active 战果证明；否定/过期/被矛盾的事实不能证明。若证据来自本任务其他分支（如纯探索或兄弟目标）且已直接满足本目标，显式传 cross_branch=true 即可审计落库，无需建空意图重跑；跨任务证据传 external=true。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
+	return t.writeExpTool("prove_goal", "把证据节点连到目标节点并标记 met。证据必须是 confirmed/observed 事实（带结构化来源）、confirmed 漏洞或 active 据点/凭据。能力型目标中，权限/控制权/RCE/提权类高影响目标只能用权限/执行/接管类 high/critical confirmed 漏洞或 active 据点/凭据证明（普通横向越权/IDOR 无法直接证明权限目标）；一般越权/敏感数据类能力目标可接受 medium+ confirmed 漏洞；否定/过期/被矛盾的事实不能证明。若证据来自本任务其他分支（如纯探索或兄弟目标）且已直接满足本目标，显式传 cross_branch=true 即可审计落库，无需建空意图重跑；跨任务证据传 external=true。reason 必填。证据边、理由与目标状态在同一事务里提交：写入失败会明确报错，不会假装成功。",
 		obj(map[string]any{
 			"goal_id":      idp("目标节点 id"),
 			"evidence_id":  idp("证明它的发现/事实/据点/凭据节点 id"),

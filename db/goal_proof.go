@@ -74,15 +74,16 @@ func (s *ExplorationStore) ProveGoalWithOptions(goalID, evidenceID int64, reason
 	var evidenceKind, evidenceState string
 	var sourceID, materialVersion int64
 	var findingID, findingVersion sql.NullInt64
-	var findingStatus, findingSeverity sql.NullString
+	var findingStatus, findingSeverity, findingVulnClass, findingName, findingSummary sql.NullString
 	var evidenceConfidence string
 	var evidencePayload []byte
 	var showReason bool
 	err = tx.QueryRow(`SELECT n.kind,n.exploration_id,n.state,n.proof_material_version,f.id,f.evidence_version,f.status,
     COALESCE(n.payload->>'confidence',''), n.payload, COALESCE(f.severity,''),
+    COALESCE(f.vulnclass,''), COALESCE(f.name,''), COALESCE(f.summary,''),
     goal_review_reason_visible(n.kind,$3,n.payload,f.evidence)
 FROM exploration_nodes n LEFT JOIN LATERAL (
-  SELECT id,evidence_version,status,severity,evidence FROM findings WHERE n.kind='finding' AND node_id=n.id
+  SELECT id,evidence_version,status,severity,vulnclass,name,summary,evidence FROM findings WHERE n.kind='finding' AND node_id=n.id
       AND exploration_id=n.exploration_id ORDER BY id DESC LIMIT 1
 ) f ON true
 WHERE n.id=$1 AND (
@@ -92,7 +93,7 @@ WHERE n.id=$1 AND (
     JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
     WHERE owner.exploration_id=$2 AND owner.deleted_at IS NULL
   )
-) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &evidenceState, &materialVersion, &findingID, &findingVersion, &findingStatus, &evidenceConfidence, &evidencePayload, &findingSeverity, &showReason)
+) FOR SHARE OF n`, evidenceID, s.expID, reason).Scan(&evidenceKind, &sourceID, &evidenceState, &materialVersion, &findingID, &findingVersion, &findingStatus, &evidenceConfidence, &evidencePayload, &findingSeverity, &findingVulnClass, &findingName, &findingSummary, &showReason)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞/据点/凭据节点")
 	}
@@ -147,7 +148,7 @@ WHERE id=$1 AND exploration_id=$2 FOR UPDATE`, goalID, s.expID).Scan(&goalKind, 
 		Text string `json:"text"`
 	}
 	_ = json.Unmarshal(goalPayload, &goalMeta)
-	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, findingSeverity.String, evidenceConfidence, evidencePayload, goalMeta.Text, skipBranchCheck, hasIntents); err != nil {
+	if err := validateProofEvidenceTx(tx, s.expID, goalID, evidenceID, evidenceKind, evidenceState, findingStatus.String, findingSeverity.String, findingVulnClass.String, findingName.String, findingSummary.String, evidenceConfidence, evidencePayload, goalMeta.Text, skipBranchCheck, hasIntents); err != nil {
 		return nil, err
 	}
 
@@ -281,11 +282,14 @@ func goalRequiresHighImpactOnly(lowerText string) bool {
 	return false
 }
 
-func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus, findingSeverity, confidence string, evidencePayload []byte, goalText string, external, hasIntents bool) error {
+func validateProofEvidenceTx(tx *sql.Tx, explorationID, goalID, evidenceID int64, kind, state, findingStatus, findingSeverity, findingVulnClass, findingName, findingSummary, confidence string, evidencePayload []byte, goalText string, external, hasIntents bool) error {
 	capabilityGoal := GoalRequiresCapabilityEvidence(goalText)
 	var payload struct {
 		Polarity       string  `json:"polarity"`
 		Severity       string  `json:"severity"`
+		VulnClass      string  `json:"vulnclass"`
+		Name           string  `json:"name"`
+		Summary        string  `json:"summary"`
 		EvidenceOrigin string  `json:"evidence_origin"`
 		TaintSource    []int64 `json:"taint_source"`
 		EvidenceMeta   struct {
@@ -352,6 +356,12 @@ WHERE exploration_id=$1 AND rel='contradicts' AND (src_id=$2 OR dst_id=$2))`, ex
 			if goalRequiresHighImpactOnly(strings.ToLower(strings.TrimSpace(goalText))) {
 				if sev != SeverityHigh && sev != SeverityCritical {
 					return fmt.Errorf("目标明确要求高危能力/拿权结果，证据漏洞 %d 的严重度是 %q：必须用 high/critical confirmed finding 证明", evidenceID, sev)
+				}
+				vc := firstNonEmptyStr(findingVulnClass, payload.VulnClass)
+				nm := firstNonEmptyStr(findingName, payload.Name)
+				sm := firstNonEmptyStr(findingSummary, payload.Summary)
+				if !FindingAdvancesHighImpactGoal(vc, nm, sm) {
+					return fmt.Errorf("目标要求获取权限/控制权/RCE，但证据漏洞 %d 属于非权限升级类发现（%s）：普通横向越权或低影响数据泄露不能直接证明权限目标，请提供权限/执行/后台接管/管理员凭据证据", evidenceID, firstNonEmptyStr(vc, nm, "peripheral"))
 				}
 			} else if sev != SeverityMedium && sev != SeverityHigh && sev != SeverityCritical {
 				return fmt.Errorf("目标要求实际影响证据，证据漏洞 %d 的严重度是 %q：必须用 medium/high/critical confirmed finding 证明", evidenceID, sev)

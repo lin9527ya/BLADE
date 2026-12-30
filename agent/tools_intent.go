@@ -203,6 +203,7 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		reason = "no_open_goal"
 	}
 	_ = exploreClaimableOverride
+	goalIsHighImpact := false
 	if goalPresent {
 		goal, err := t.ts.GetNode(goalID)
 		if err != nil {
@@ -219,6 +220,11 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		} else if prereq > 0 {
 			return 0, warnings, false, false, "", fmt.Errorf("目标 %d 被前置目标 %d 阻塞：先推进前置目标；不要为阻塞目标创建占位/文档/汇总意图。若确有独立的前置准备，改用 goal_unlinked_reason=exploration；若前置关系标错，先 remove", goalID, prereq)
 		}
+		var gm struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(goal.Payload, &gm)
+		goalIsHighImpact = db.GoalRequiresHighImpact(gm.Text)
 	}
 	// 意图可以派生自事实/发现，也可以直接派生自战果（据点/凭据）与已摄入的
 	// AD/云对象：目标本身可能就是“拿到某台机器 Shell”或“拿到某条凭据”，强迫
@@ -256,21 +262,26 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 			if status == db.FindingRuledOut || status == db.FindingRetracted || status == db.FindingFalsePositive || status == db.FindingDuplicate || status == db.FindingIgnored {
 				return 0, warnings, false, false, "", fmt.Errorf("parent_id %d 是状态 %q 的漏洞：已排除/撤回/重复/忽略的结论不能作为新意图父节点", parent, status)
 			}
+			var fp struct {
+				Severity  string `json:"severity"`
+				VulnClass string `json:"vulnclass"`
+				Name      string `json:"name"`
+				Summary   string `json:"summary"`
+			}
+			_ = json.Unmarshal(n.Payload, &fp)
 			if strings.TrimSpace(severity) == "" {
-				var fp struct {
-					Severity string `json:"severity"`
-				}
-				_ = json.Unmarshal(n.Payload, &fp)
 				severity = fp.Severity
 			}
 			// Legacy standalone finding nodes have no findings row; their node
 			// state is the only signal left, so treat state=confirmed as confirmed.
 			// Medium findings are clues, not capability progress: they may be
 			// recorded, but they must not unlock the hard-cap/route-backlog bypass
-			// for a capability goal (or any goal). Only high/critical findings and
-			// active footholds/credentials count as breakthroughs.
+			// for a capability goal (or any goal). Under a high-impact privilege
+			// goal, a non-escalating horizontal IDOR finding also does not unlock
+			// breakthroughParent bypass.
+			advancesGoal := !goalIsHighImpact || db.FindingAdvancesHighImpactGoal(fp.VulnClass, fp.Name, fp.Summary)
 			if (status == "" && n.State == "confirmed" || db.FindingConfirmedForDisplay(status)) &&
-				db.ConfirmedFindingIsBreakthroughParent(severity, false) {
+				db.ConfirmedFindingIsBreakthroughParent(severity, false) && advancesGoal {
 				breakthroughParent = true
 			} else {
 				hasNonBreakthroughFindingParent = true
@@ -575,6 +586,18 @@ func (t *ToolSet) addOneIntentWithBudget(it intentItem, claimableOverride, explo
 		t.maybeRenewDeepenFocusLease(id, goalID, priority, anchors)
 		if deduplicated {
 			warnings = append(warnings, fmt.Sprintf("已存在同方向存活意图 #%d，已自动归并（若需并发新假设请调整 summary/parent_ids 或传 allow_duplicate=true）", id))
+		} else if goalPresent && goalIsHighImpact && t.ts != nil {
+			if rawPayload, merr := json.Marshal(payload); merr == nil && db.IntentIsPeripheralForHighImpactGoal(rawPayload) {
+				if caps, cerr := t.ts.GoalCapabilityProgress([]int64{goalID}); cerr == nil && caps[goalID].Gap {
+					if aligns, aerr := t.ts.GoalIntentAlignmentStats([]int64{goalID}); aerr == nil {
+						if al := aligns[goalID]; al.PeripheralLive >= 2 {
+							warnings = append(warnings, fmt.Sprintf(
+								"目标对齐提醒：goal-%d 属于高权限/控制权目标且尚无权限突破，当前已有 %d/%d 条非升级外围探测（如泛 IDOR/低影响试探）。请优先把主力并发投向认证绕过、代码/命令执行、文件上传绕过、SSRF/SQLi/反序列化或管理员凭据获取等直接通向权限的方向；若本条确为管理员凭据/接管跳板，请在 summary/hypothesis 写明升级路径",
+								goalID, al.PeripheralLive, al.LiveTotal))
+						}
+					}
+				}
+			}
 		}
 	}
 	counted := err == nil && !deduplicated

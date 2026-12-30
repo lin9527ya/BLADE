@@ -275,13 +275,14 @@ type GoalCapabilityProgress struct {
 	// labels and count only as clues (ClueFacts), never as capability progress:
 	// an "access" tag on a Cloudflare/egress observation used to clear the gap
 	// for an RCE goal.
-	HighFindings   int  `json:"high_findings"`
-	MediumFindings int  `json:"medium_findings"`
-	Footholds      int  `json:"footholds"`
-	Credentials    int  `json:"credentials"`
-	InfoFacts      int  `json:"info_facts"`
-	ClueFacts      int  `json:"clue_facts"`
-	Gap            bool `json:"capability_gap"`
+	HighFindings           int  `json:"high_findings"`
+	PeripheralHighFindings int  `json:"peripheral_high_findings,omitempty"`
+	MediumFindings         int  `json:"medium_findings"`
+	Footholds              int  `json:"footholds"`
+	Credentials            int  `json:"credentials"`
+	InfoFacts              int  `json:"info_facts"`
+	ClueFacts              int  `json:"clue_facts"`
+	Gap                    bool `json:"capability_gap"`
 }
 
 func CapabilityProgressEnable(v string) bool {
@@ -313,6 +314,7 @@ WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[])`, s.expID, goal
 	if err != nil {
 		return nil, err
 	}
+	highImpact := make(map[int64]bool, len(goalIDs))
 	for grows.Next() {
 		var id int64
 		var raw []byte
@@ -326,6 +328,7 @@ WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[])`, s.expID, goal
 		_ = json.Unmarshal(raw, &p)
 		cp := out[id]
 		cp.RequiresCapability = GoalRequiresCapabilityEvidence(p.Text)
+		highImpact[id] = GoalRequiresHighImpact(p.Text)
 		out[id] = cp
 	}
 	_ = grows.Close()
@@ -346,11 +349,11 @@ WHERE exploration_id=$1 AND kind='goal' AND id=ANY($2::bigint[])`, s.expID, goal
 distinct_nodes AS (
   SELECT DISTINCT goal_id, node_id FROM branch
 )
-SELECT d.goal_id,n.kind,n.state,n.payload,COALESCE(f.status,''),`+sevExpr+`
+SELECT d.goal_id,n.kind,n.state,n.payload,COALESCE(f.status,''),`+sevExpr+`,COALESCE(f.vulnclass,''),COALESCE(f.name,'')
 FROM distinct_nodes d
 JOIN exploration_nodes n ON n.id=d.node_id AND n.exploration_id=$1
 LEFT JOIN LATERAL (
-  SELECT status,severity FROM findings WHERE node_id=n.id ORDER BY id DESC LIMIT 1
+  SELECT status,severity,vulnclass,name FROM findings WHERE node_id=n.id ORDER BY id DESC LIMIT 1
 ) f ON n.kind='finding'
 WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 	if err != nil {
@@ -359,9 +362,9 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 	defer rows.Close()
 	for rows.Next() {
 		var goalID int64
-		var kind, state, findingStatus, severity string
+		var kind, state, findingStatus, severity, findingVulnClass, findingName string
 		var raw []byte
-		if err := rows.Scan(&goalID, &kind, &state, &raw, &findingStatus, &severity); err != nil {
+		if err := rows.Scan(&goalID, &kind, &state, &raw, &findingStatus, &severity, &findingVulnClass, &findingName); err != nil {
 			return nil, err
 		}
 		cp := out[goalID]
@@ -394,7 +397,19 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 			if FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed") {
 				switch NormalizeFindingSeverityTier(severity) {
 				case "high", "critical":
-					cp.HighFindings++
+					var fp struct {
+						VulnClass string `json:"vulnclass"`
+						Name      string `json:"name"`
+						Summary   string `json:"summary"`
+					}
+					_ = json.Unmarshal(raw, &fp)
+					vc := firstNonEmptyStr(findingVulnClass, fp.VulnClass)
+					nm := firstNonEmptyStr(findingName, fp.Name)
+					if highImpact[goalID] && !FindingAdvancesHighImpactGoal(vc, nm, fp.Summary) {
+						cp.PeripheralHighFindings++
+					} else {
+						cp.HighFindings++
+					}
 				case "medium":
 					cp.MediumFindings++
 				}
@@ -433,18 +448,28 @@ var peripheralProducesTokens = map[string]bool{
 	"authz": true, "idor": true, "disclosure": true, "sensitive_data": true,
 }
 
+// highImpactIntentEscalationTerms are explicit execution, privilege-escalation,
+// auth-bypass, or admin-takeover/credential-theft phrases. Deliberately excludes
+// loose background words ("admin", "管理员", "后台", "获取权限", "jwt", "上传",
+// "密码") that routinely appear inside generic horizontal IDOR descriptions when
+// Planner paraphrases the goal or mentions the auth mechanism.
 var highImpactIntentEscalationTerms = []string{
 	"rce", "cmdi", "command_exec", "command exec", "code_exec", "code exec",
-	"命令执行", "代码执行", "getshell", "webshell", "reverse shell", "反弹shell", "反弹 shell", "shell",
-	"upload", "文件上传", "上传", "deserial", "反序列化", "ssti", "模板注入", "xxe", "ssrf",
-	"sqli", "sql注入", "sql 注入", "privesc", "privilege", "提权", "root",
-	"admin", "管理员", "后台", "takeover", "接管", "auth_bypass", "auth bypass",
-	"认证绕过", "登录绕过", "鉴权绕过", "credential", "凭据", "密码", "password",
-	"reset token", "reset_token", "重置密码", "密码重置", "api key", "apikey", "api_key",
-	"secret", "jwt", "session hijack", "会话劫持", "劫持", "foothold", "立足点",
-	"domain admin", "域控", "lfi", "arbitrary file read", "任意文件读", "文件包含",
-	"ssh", "kube", "docker", "metadata", "元数据", "imds", "oauth", "sso",
-	"提权跳板", "权限提升", "权限获取", "获取权限",
+	"命令执行", "代码执行", "getshell", "webshell", "reverse shell", "反弹shell", "反弹 shell",
+	"文件上传绕过", "上传木马", "上传脚本", "上传webshell", "上传 webshell", "arbitrary file upload", "unrestricted upload",
+	"deserial", "反序列化", "ssti", "模板注入", "xxe", "ssrf",
+	"sqli", "sql注入", "sql 注入", "privesc", "privilege escalation", "privilege_escalation", "提权",
+	"root权限", "root 权限", "domain admin", "域控", "foothold", "立足点",
+	"auth_bypass", "auth bypass", "认证绕过", "登录绕过", "鉴权绕过",
+	"admin takeover", "account takeover", "takeover", "后台接管", "接管后台", "管理员接管", "账号接管", "接管账号",
+	"垂直越权", "越权到管理员", "越权访问管理后台", "修改管理员",
+	"管理员凭据", "管理员密码", "管理员token", "管理员 token", "管理员密钥", "管理员api", "管理员 api",
+	"admin password", "admin credential", "admin token", "admin api key", "admin secret",
+	"reset token", "reset_token", "重置密码", "密码重置", "凭据窃取", "窃取凭据",
+	"api key", "apikey", "api_key", "secret key", "secret_key", "private key", "私钥",
+	"jwt伪造", "jwt 伪造", "jwt_forge", "jwt 签名", "jwt none", "oauth绕过", "oauth 绕过", "sso绕过", "sso 绕过",
+	"session hijack", "会话劫持", "lfi", "arbitrary file read", "任意文件读", "文件包含",
+	"ssh", "kube", "docker", "metadata", "元数据", "imds", "提权跳板", "权限提升",
 }
 
 var peripheralNonEscalatingTerms = []string{
@@ -452,6 +477,49 @@ var peripheralNonEscalatingTerms = []string{
 	"越权修改", "越权删除", "越权操作", "订单越权", "用户资料越权", "跨用户", "遍历他人", "水平权限",
 	"xss", "csrf", "cors", "clickjack", "点击劫持", "安全头", "security header",
 	"info_disclosure", "普通信息泄露", "敏感信息泄露",
+}
+
+var peripheralFindingClasses = map[string]bool{
+	"idor": true, "bola": true, "bfla": true, "horizontal_authz": true,
+	"broken_access_control": true, "api_idor": true,
+	"xss": true, "csrf": true, "cors": true, "clickjacking": true,
+	"info_disclosure": true, "sensitive_data_exposure": true, "open_redirect": true,
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// FindingAdvancesHighImpactGoal reports whether a confirmed finding genuinely
+// represents privilege / execution / takeover / credential-escalation impact
+// for a high-impact goal (RCE / shell / admin control / foothold).
+//
+// Ordinary horizontal IDOR / BOLA / XSS / CORS / info-disclosure findings keep
+// their severity in reports, but do NOT clear a high-impact privilege goal's
+// capability gap unless they explicitly demonstrate admin takeover, credential/
+// key theft, or code execution. Unknown/novel vulnclasses fail-open (true).
+func FindingAdvancesHighImpactGoal(vulnclass, name, summary string) bool {
+	combined := strings.ToLower(strings.TrimSpace(name + " " + summary))
+	for _, term := range highImpactIntentEscalationTerms {
+		if strings.Contains(combined, term) {
+			return true
+		}
+	}
+	vc := strings.ToLower(strings.TrimSpace(vulnclass))
+	if peripheralFindingClasses[vc] {
+		return false
+	}
+	for _, term := range peripheralNonEscalatingTerms {
+		if strings.Contains(combined, term) {
+			return false
+		}
+	}
+	return true
 }
 
 // IntentIsPeripheralForHighImpactGoal is the SSOT classifier deciding whether

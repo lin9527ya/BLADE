@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/lin9527ya/blade/db"
 )
 
 // Focus assembly: instead of asking the planner to read every overlapping
@@ -25,6 +27,44 @@ type focusCandidate struct {
 	row   map[string]any
 	why   []string
 	score int
+}
+
+func isPeripheralFocusRow(kind string, row map[string]any) bool {
+	if row == nil {
+		return false
+	}
+	switch kind {
+	case "finding":
+		vc := asText(row["vulnclass"])
+		nm := asText(row["name"])
+		sm := asText(row["summary"])
+		return !db.FindingAdvancesHighImpactGoal(vc, nm, sm)
+	case "intent", "fact", "lead":
+		probe := map[string]any{
+			"summary":    asText(row["summary"]),
+			"hypothesis": asText(row["hypothesis"]),
+			"route":      asText(row["route"]),
+			"risk_area":  asText(row["risk_area"]),
+			"mechanism":  asText(row["mechanism"]),
+			"acceptance": asText(row["acceptance"]),
+		}
+		if probe["summary"] == "" {
+			probe["summary"] = asText(row["text"])
+		}
+		if probe["summary"] == "" {
+			probe["summary"] = asText(row["detail"])
+		}
+		if contract, ok := row["contract"].(map[string]any); ok {
+			probe["contract"] = contract
+		}
+		raw, err := json.Marshal(probe)
+		if err != nil {
+			return false
+		}
+		return db.IntentIsPeripheralForHighImpactGoal(raw)
+	default:
+		return false
+	}
 }
 
 func anyID(v any) (int64, bool) {
@@ -59,10 +99,18 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 		return
 	}
 	goalIDs := map[int64]bool{}
+	hasOpenHighImpactGap := false
 	if goals, ok := out["goals"].([]map[string]any); ok {
 		for _, g := range goals {
 			if id, ok := anyID(g["id"]); ok {
 				goalIDs[id] = true
+			}
+			if st, _ := g["state"].(string); st == "open" {
+				if tier, _ := g["goal_tier"].(string); tier == "high_impact" {
+					if gap, _ := g["capability_gap"].(bool); gap {
+						hasOpenHighImpactGap = true
+					}
+				}
 			}
 		}
 	}
@@ -157,6 +205,10 @@ func (t *ToolSet) appendFocus(out map[string]any) {
 				c.score -= 10
 				c.why = append(c.why, "passive_side_lane")
 			}
+		}
+		if hasOpenHighImpactGap && isPeripheralFocusRow(kind, row) {
+			c.score -= 30
+			c.why = append(c.why, "peripheral_for_high_impact")
 		}
 		age := numericField(row, "age_min")
 		if age > 0 {

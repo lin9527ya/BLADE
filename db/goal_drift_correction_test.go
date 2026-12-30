@@ -151,9 +151,12 @@ func TestGoalRequiresHighImpactAndPeripheralClassifier(t *testing.T) {
 		}
 		return b
 	}
-	// Generic horizontal IDOR / XSS / CORS without privilege escalation -> peripheral.
+	// Generic horizontal IDOR / XSS / CORS without privilege escalation -> peripheral,
+	// even when the summary paraphrases goal/auth background words ("后台", "获取权限", "JWT", "上传").
 	peripheralCases := []map[string]any{
 		{"summary": "测试 /api/orders/{id} 横向越权查看其他用户订单", "risk_area": "idor"},
+		{"summary": "测试 JWT 鉴权下后台 /api/orders/{id} IDOR 越权以获取权限", "risk_area": "idor"},
+		{"summary": "测试 /api/upload/{file_id} 横向越权读取他人上传文件", "route": "file-idor"},
 		{"summary": "检查 /api/profile/{uid} BOLA 越权读取他人资料", "route": "profile-idor"},
 		{"summary": "验证评论区反射型 XSS", "risk_area": "xss"},
 		{"summary": "检测普通业务接口数据泄露", "contract": map[string]any{"produces": []string{"authz", "disclosure"}}},
@@ -267,5 +270,73 @@ func TestDriftCorrectionQueueAlignmentSkewAndSoftSchedulerRanking(t *testing.T) 
 	}
 	if assess.Active {
 		t.Fatalf("active foothold should clear queue_alignment_skew drift: %+v", assess)
+	}
+}
+
+func TestHighHorizontalIDORFindingDoesNotClearPrivilegeGoalGapOrAmplifyAncestry(t *testing.T) {
+	d, s := intentLeaseFixture(t)
+	goal, err := s.AddGoal(map[string]any{"text": "获取目标服务器权限"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idorIntent, err := s.AddIntentGraph(map[string]any{
+		"summary": "测试 /api/orders/{id} 横向越权读取他人订单",
+		"route":   "orders-idor",
+		"goal_id": goal,
+	}, 6, nil, "planner", []IntentEdge{{From: goal, Rel: RelSpawns}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Worker reports horizontal IDOR as severity=high.
+	idorFinding, err := s.AddNode(KindFinding, map[string]any{
+		"summary":   "订单接口横向越权读取他人敏感订单",
+		"vulnclass": "idor",
+		"name":      "订单横向越权",
+		"severity":  "high",
+	}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(idorIntent, RelYields, idorFinding); err != nil {
+		t.Fatal(err)
+	}
+	var taskID int64
+	if err := d.QueryRow(`SELECT id FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO findings(task_id,exploration_id,node_id,vulnclass,name,severity,summary,evidence,status,confidence)
+VALUES($1,$2,$3,'idor','订单横向越权','high','订单接口横向越权读取他人敏感订单','HTTP 200 user2 order','confirmed','high')`, taskID, s.expID, idorFinding); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Capability gap on privilege goal MUST remain true!
+	caps, err := s.GoalCapabilityProgress([]int64{goal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !caps[goal].Gap || caps[goal].HighFindings != 0 || caps[goal].PeripheralHighFindings != 1 {
+		t.Fatalf("high horizontal IDOR must NOT clear privilege goal gap: %+v", caps[goal])
+	}
+
+	// 2) ProveGoal for privilege goal MUST reject a non-escalating horizontal IDOR finding.
+	if _, err := s.ProveGoal(goal, idorFinding, "尝试用横向订单 IDOR 证明拿权"); err == nil {
+		t.Fatalf("horizontal IDOR finding must not prove a privilege/RCE goal")
+	}
+
+	// 3) Child intent derived from that horizontal IDOR must NOT receive +80 AncestryBonus.
+	childIDOR, err := s.AddIntentGraph(map[string]any{
+		"summary": "继续测试 /api/invoices/{id} 横向越权",
+		"route":   "orders-idor",
+		"goal_id": goal,
+	}, 6, nil, "planner", []IntentEdge{{From: goal, Rel: RelSpawns}, {From: idorFinding, Rel: RelDerivedFrom}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := s.IntentDispatchSignals([]int64{childIDOR}, map[int64]string{childIDOR: "orders-idor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig.AncestryBonus[childIDOR] > 10 {
+		t.Fatalf("horizontal IDOR parent must be capped at <=10 ancestry bonus under open privilege gap, got %.1f", sig.AncestryBonus[childIDOR])
 	}
 }

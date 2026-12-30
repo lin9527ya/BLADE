@@ -863,6 +863,7 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
 			sig.GoalGapCount++
 		}
 	}
+	highImpactGap := map[int64]bool{}
 	if len(goalOf) > 0 {
 		gids := make([]int64, 0, len(goalCreated))
 		highImpactGIDs := make([]int64, 0, len(goalCreated))
@@ -872,7 +873,6 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
 				highImpactGIDs = append(highImpactGIDs, gid)
 			}
 		}
-		highImpactGap := map[int64]bool{}
 		if len(highImpactGIDs) > 0 {
 			if caps, cerr := s.GoalCapabilityProgress(highImpactGIDs); cerr == nil {
 				for gid, cp := range caps {
@@ -939,11 +939,11 @@ WHERE n.exploration_id=$1 AND n.id=ANY($2::bigint[])
 	// 1) Derived parent signals for each candidate intent.
 	srcSevExpr := confirmedFindingSeverityExpr("f", "src")
 	rows, err := s.db.Query(`SELECT e.dst_id, src.kind, src.state, src.payload,
-  COALESCE(f.status,''), `+srcSevExpr+`
+  COALESCE(f.status,''), `+srcSevExpr+`, COALESCE(f.vulnclass,''), COALESCE(f.name,'')
 FROM exploration_edges e
 JOIN exploration_nodes src ON src.id=e.src_id AND src.exploration_id=e.exploration_id
 LEFT JOIN LATERAL (
-  SELECT status, severity FROM findings WHERE node_id=src.id ORDER BY id DESC LIMIT 1
+  SELECT status, severity, vulnclass, name FROM findings WHERE node_id=src.id ORDER BY id DESC LIMIT 1
 ) f ON src.kind='finding'
 WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[])`, s.expID, ids)
 	if err != nil {
@@ -951,9 +951,9 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 	}
 	for rows.Next() {
 		var dstID int64
-		var kind, state, findingStatus, findingSeverity string
+		var kind, state, findingStatus, findingSeverity, findingVulnClass, findingName string
 		var raw []byte
-		if err := rows.Scan(&dstID, &kind, &state, &raw, &findingStatus, &findingSeverity); err != nil {
+		if err := rows.Scan(&dstID, &kind, &state, &raw, &findingStatus, &findingSeverity, &findingVulnClass, &findingName); err != nil {
 			rows.Close()
 			return sig, err
 		}
@@ -963,6 +963,22 @@ WHERE e.exploration_id=$1 AND e.rel='derived_from' AND e.dst_id=ANY($2::bigint[]
 			switch {
 			case FindingConfirmedForDisplay(findingStatus) || (findingStatus == "" && state == "confirmed"):
 				bonus = confirmedFindingAncestryBonus(findingSeverity)
+				if bonus > 10 && highImpactGap[goalOf[dstID]] {
+					var fp struct {
+						VulnClass string `json:"vulnclass"`
+						Name      string `json:"name"`
+						Summary   string `json:"summary"`
+					}
+					_ = json.Unmarshal(raw, &fp)
+					vc := firstNonEmptyStr(findingVulnClass, fp.VulnClass)
+					nm := firstNonEmptyStr(findingName, fp.Name)
+					if !FindingAdvancesHighImpactGoal(vc, nm, fp.Summary) {
+						// Under an unresolved high-impact privilege goal, a non-escalating
+						// horizontal IDOR finding must not grant +80 breakthrough momentum
+						// to spin off endless sibling IDOR chains.
+						bonus = 10
+					}
+				}
 			case findingStatus == FindingOpenProofGap:
 				// An unresolved candidate is not progress toward a capability goal.
 				bonus = 10
