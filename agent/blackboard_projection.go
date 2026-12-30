@@ -761,13 +761,16 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		}
 		drift["repeated_output_intents"] = rows
 	}
+	var cveStats db.CVEIntentDistribution
 	if stats, err := t.ts.CVEIntentStats(); err == nil && stats.CVETotal > 0 {
+		cveStats = stats
 		drift["cve_intents_total"] = stats.CVETotal
 		drift["cve_intents_live"] = stats.CVELive
 		if stats.Total > 0 {
 			drift["cve_intent_share"] = math.Round(float64(stats.CVETotal)/float64(stats.Total)*100) / 100
 		}
 	}
+	zeroEndpointWebGap := false
 	// Only record the zero-endpoint Web gap metric when no active deepen focus or
 	// unadvanced breakthrough chains/findings are already waiting to be driven home.
 	suppressSurfaceGap := false
@@ -790,19 +793,20 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		if surf, ok := out["attack_surface"].(*db.AttackSurfaceSummary); ok && surf != nil {
 			if surf.HTTPServicesTotal > 0 && surf.EndpointsTotal == 0 {
 				if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
+					zeroEndpointWebGap = true
 					drift["http_services_without_endpoints"] = len(surf.ServicesWithoutEndpoints)
 				}
 			}
 		} else if sum, serr := t.as.TaskAttackSurfaceSummary(t.taskID, t.ts.ID()); serr == nil && sum != nil && sum.HTTPServicesTotal > 0 && sum.EndpointsTotal == 0 {
 			if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
+				zeroEndpointWebGap = true
 				drift["http_services_without_endpoints"] = len(sum.ServicesWithoutEndpoints)
 			}
 		}
 	}
 	if len(drift) > 0 {
-		// Lean Autonomy Kernel: surface only objective mechanical loop/honeypot
-		// and open proof-gap signals; never nag the model with subjective
-		// "too many CVEs / unlinked share / self-assigned priority" scolding.
+		// Surface objective mechanical loop/honeypot, open proof-gap, and
+		// CVE-tunnel / zero-endpoint surface-gap signals (advisory only; never blocks).
 		var review []string
 		if loops, ok := drift["repeated_command_intents"].([]map[string]any); ok && len(loops) > 0 {
 			review = append(review, "有运行中的意图重复执行相同命令")
@@ -820,6 +824,13 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 					break
 				}
 			}
+		}
+		if (cveStats.CVETotal >= 2 && cveStats.Total > 0 && float64(cveStats.CVETotal)/float64(cveStats.Total) >= 0.4) ||
+			(cveStats.CVELive >= 2 && cveStats.NonCVELive == 0) {
+			review = append(review, "当前较多探索集中在已知 CVE/组件指纹核验，请将主力并发投向目标自身接口、参数、注入、越权、业务逻辑与配置缺陷实地实测；已知 CVE 仅作少量旁路")
+		}
+		if zeroEndpointWebGap {
+			review = append(review, "存活 Web 服务尚未梳理出具体业务接口/参数面（endpoints=0），请优先并行派发前端 JS/表单/API 契约与业务功能面实地测绘")
 		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review

@@ -1183,10 +1183,10 @@ type CVEIntentDistribution struct {
 
 const (
 	// cveIntentRegexGo uses Go RE2 word boundaries (\b).
-	cveIntentRegexGo = `(?i)(^cve[-_:/ ]|\bcve-\d{4}-\d+|\b(cnvd|cnnvd)-\d{4}-\d+|\bghsa-[0-9a-z-]{8,}|\blookup_cves\b|\bcve_exploit\b|known[-_ ]?cve|cms[-_ ]?cve|已知漏洞|已知\s*cve|历史\s*(cve|漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
+	cveIntentRegexGo = `(?i)(^cve[-_:/ ]|\bcve-\d{4}-\d+|\b(cnvd|cnnvd)-\d{4}-\d+|\bghsa-[0-9a-z-]{8,}|\blookup_cves\b|\bcve_exploit\b|\b(1|n)-?day\b|\b(cosmicsting|sessionreaper|stylesmuggler|polyshell|prestashield)\b|known[-_ ]?cve|cms[-_ ]?cve|cve\s*(检索|清单|收敛|核验|匹配|扫描|验证)|检索\s*cve|往年\s*cve|精确\s*cve|版本钉死|钉死.*版本|已知漏洞|已知\s*cve|历史\s*(cve|漏洞|上传/遍历漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
 	// cveIntentRegexPG uses PostgreSQL ARE word boundaries (\y); in PostgreSQL
 	// regex syntax \b matches backspace (0x08), NOT a word boundary.
-	cveIntentRegexPG = `(?i)(^cve[-_:/ ]|\ycve-\d{4}-\d+|\y(cnvd|cnnvd)-\d{4}-\d+|\yghsa-[0-9a-z-]{8,}|\ylookup_cves\y|\ycve_exploit\y|known[-_ ]?cve|cms[-_ ]?cve|已知漏洞|已知\s*cve|历史\s*(cve|漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
+	cveIntentRegexPG = `(?i)(^cve[-_:/ ]|\ycve-\d{4}-\d+|\y(cnvd|cnnvd)-\d{4}-\d+|\yghsa-[0-9a-z-]{8,}|\ylookup_cves\y|\ycve_exploit\y|\y(1|n)-?day\y|\y(cosmicsting|sessionreaper|stylesmuggler|polyshell|prestashield)\y|known[-_ ]?cve|cms[-_ ]?cve|cve\s*(检索|清单|收敛|核验|匹配|扫描|验证)|检索\s*cve|往年\s*cve|精确\s*cve|版本钉死|钉死.*版本|已知漏洞|已知\s*cve|历史\s*(cve|漏洞|上传/遍历漏洞)|公开\s*(cve|漏洞|poc|exp)|组件\s*cve|版本\s*(cve|已知漏洞)|nuclei.*(cve|模板|template))`
 )
 
 var knownCVEIntentRe = regexp.MustCompile(cveIntentRegexGo)

@@ -43,6 +43,7 @@ const goalsDefaultTmpl = `你是渗透测试目标分解器。你的职责是从
 - 存在多个**相互独立**的最终交付物 → 分别列出
 - 能对应明确漏洞类的标注 vulnclass；信息收集/业务逻辑类目标留空
 - **每个目标尽量写 acceptance**：一句话说清"凭什么算达成"。能从原文抽到量化条件的必须写成可核对的形式（如「覆盖度 ≥ 95%」「存在 ≥1 个 high/critical 已确认漏洞」「拿到某系统管理员权限」）；原文没有量化条件时写清最小可验收结果（如「给出可复现的越权 PoC（含请求与响应）」）。acceptance 是后续判定达标与缺口推进的唯一机器可读依据，没有它 prove_goal 只能靠自述。
+- **严禁未实测先入为主**：不要凭域名猜测目标的 CMS/技术栈（目标原文未写 Magento/WordPress/PrestaShop 等就绝不写进目标），也不要在 acceptance 里把验收路径限定为“通过某 CMS 的 CVE”，只写中立的最终成果判据。
 - 严禁臆造用户未提及的目标
 
 调用 set_goals 提交结果。`
@@ -77,7 +78,7 @@ const goalsScopeTailTarget = `
 - URL / 带主机名的目标 → 取其完整的注册域（eTLD+1），kind=root_domain，value=注册域。例：https://www.example.com → root_domain example.com。
 - 目标/描述明确给出多个根域 → 分别登记 root_domain；明确给出公司名/id → 可登记 company。
 - 纯 IP 或网段 → kind=ip / cidr。
-- **严禁**登记目标/描述里未提及的根域或公司；不得凭名称相似猜测归属。
+- **严禁**登记目标/描述里未提及的根域或公司；不得凭名称相似猜测归属；目标与验收标准中不得预判未实测的 CMS/技术栈或限定 CVE 路径。
 - 若没有任何明确范围，不要调用 add_task_scope。
 先用 add_task_scope 登记范围（如有），再调用 set_goals 提交目标。`
 

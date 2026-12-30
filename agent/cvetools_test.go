@@ -305,20 +305,32 @@ func TestTargetFirstPromptContracts(t *testing.T) {
 	if !strings.Contains(pSys, "目标自身真实攻击面") || !strings.Contains(pSys, "已知 CVE") {
 		t.Fatalf("plannerSystem missing target-first discovery guidance")
 	}
-	// Verify custom DB PromptOverride still receives the code-owned blackboard contract.
+	// Verify custom DB PromptOverride still receives the code-owned blackboard & worker contracts.
 	prev := PromptOverride
 	PromptOverride = func(key string) (string, bool) {
-		if key == "planner" {
+		switch key {
+		case "planner":
 			return "自定义规划正文\n任务目标：{{.Goal}}", true
+		case "worker":
+			return "自定义执行正文", true
+		default:
+			return "", false
 		}
-		return "", false
 	}
 	defer func() { PromptOverride = prev }()
 	staticPart, _ := plannerSystemParts("发现目标真实漏洞", "/data", "/data")
-	if !strings.Contains(staticPart, "规划黑板契约（代码持有）") {
-		t.Fatalf("plannerSystemParts with PromptOverride missing plannerKernelContractBlock")
+	if !strings.Contains(staticPart, "规划黑板契约（代码持有）") || !strings.Contains(staticPart, "目标实地实测为主") {
+		t.Fatalf("plannerSystemParts with PromptOverride missing plannerKernelContractBlock target-first contract")
+	}
+	wSysOverride := workerSystem("", "", "/data")
+	if !strings.Contains(wSysOverride, `insert_assets(type="endpoint")`) || !strings.Contains(wSysOverride, "历史 CVE 清单") {
+		t.Fatalf("workerSystem with PromptOverride missing writebackBaselineBlock target-first contract")
+	}
+	if !strings.Contains(goalsDefaultTmpl, "严禁未实测先入为主") || !strings.Contains(goalsScopeTailTarget, "不得预判未实测的 CMS/技术栈") {
+		t.Fatalf("goals prompts missing anti-prejudgment CMS/CVE contract")
 	}
 
+	PromptOverride = prev
 	wSys := workerSystem("", "", "/data")
 	if !strings.Contains(wSys, "目标自身真实入口") || !strings.Contains(wSys, "已知 CVE") {
 		t.Fatalf("workerSystem missing target-first discovery guidance")
@@ -357,9 +369,13 @@ func TestDriftDetectsCVETunnelingAndZeroEndpointWebGap(t *testing.T) {
 	if drift["cve_intents_total"] != 2 {
 		t.Fatalf("expected cve_intents_total=2, got %+v", drift["cve_intents_total"])
 	}
-	// Lean Autonomy Kernel: drift exposes objective counts without prescriptive scolding strings.
-	if reviews, ok := drift["review_suggested"]; ok {
-		t.Fatalf("expected no prescriptive review_suggested in drift, got %+v", reviews)
+	reviews, _ := drift["review_suggested"].([]string)
+	joined := strings.Join(reviews, "\n")
+	if !strings.Contains(joined, "已知 CVE") {
+		t.Fatalf("expected CVE-tunnel advisory in drift.review_suggested, got %+v", reviews)
+	}
+	if !strings.Contains(joined, "endpoints=0") {
+		t.Fatalf("expected zero-endpoint Web surface advisory in drift.review_suggested, got %+v", reviews)
 	}
 }
 

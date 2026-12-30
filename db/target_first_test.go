@@ -202,10 +202,15 @@ func TestIsKnownCVETextClassification(t *testing.T) {
 		{"wp-advisory", "", "测试 WordPress 6.4.2 历史漏洞与公开 PoC", true},
 		{"scan", "", "运行 nuclei 模板批量扫描 Drupal 10.1", true},
 		{"cnvd", "", "核验 CNVD-2023-12345 组件漏洞", true},
+		{"recon->prestashop-version", "", "按指纹线索钉死 PrestaShop 版本并做 CVE 检索", true},
+		{"polyshell-upload-to-rce", "", "验证 SessionReaper 反序列化链备用通道", true},
+		{"version-pin", "", "对目标做 Magento 指纹与版本钉死", true},
 		// Target-native custom behavior on a CMS site must NOT be flagged as known-CVE.
 		{"wp-custom-upload", "upload", "测试 WordPress 自定义插件 /api/upload 文件上传绕过", false},
 		{"orders-idor", "idor", "测试 /api/v2/orders 水平越权 IDOR", false},
 		{"nginx-misconfig", "misconfig", "检测反代路径穿越与配置泄露", false},
+		{"source-audit->unauth-sink-hunt", "", "源码定位未授权 sink 并回到目标实测", false},
+		{"business-logic->coupon-price-tamper", "", "业务逻辑实地实测：优惠券叠加与价格篡改", false},
 	} {
 		if got := IsKnownCVEText(tc.route, tc.mech, tc.summary); got != tc.want {
 			t.Fatalf("IsKnownCVEText(%q, %q, %q) = %v, want %v", tc.route, tc.mech, tc.summary, got, tc.want)
