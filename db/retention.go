@@ -404,3 +404,91 @@ WHERE id IN (
 		}
 	}
 }
+
+// OrphanBlackboardPurgeResult reports rows reclaimed across un-FK'd blackboard
+// tables whose exploration no longer exists in explorations.
+type OrphanBlackboardPurgeResult struct {
+	Events     int64 `json:"events"`
+	Operations int64 `json:"operations"`
+	Outbox     int64 `json:"outbox"`
+	Versions   int64 `json:"versions"`
+	Watermarks int64 `json:"watermarks"`
+	Artifacts  int64 `json:"artifacts"`
+}
+
+func (r OrphanBlackboardPurgeResult) Total() int64 {
+	return r.Events + r.Operations + r.Outbox + r.Versions + r.Watermarks + r.Artifacts
+}
+
+// CountOrphanBlackboardEvents returns how many rows in blackboard_events belong
+// to explorations that no longer exist.
+func (d *DB) CountOrphanBlackboardEvents(ctx context.Context) (int64, error) {
+	if d == nil {
+		return 0, nil
+	}
+	var n int64
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM blackboard_events e
+WHERE NOT EXISTS (SELECT 1 FROM explorations x WHERE x.id = e.exploration_id)`).Scan(&n)
+	return n, err
+}
+
+// PurgeOrphanBlackboardState deletes historical orphan rows from un-FK'd
+// blackboard tables whose parent exploration has already been deleted.
+// Live and retained terminal explorations are never touched.
+func (d *DB) PurgeOrphanBlackboardState(ctx context.Context, batch int) (OrphanBlackboardPurgeResult, error) {
+	var out OrphanBlackboardPurgeResult
+	if d == nil {
+		return out, nil
+	}
+	if batch <= 0 {
+		batch = defaultRetentionBatch
+	}
+	purgeTable := func(table, keyCol string) (int64, error) {
+		var total int64
+		for {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			q := fmt.Sprintf(`DELETE FROM %s WHERE %s IN (
+  SELECT t.%s FROM %s t
+  WHERE NOT EXISTS (SELECT 1 FROM explorations x WHERE x.id = t.exploration_id)
+  LIMIT %d
+)`, table, keyCol, keyCol, table, batch)
+			res, err := d.ExecContext(ctx, q)
+			if err != nil {
+				return total, fmt.Errorf("清理孤儿 %s: %w", table, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return total, err
+			}
+			total += n
+			if n < int64(batch) {
+				return total, nil
+			}
+		}
+	}
+	var err error
+	if out.Outbox, err = purgeTable("blackboard_outbox", "id"); err != nil {
+		return out, err
+	}
+	if out.Events, err = purgeTable("blackboard_events", "ctid"); err != nil {
+		return out, err
+	}
+	if out.Operations, err = purgeTable("blackboard_operations", "id"); err != nil {
+		return out, err
+	}
+	if out.Versions, err = purgeTable("blackboard_versions", "exploration_id"); err != nil {
+		return out, err
+	}
+	if out.Watermarks, err = purgeTable("observer_watermarks", "ctid"); err != nil {
+		return out, err
+	}
+	var reg *string
+	if rerr := d.QueryRowContext(ctx, `SELECT to_regclass('content_artifacts')::text`).Scan(&reg); rerr == nil && reg != nil && *reg != "" {
+		if out.Artifacts, err = purgeTable("content_artifacts", "ctid"); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}

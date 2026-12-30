@@ -588,6 +588,18 @@ func (s *Server) cleanStorage(w http.ResponseWriter, r *http.Request) {
 			deletedBytes += u.Bytes
 		}
 	}
+	if len(want) == 0 || want["db_blackboard_events"] || want["db_blackboard_operations"] {
+		if orphanRes, oerr := s.m.pg.PurgeOrphanBlackboardState(r.Context(), 0); oerr != nil {
+			failures = append(failures, fmt.Sprintf("黑板孤儿数据清理：%v", oerr))
+		} else if orphanRes.Total() > 0 {
+			deleted = append(deleted, map[string]any{
+				"category": "db_blackboard_orphans",
+				"name":     "黑板历史孤儿状态（已删除探索残留）",
+				"rows":     orphanRes.Total(),
+				"bytes":    int64(0),
+			})
+		}
+	}
 	summary := map[string]any{
 		"at":         now,
 		"deleted":    len(deleted),

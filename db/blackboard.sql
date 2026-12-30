@@ -11,8 +11,15 @@ CREATE TABLE IF NOT EXISTS blackboard_versions (
  revision BIGINT NOT NULL DEFAULT 0,
  event_seq BIGINT NOT NULL DEFAULT 0
 );
-ALTER TABLE blackboard_versions ADD COLUMN IF NOT EXISTS event_seq BIGINT NOT NULL DEFAULT 0;
-UPDATE blackboard_versions SET event_seq=revision WHERE event_seq=0 AND revision>0;
+DO $$ BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM information_schema.columns
+   WHERE table_schema = current_schema() AND table_name = 'blackboard_versions' AND column_name = 'event_seq'
+ ) THEN
+   ALTER TABLE blackboard_versions ADD COLUMN event_seq BIGINT NOT NULL DEFAULT 0;
+   UPDATE blackboard_versions SET event_seq=revision WHERE event_seq=0 AND revision>0;
+ END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS observer_watermarks (
  exploration_id BIGINT NOT NULL,
  stream TEXT NOT NULL,
@@ -36,18 +43,27 @@ CREATE INDEX IF NOT EXISTS idx_blackboard_outbox_tx ON blackboard_outbox(transac
 CREATE INDEX IF NOT EXISTS idx_blackboard_outbox_exp ON blackboard_outbox(exploration_id);
 CREATE TABLE IF NOT EXISTS blackboard_events (
  exploration_id BIGINT NOT NULL, seq BIGINT NOT NULL, epoch TEXT NOT NULL,
+ revision BIGINT,
  entity TEXT NOT NULL, object_key TEXT NOT NULL, operation TEXT NOT NULL,
  node_id BIGINT, src_id BIGINT, dst_id BIGINT, relation TEXT,
  old_state TEXT, new_state TEXT, content_version BIGINT,
  changed_fields TEXT[] NOT NULL DEFAULT '{}', operation_id TEXT, reason_code TEXT,
+ semantic_diff JSONB NOT NULL DEFAULT '{}',
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(exploration_id,seq)
 );
 CREATE INDEX IF NOT EXISTS idx_blackboard_events_created ON blackboard_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_blackboard_events_exp_epoch_seq ON blackboard_events(exploration_id,epoch,seq);
 ALTER TABLE blackboard_outbox ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE blackboard_events ADD COLUMN IF NOT EXISTS semantic_diff JSONB NOT NULL DEFAULT '{}';
-ALTER TABLE blackboard_events ADD COLUMN IF NOT EXISTS revision BIGINT;
-UPDATE blackboard_events SET revision=seq WHERE revision IS NULL;
+DO $$ BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM information_schema.columns
+   WHERE table_schema = current_schema() AND table_name = 'blackboard_events' AND column_name = 'revision'
+ ) THEN
+   ALTER TABLE blackboard_events ADD COLUMN revision BIGINT;
+   UPDATE blackboard_events SET revision=seq WHERE revision IS NULL;
+ END IF;
+END $$;
 INSERT INTO blackboard_versions(exploration_id) SELECT id FROM explorations ON CONFLICT DO NOTHING;
 
 CREATE OR REPLACE FUNCTION blackboard_init_version() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -61,16 +77,58 @@ DO $$ BEGIN
  END IF;
 END $$;
 
+-- Automatically drop un-FK'd blackboard journal/version/watermark/artifact state
+-- whenever an exploration is deleted (even outside DeleteTask) so orphan rows
+-- cannot accumulate across long-running deployments or test suites.
+CREATE OR REPLACE FUNCTION blackboard_cleanup_exploration() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ DELETE FROM blackboard_outbox WHERE exploration_id = OLD.id;
+ DELETE FROM blackboard_events WHERE exploration_id = OLD.id;
+ DELETE FROM blackboard_operations WHERE exploration_id = OLD.id;
+ DELETE FROM blackboard_versions WHERE exploration_id = OLD.id;
+ DELETE FROM observer_watermarks WHERE exploration_id = OLD.id;
+ IF to_regclass('content_artifacts') IS NOT NULL THEN
+   DELETE FROM content_artifacts WHERE exploration_id = OLD.id;
+ END IF;
+ RETURN OLD;
+END $$;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='trg_blackboard_cleanup_exploration' AND tgrelid='explorations'::regclass) THEN
+   CREATE TRIGGER trg_blackboard_cleanup_exploration AFTER DELETE ON explorations FOR EACH ROW EXECUTE FUNCTION blackboard_cleanup_exploration();
+ END IF;
+END $$;
+
 -- Route child deletions before their parent disappears. No body or credential is duplicated.
-ALTER TABLE exploration_anchors ADD COLUMN IF NOT EXISTS exploration_id BIGINT;
+DO $$ BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM information_schema.columns
+   WHERE table_schema = current_schema() AND table_name = 'exploration_anchors' AND column_name = 'exploration_id'
+ ) THEN
+   ALTER TABLE exploration_anchors ADD COLUMN exploration_id BIGINT;
+   UPDATE exploration_anchors a SET exploration_id=n.exploration_id FROM exploration_nodes n WHERE a.node_id=n.id AND a.exploration_id IS NULL;
+ END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_expanchors_exp ON exploration_anchors(exploration_id);
-UPDATE exploration_anchors a SET exploration_id=n.exploration_id FROM exploration_nodes n WHERE a.node_id=n.id AND a.exploration_id IS NULL;
-ALTER TABLE findings ADD COLUMN IF NOT EXISTS exploration_id BIGINT;
+DO $$ BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM information_schema.columns
+   WHERE table_schema = current_schema() AND table_name = 'findings' AND column_name = 'exploration_id'
+ ) THEN
+   ALTER TABLE findings ADD COLUMN exploration_id BIGINT;
+   UPDATE findings f SET exploration_id=t.exploration_id FROM tasks t WHERE f.task_id=t.id AND f.exploration_id IS NULL;
+   UPDATE findings f SET exploration_id=n.exploration_id FROM exploration_nodes n WHERE f.node_id=n.id AND f.exploration_id IS NULL;
+ END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_findings_exp ON findings(exploration_id);
-UPDATE findings f SET exploration_id=t.exploration_id FROM tasks t WHERE f.task_id=t.id AND f.exploration_id IS NULL;
-UPDATE findings f SET exploration_id=n.exploration_id FROM exploration_nodes n WHERE f.node_id=n.id AND f.exploration_id IS NULL;
-ALTER TABLE finding_traffic_bindings ADD COLUMN IF NOT EXISTS exploration_id BIGINT;
-UPDATE finding_traffic_bindings b SET exploration_id=f.exploration_id FROM findings f WHERE b.finding_id=f.id AND b.exploration_id IS NULL;
+DO $$ BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM information_schema.columns
+   WHERE table_schema = current_schema() AND table_name = 'finding_traffic_bindings' AND column_name = 'exploration_id'
+ ) THEN
+   ALTER TABLE finding_traffic_bindings ADD COLUMN exploration_id BIGINT;
+   UPDATE finding_traffic_bindings b SET exploration_id=f.exploration_id FROM findings f WHERE b.finding_id=f.id AND b.exploration_id IS NULL;
+ END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION blackboard_route() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -158,13 +216,21 @@ DECLARE e BIGINT; v BIGINT; ep TEXT; g BIGINT; base BIGINT;
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM blackboard_outbox WHERE transaction_id=txid_current()) THEN RETURN NULL; END IF;
  -- All tasks in one transaction take version locks in the same order, after business locks.
- FOR e IN SELECT DISTINCT exploration_id FROM blackboard_outbox WHERE transaction_id=txid_current() ORDER BY exploration_id LOOP
+ -- Skip explorations already deleted in this transaction so deferred flush never
+ -- resurrects orphan blackboard_versions or dumps delete-events into blackboard_events.
+ FOR e IN SELECT DISTINCT o.exploration_id FROM blackboard_outbox o
+          WHERE o.transaction_id=txid_current()
+            AND EXISTS (SELECT 1 FROM explorations ex WHERE ex.id = o.exploration_id)
+          ORDER BY o.exploration_id LOOP
    INSERT INTO blackboard_versions(exploration_id) VALUES(e) ON CONFLICT DO NOTHING;
    PERFORM 1 FROM blackboard_versions WHERE exploration_id=e FOR UPDATE;
  END LOOP;
  -- Coalesce every object touched in this transaction in one set-based pass
  -- (no per-row PL/pgSQL loop or correlated subquery) to minimize version lock hold time.
- FOR e IN SELECT DISTINCT exploration_id FROM blackboard_outbox WHERE transaction_id=txid_current() ORDER BY exploration_id LOOP
+ FOR e IN SELECT DISTINCT o.exploration_id FROM blackboard_outbox o
+          WHERE o.transaction_id=txid_current()
+            AND EXISTS (SELECT 1 FROM explorations ex WHERE ex.id = o.exploration_id)
+          ORDER BY o.exploration_id LOOP
    SELECT count(*) INTO g FROM (
      SELECT o.entity, o.object_key
      FROM blackboard_outbox o

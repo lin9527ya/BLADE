@@ -52,188 +52,6 @@ const (
 	defaultGoalGapWakeAfter = 10 * time.Minute
 )
 
-// Drift correction thresholds. vars so tests can shrink them.
-var (
-	driftWakeAfter   = 20 * time.Minute
-	driftRewakeAfter = 30 * time.Minute
-	// driftMinCheckInterval bounds event-driven assessments: worker settles can
-	// be frequent, and the assessment runs several read queries.
-	driftMinCheckInterval = 10 * time.Second
-)
-
-// driftCorrectionState is the per-task clock. The signature intentionally uses
-// only reason kinds and goal ids — never counts that change with every info fact,
-// which would reset "since" forever and never fire.
-type driftCorrectionState struct {
-	sig       string
-	since     time.Time
-	last      time.Time
-	lastCheck time.Time
-	wakes     int
-}
-
-type driftCorrectionTracker struct {
-	mu sync.Mutex
-	st driftCorrectionState
-}
-
-// maybeWakeDriftCorrection evaluates one task and, when the same drift signature
-// has persisted past driftWakeAfter (and the re-wake cooldown elapsed), queues a
-// single drift_correction trigger for the next planner round. It never mutates
-// the graph; the Planner remains free to park/retire or change route itself.
-func (e *Engine) maybeWakeDriftCorrection(t *Task) {
-	if e == nil || t == nil || t.Store == nil {
-		return
-	}
-	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
-		return
-	}
-	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
-		return
-	}
-	v, _ := e.driftSeen.LoadOrStore(t.ID, &driftCorrectionTracker{})
-	tr, _ := v.(*driftCorrectionTracker)
-	if tr == nil {
-		return
-	}
-	now := time.Now()
-	tr.mu.Lock()
-	if !tr.st.lastCheck.IsZero() && now.Sub(tr.st.lastCheck) < driftMinCheckInterval {
-		tr.mu.Unlock()
-		return
-	}
-	tr.st.lastCheck = now
-	tr.mu.Unlock()
-
-	assess, err := t.Store.DriftCorrectionFor(8)
-	if err != nil {
-		log.Printf("[drift] task %s assess: %v", t.ID, err)
-		return
-	}
-	// The task may have paused/ended while the assessment query ran.
-	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
-		return
-	}
-	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
-		return
-	}
-
-	sig := driftCorrectionSignature(assess)
-	tr.mu.Lock()
-	if !assess.Active {
-		tr.st.sig = ""
-		tr.st.since = time.Time{}
-		tr.st.wakes = 0
-		tr.mu.Unlock()
-		return
-	}
-	if sig != tr.st.sig {
-		tr.st.sig = sig
-		tr.st.since = now
-		tr.mu.Unlock()
-		return
-	}
-	if tr.st.since.IsZero() {
-		tr.st.since = now
-		tr.mu.Unlock()
-		return
-	}
-	if now.Sub(tr.st.since) < driftWakeAfter {
-		tr.mu.Unlock()
-		return
-	}
-	if !tr.st.last.IsZero() && now.Sub(tr.st.last) < driftRewakeAfter {
-		tr.mu.Unlock()
-		return
-	}
-	tr.st.last = now
-	tr.st.wakes++
-	wakes := tr.st.wakes
-	tr.mu.Unlock()
-
-	detail := formatDriftCorrectionDetail(assess, wakes)
-	log.Printf("[drift] task %s wake planner (第 %d 次): %s", t.ID, wakes, detail)
-	if e.maybeScheduleDriftAutoReset(t, wakes) {
-		log.Printf("[drift] task %s scheduled lossless planner auto-context-reset on wake #%d", t.ID, wakes)
-	}
-	if e.m != nil {
-		e.emitActivity(t, db.Activity{Worker: "system", Kind: "drift_correction", Summary: detail})
-	}
-	t.NotifyDriftCorrection(detail)
-}
-
-// maybeScheduleDriftAutoReset breaks Planner hot-session cognitive anchoring
-// when the same capability drift persists across repeated corrective wakes
-// (wakes >= 3). It never interrupts running workers or clears TodoWrite; the
-// reset takes effect cleanly at the start of the next autonomous planner round.
-func (e *Engine) maybeScheduleDriftAutoReset(t *Task, wakes int) bool {
-	if e == nil || t == nil || wakes < 3 {
-		return false
-	}
-	if e.m != nil && e.m.pg != nil && !e.m.pg.GetBool(settingPlannerAutoContextReset, true) {
-		return false
-	}
-	planner, _ := e.snapshotFor(t)
-	if planner == nil {
-		return false
-	}
-	expID := t.ExpID
-	if expID <= 0 && t.Store != nil {
-		expID = t.Store.ID()
-	}
-	if expID <= 0 {
-		return false
-	}
-	why := fmt.Sprintf("连续第 %d 次能力目标偏航纠偏仍未破局，自动清空旧热会话以解除认知锚定（保留黑板事实、待办与在跑意图）", wakes)
-	return planner.ScheduleAutoContextReset(expID, agent.AutoResetReasonPersistentDrift, why)
-}
-
-func driftCorrectionSignature(a db.DriftCorrectionAssessment) string {
-	var b strings.Builder
-	for _, r := range a.Reasons {
-		b.WriteString("t:")
-		b.WriteString(r)
-		b.WriteByte(';')
-	}
-	for _, g := range a.Goals {
-		b.WriteString("g")
-		b.WriteString(strconv.FormatInt(g.GoalID, 10))
-		b.WriteByte(':')
-		for i, r := range g.Reasons {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.WriteString(r)
-		}
-		b.WriteByte(';')
-	}
-	return b.String()
-}
-
-func formatDriftCorrectionDetail(a db.DriftCorrectionAssessment, wakes int) string {
-	var b strings.Builder
-	b.WriteString("能力目标阶段性尚未取得高危/凭据/立足点级突破：")
-	for _, g := range a.Goals {
-		age := "从未有证明证据"
-		if g.LastEvidenceAge >= 0 {
-			age = fmt.Sprintf("最近证据 %d 分钟前", g.LastEvidenceAge)
-		}
-		fmt.Fprintf(&b, "goal-%d「%s」info/surface=%d，线索标签事实=%d，medium finding=%d，high finding=%d，foothold=%d，credential=%d，%s，直接零产出分支=%d（%s）；",
-			g.GoalID, clipGapText(g.Text, 60), g.InfoFacts, g.ClueFacts, g.MediumFindings, g.HighFindings, g.Footholds, g.Credentials, age, g.DirectNoYield, strings.Join(g.Reasons, ","))
-	}
-	for _, r := range a.Reasons {
-		if r == "off_goal_yield_share" {
-			fmt.Fprintf(&b, "任务级：未绑定目标的 live 意图 %d 条，未绑定分支产出了 %d/%d 条证据（%.0f%%）；",
-				a.OffGoalLiveIntents, int(a.UnlinkedYieldShare*float64(a.YieldedFacts)+0.5), a.YieldedFacts, a.UnlinkedYieldShare*100)
-		}
-	}
-	fmt.Fprintf(&b, "这是第 %d 次破局发散提醒。", wakes)
-	if wakes >= 3 {
-		b.WriteString("多轮尝试仍未突破：建议跳出已停滞路径，大胆横向发散至新的攻击面、协议/接口、隐藏业务流程、前置源码/JS/API 契约审计或组合利用链；仅在授权范围内所有实质技术路线确已穷尽时，才评估 abandon_goal。")
-	}
-	return b.String()
-}
-
 // ---------- settling 状态 ----------
 
 func (e *Engine) isSettling(taskID string) bool {
@@ -316,7 +134,6 @@ func (e *Engine) taskDeadline(t *Task) int64 {
 // plannerLoop, workerDispatcher and deadlineCoordinator resume instead of being
 // stranded behind the previous terminal settling latch.
 func (e *Engine) resetTerminalRevival(taskID string) {
-	e.driftSeen.Delete(taskID)
 	e.focusReviewSeen.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.goalDrainIntents.Delete(taskID)
@@ -769,7 +586,6 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, why string, fallback s
 		e.cancelWatchersForTask(t.ID)
 		e.completionWarn.Delete(t.ID)
 		e.blockedSignature.Delete(t.ID)
-		e.driftSeen.Delete(t.ID)
 		e.focusReviewSeen.Delete(t.ID)
 		e.budgetStage.Delete(t.ID)
 		e.notifyTaskSettled(t.ID)

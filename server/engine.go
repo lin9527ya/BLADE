@@ -203,9 +203,6 @@ type Engine struct {
 	// 必须按任务隔离：Engine 是共享的，若只用一张 map，任务 A 的扫描会把任务 B
 	// 的条目当成"已不 starving"清掉。
 	goalGapSeen sync.Map // taskID -> *goalGapTracker
-	// driftSeen 纠偏检查器状态：taskID -> *driftCorrectionTracker。按任务隔离，
-	// 避免一个任务的扫描清掉另一个任务的时钟。
-	driftSeen sync.Map
 	// focusReviewSeen 聚焦复核提醒状态：taskID -> *focusReviewState。deepen 焦点
 	// 到期时改为唤醒规划者复核（保持 deepen 扣分），而不是静默降级回 explore。
 	focusReviewSeen sync.Map
@@ -567,7 +564,6 @@ func (e *Engine) StopTask(taskID string) {
 	e.egressWarn.Delete(taskID)
 	e.egressRecovery.Delete(taskID)
 	e.blockedSignature.Delete(taskID)
-	e.driftSeen.Delete(taskID)
 	e.focusReviewSeen.Delete(taskID)
 	e.plannerRound.Delete(taskID)
 	e.decomposing.Delete(taskID)
@@ -2119,8 +2115,6 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			t.NotifyWorkers()
 		}
 		e.endPlannerRun(t.ID, roundSeq, roundCancel)
-		// Lean Autonomy Kernel：消费脏标记但不再触发机械能力偏航催促唤醒。
-		t.takeDriftDirty()
 		if leftover := e.drainAllPlannerSteer(t.ID); len(leftover) > 0 && !stoppedByUser && !contextReset && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.IsDeleting(t.ID) {
 			t.NotifyUrgentTrigger(agent.TriggerEvent{
 				Kind:         "human_chat",
