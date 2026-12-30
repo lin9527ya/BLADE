@@ -71,3 +71,18 @@ func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {
 		t.Fatalf("delegate calls: want 1, got %d", calls)
 	}
 }
+
+func TestMeterToolForwardsAcceptsRawInput(t *testing.T) {
+	base := actool.Build(actool.Spec{
+		Name:     "steer_work",
+		RawInput: true,
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Result{}, nil
+		},
+	})
+	wrapped := meterTool(base, &recordingToolUsage{}, "steer_work", "planner", agent.RunInfo{})
+	r, ok := wrapped.(interface{ AcceptsRawInput() bool })
+	if !ok || !r.AcceptsRawInput() {
+		t.Fatalf("meteredTool must forward AcceptsRawInput() == true")
+	}
+}

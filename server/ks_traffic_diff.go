@@ -2,11 +2,7 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"log"
-	"sort"
 	"strings"
 	"time"
 
@@ -15,7 +11,7 @@ import (
 
 const (
 	ksTrafficDiffOrigin = "ks:traffic_diff"
-	ksTrafficDiffCap    = 8
+	ksTrafficDiffCap    = 4
 )
 
 // trafficDiffKnowledgeSource runs strictly passive, zero-regex HTTP metadata
@@ -53,10 +49,6 @@ func (*trafficDiffKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv
 		return res, err
 	}
 
-	var newPointers []string
-	var newDedupKeys []string
-	var hintAssets []int64
-	seenAsset := map[int64]bool{}
 	for _, lead := range leads {
 		if res.LeadsWritten >= remaining {
 			break
@@ -68,10 +60,6 @@ func (*trafficDiffKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv
 		var anchors []int64
 		if aid := hostAssetIDs[lead.Host]; aid > 0 {
 			anchors = []int64{aid}
-			if !seenAsset[aid] {
-				seenAsset[aid] = true
-				hintAssets = append(hintAssets, aid)
-			}
 		}
 		_, err := env.Store.AddFactGraph(map[string]any{
 			"summary":          lead.Summary,
@@ -94,25 +82,11 @@ func (*trafficDiffKnowledgeSource) Run(_ context.Context, env KnowledgeSourceEnv
 			continue
 		}
 		res.LeadsWritten++
-		newDedupKeys = append(newDedupKeys, lead.DedupKey)
-		newPointers = append(newPointers, fmt.Sprintf("%s %s%s (traffic %s vs %s)",
-			lead.Method, lead.Host, lead.Endpoint, lead.RefExchangeID, lead.AltExchangeID))
 	}
-
-	if len(newPointers) > 0 && env.Engine != nil {
-		sort.Strings(newDedupKeys)
-		sum := sha256.Sum256([]byte(strings.Join(newDedupKeys, "|")))
-		hintText := fmt.Sprintf("【0-Token 跨身份流量对照指针（仅供参考，不强制派单）】在已录制流量中发现 %d 处跨身份状态/结构一致记录：%s。请调 traffic_get 直读对应原文自行判断是否值得深挖。",
-			len(newPointers), strings.Join(newPointers, "；"))
-		_, _, _ = env.Engine.EmitSystemHint(env.Task, db.SystemHintSpec{
-			Source:   db.HintSourceKnowledge,
-			Text:     hintText,
-			Priority: 6,
-			DedupKey: "ks:tdiff:" + hex.EncodeToString(sum[:8]),
-			TTL:      30 * time.Minute,
-			AssetIDs: hintAssets,
-		}, false)
-	}
+	// Do NOT emit a SystemHint into system_advisories: mirroring ks_cve_matcher,
+	// passive cross-identity traffic metadata stays quietly in the fact graph as
+	// an optional side-lane reference so it never hijacks Planner attention toward
+	// IDOR when the task goal points elsewhere.
 	return res, nil
 }
 

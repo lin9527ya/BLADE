@@ -173,6 +173,16 @@ type overriddenTool struct {
 func (o *overriddenTool) Description() string         { return o.desc }
 func (o *overriddenTool) InputSchema() map[string]any { return o.schema }
 
+// AcceptsRawInput forwards Norma's optional raw-input opt-out so decorating a
+// tool with DB descriptions/defaults never re-enables strict pre-coercion
+// integer rejections in the harness.
+func (o *overriddenTool) AcceptsRawInput() bool {
+	if r, ok := o.CoreTool.(interface{ AcceptsRawInput() bool }); ok {
+		return r.AcceptsRawInput()
+	}
+	return false
+}
+
 func (o *overriddenTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	return o.CoreTool.Call(ctx, injectDefaults(in, o.schema), tc)
 }

@@ -3298,38 +3298,6 @@ func validationDispatchCap(workers, exploreClaimable int) int {
 	return db.PlaybookValidationConcurrencyCap(workers)
 }
 
-// cveDispatchCap returns the scheduler-layer concurrency cap for known-CVE
-// intents (Option 2A). Fail-open: when no non-CVE work is claimable, all
-// workers may run known-CVE intents so slots never sit idle.
-func cveDispatchCap(workers, nonCVEClaimable int) int {
-	if workers <= 0 {
-		return 0
-	}
-	if nonCVEClaimable <= 0 {
-		return workers
-	}
-	if workers <= 1 {
-		return 0
-	}
-	return db.KnownCVEConcurrencyCap(workers)
-}
-
-// combinedAuxDispatchCap bounds the combined concurrency of playbook
-// validation + known-CVE verification when target-native work is claimable,
-// preserving at least half the worker pool for target-native exploration.
-func combinedAuxDispatchCap(workers, nonCVEClaimable int) int {
-	if workers <= 0 {
-		return 0
-	}
-	if nonCVEClaimable <= 0 {
-		return workers
-	}
-	if workers <= 1 {
-		return 0
-	}
-	return max(1, workers/2)
-}
-
 func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	e.dispatchMu.RLock()
 	defer e.dispatchMu.RUnlock()
@@ -3348,10 +3316,6 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		validationCap = 0
 		validationCapKnown = true
 	}
-	var cveStats db.CVEIntentDistribution
-	cveCap := limit
-	auxCap := limit
-	cveCapKnown := false
 	if !e.isSettling(t.ID) {
 		if snap, serr := t.Store.IntentDispatchSnapshot(); serr == nil {
 			validationRunning = snap.ValidationRunning
@@ -3359,12 +3323,6 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 			if autoValidationOn {
 				validationCap = validationDispatchCap(limit, snap.ExploreClaimable)
 			}
-		}
-		if cs, cerr := t.Store.CVEIntentStats(); cerr == nil {
-			cveStats = cs
-			cveCap = cveDispatchCap(limit, cs.NonCVEClaimable)
-			auxCap = combinedAuxDispatchCap(limit, cs.NonCVEClaimable)
-			cveCapKnown = true
 		}
 	}
 	if e.isSettling(t.ID) {
@@ -3417,25 +3375,12 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 		}
 		return node
 	}
-	var deferredCVE []*db.Node
 	for _, in := range fr {
 		// 自动验证只占独立小配额（max(1, workers/3)），命中卡再多也不能占满
 		// worker 槽位挤压普通探索；超过配额的验证意图留在队列里下一轮再派。
 		if validationCapKnown && db.IntentIsPlaybookValidation(in) && validationRunning >= validationCap {
 			continue
 		}
-		// 已知 CVE 纯调度层 fail-open 并发上限：有非 CVE 候选时避免 CVE 隧道
-		// 效应挤占目标原生探索；若本轮无其他可领候选则立即 fail-open 放行。
-		if cveCapKnown && cveStats.NonCVEClaimable > 0 && db.IntentIsKnownCVE(in) &&
-			(cveStats.CVERunning >= cveCap || validationRunning+cveStats.CVERunning >= auxCap) {
-			deferredCVE = append(deferredCVE, in)
-			continue
-		}
-		if node := claimOne(in); node != nil {
-			return node
-		}
-	}
-	for _, in := range deferredCVE {
 		if node := claimOne(in); node != nil {
 			return node
 		}

@@ -65,8 +65,8 @@ func cveMatchView(m db.CVEMatch) map[string]any {
 // lookupCVEs 查 CVE 库：按编号取详情，或按资产/指纹找候选。
 func (t *ToolSet) lookupCVEs() actool.CoreTool {
 	return readTool("lookup_cves",
-		"查【CVE 库】（受限旁路核验）：仅在识别到非通用组件的确切版本号或强唯一指纹时，按 cve_id 或 asset_id/产品+版本快速核对是否存在已知 CVE 线索。\n"+
-			"★ 已知 CVE 核验不是主线：本地库无匹配、版本未知或仅通用技术栈时，不要在公网泛搜历史 CVE，应直接转向目标自身接口、参数、鉴权、业务逻辑与配置实测。\n"+
+		"查【CVE 库】（旁路核验）：在识别到组件确切版本号或强指纹时，按 cve_id 或 asset_id/产品+版本核对是否存在已知 CVE 线索。\n"+
+			"★ 本地库无匹配、版本未知或仅通用技术栈时，不要在公网泛搜历史 CVE，应回到目标结合当前任务目标直接实测。\n"+
 			"★ CVE 命中只是线索，不是漏洞证据；必须回到目标按实际行为验证。\n"+
 			"★ 返回 exploit 元数据（语言/用法/SHA），**不返回脚本正文**；要执行用 cve_exploit。\n"+
 			"★ 具体到某台资产时优先传 asset_id，平台会按任务范围与真实指纹匹配。",

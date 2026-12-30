@@ -552,7 +552,8 @@ func pid(raw json.RawMessage) int64 {
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		v, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		s = strings.TrimPrefix(strings.TrimSpace(s), "#")
+		v, _ := strconv.ParseInt(s, 10, 64)
 		return v
 	}
 	return 0
@@ -588,14 +589,146 @@ func idp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
 
+// coerceSchemaIntegerStrings normalizes numeric string arguments (e.g. "18863"
+// or "#18863") to JSON integers wherever the tool schema expects type=integer,
+// while leaving non-numeric strings untouched so actool.ValidateInput still
+// rejects genuinely invalid inputs.
+func coerceSchemaIntegerStrings(schema map[string]any, raw json.RawMessage) json.RawMessage {
+	if schema == nil || len(raw) == 0 {
+		return raw
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	coerced, changed := coerceValueForSchema(schema, v)
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(coerced)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+func coerceValueForSchema(schema map[string]any, v any) (any, bool) {
+	if schema == nil {
+		return v, false
+	}
+	typ, _ := schema["type"].(string)
+	switch typ {
+	case "integer":
+		if s, ok := v.(string); ok {
+			trimmed := strings.TrimPrefix(strings.TrimSpace(s), "#")
+			if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				return n, true
+			}
+		}
+		return v, false
+	case "object", "":
+		m, ok := v.(map[string]any)
+		if !ok {
+			return v, false
+		}
+		props, _ := schema["properties"].(map[string]any)
+		if len(props) == 0 {
+			return v, false
+		}
+		changed := false
+		for key, val := range m {
+			ps, ok := props[key].(map[string]any)
+			if !ok {
+				continue
+			}
+			if nv, c := coerceValueForSchema(ps, val); c {
+				m[key] = nv
+				changed = true
+			}
+		}
+		return m, changed
+	case "array":
+		arr, ok := v.([]any)
+		if !ok {
+			return v, false
+		}
+		items, ok := schema["items"].(map[string]any)
+		if !ok {
+			return v, false
+		}
+		changed := false
+		for i, el := range arr {
+			if nv, c := coerceValueForSchema(items, el); c {
+				arr[i] = nv
+				changed = true
+			}
+		}
+		return arr, changed
+	default:
+		return v, false
+	}
+}
+
+// normalizeSchemaForValidation converts Go-native required lists to JSON-style
+// []any so actool.ValidateInput enforces them (it only understands decoded JSON
+// arrays; the schema builders store required as []string).
+func normalizeSchemaForValidation(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if k == "required" {
+				switch req := val.(type) {
+				case []string:
+					arr := make([]any, len(req))
+					for i, r := range req {
+						arr[i] = r
+					}
+					out[k] = arr
+					continue
+				case []any:
+					out[k] = req
+					continue
+				}
+			}
+			out[k] = normalizeSchemaForValidation(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, el := range x {
+			out[i] = normalizeSchemaForValidation(el)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func prepareDomainToolInput(schema map[string]any, in json.RawMessage) (json.RawMessage, error) {
+	coerced := coerceSchemaIntegerStrings(schema, in)
+	validationSchema, _ := normalizeSchemaForValidation(schema).(map[string]any)
+	if err := actool.ValidateInput(validationSchema, coerced); err != nil {
+		return nil, err
+	}
+	return coerced, nil
+}
+
 func readTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: name, Description: desc, Schema: schema,
+		RawInput:    true,
 		ReadOnly:    func(json.RawMessage) bool { return true },
 		Concurrent:  func(json.RawMessage) bool { return true },
 		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() },
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
-			return run(ctx, in)
+			coerced, err := prepareDomainToolInput(schema, in)
+			if err != nil {
+				return actool.Errorf("Error: invalid tool input: " + err.Error()), nil
+			}
+			return run(ctx, coerced)
 		},
 	})
 }
@@ -603,9 +736,14 @@ func readTool(name, desc string, schema map[string]any, run func(context.Context
 func writeTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: name, Description: desc, Schema: schema,
+		RawInput:    true,
 		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() },
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
-			return run(ctx, in)
+			coerced, err := prepareDomainToolInput(schema, in)
+			if err != nil {
+				return actool.Errorf("Error: invalid tool input: " + err.Error()), nil
+			}
+			return run(ctx, coerced)
 		},
 	})
 }

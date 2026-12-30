@@ -525,7 +525,7 @@ const writebackBaselineBlock = `
 
 【写回自检（代码持有）】
 - 收尾前核对：拿到凭据/新建账号 → report_credential；拿到可用通路 → report_foothold；留下文件/配置 → report_artifact；探到目标真实可交互接口/参数 → insert_assets(type="endpoint")；客观结论/排除 → record_fact；仅有扎实反证时才标 negative，失败中的新线索用 inconclusive + leads。
-- 实测优先：不要把整轮步数耗在翻查或罗列历史 CVE 清单上，直接针对目标真实接口、参数、表单、鉴权与业务逻辑做差分实测；被 WAF/登录墙/限速挡住 ≠ 已排除：记 blocked 或 open_proof_gap，不标 negative；绕过成功立即 record_technique 共享给全队。
+- 实测优先：不要把整轮步数耗在翻查或罗列历史 CVE 清单上，紧扣当前意图与任务目标直接针对目标真实行为做差分实测；被 WAF/登录墙/限速挡住 ≠ 已排除：记 blocked 或 open_proof_gap，不标 negative；绕过成功立即 record_technique 共享给全队。
 - 漏写等于没做——规划层看不到，下一轮只会重复派单。`
 
 // techniqueCaptureBlock 是**代码持有**的同伴实时共享与技巧沉淀说明。

@@ -81,11 +81,11 @@ func (s *Server) taskScheduling(w http.ResponseWriter, r *http.Request) {
 		}
 		out.CVEStats = &taskSchedulingCVEStats{
 			CVERunning:        cs.CVERunning,
-			CVECap:            cveDispatchCap(slots, cs.NonCVEClaimable),
-			AuxCap:            combinedAuxDispatchCap(slots, cs.NonCVEClaimable),
+			CVECap:            slots,
+			AuxCap:            slots,
 			ValidationRunning: validationRunning,
 			NonCVEClaimable:   cs.NonCVEClaimable,
-			FailOpen:          cs.NonCVEClaimable <= 0,
+			FailOpen:          true,
 		}
 	}
 	state := t.lifecycleSnapshot()
@@ -137,12 +137,6 @@ func (s *Server) taskScheduling(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if out.WorkerSlots > 0 && out.ActiveWorks >= out.WorkerSlots {
 			row.WaitReasons = append(row.WaitReasons, "worker_slots_busy")
-		} else if out.CVEStats != nil && !out.CVEStats.FailOpen && row.State == "open" && db.IsKnownCVEText(row.Route, "", row.Summary) {
-			if out.CVEStats.CVERunning >= out.CVEStats.CVECap {
-				row.WaitReasons = append(row.WaitReasons, "known_cve_cap")
-			} else if out.CVEStats.ValidationRunning+out.CVEStats.CVERunning >= out.CVEStats.AuxCap {
-				row.WaitReasons = append(row.WaitReasons, "combined_aux_cap")
-			}
 		}
 	}
 	writeJSONETag(w, r, 200, out)

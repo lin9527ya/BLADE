@@ -136,3 +136,53 @@ func TestCVEMatcherKnowledgeSourcePrecisionAndNoHint(t *testing.T) {
 		t.Fatalf("ks_cve_matcher must not emit SystemHints, got %d", len(hints))
 	}
 }
+
+func TestTrafficDiffKnowledgeSourcePassiveCapAndNoHint(t *testing.T) {
+	if ksTrafficDiffCap != 4 {
+		t.Fatalf("expected passive ksTrafficDiffCap=4, got %d", ksTrafficDiffCap)
+	}
+	// Verify traffic_diff_lead facts are treated as low-salience passive clues
+	// (salience=1) in ListSalientUnconsumedFacts, matching ks:cve_match.
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { m.Close() })
+
+	taskRow, err := m.pg.CreateTask("ks-tdiff-passive", "获取目标服务器权限", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pg.DeleteTask(taskRow.ID) })
+
+	ts := m.pg.Exploration(taskRow.ExplorationID)
+	tdID, err := ts.AddFactGraph(map[string]any{
+		"summary":    "跨身份状态差分 /api/orders",
+		"fact_type":  "traffic_diff_lead",
+		"confidence": db.ConfidenceInferred,
+	}, ksTrafficDiffOrigin, nil, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obsID, err := ts.AddFactGraph(map[string]any{
+		"summary":    "实测发现后台文件上传接口 /admin/upload",
+		"evidence":   "GET /admin/upload -> HTTP 200",
+		"confidence": db.ConfidenceObserved,
+		"polarity":   "positive",
+	}, "worker#1", nil, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	salient, err := ts.ListSalientUnconsumedFacts(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(salient) < 2 || salient[0].ID != obsID {
+		t.Fatalf("observed worker fact (#%d) must rank ahead of passive traffic_diff_lead (#%d): %+v", obsID, tdID, salient)
+	}
+	for _, f := range salient {
+		if f.ID == tdID && f.Salience != 1 {
+			t.Fatalf("traffic_diff_lead salience=%d want 1", f.Salience)
+		}
+	}
+}

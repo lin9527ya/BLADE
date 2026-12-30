@@ -319,8 +319,11 @@ func TestTargetFirstPromptContracts(t *testing.T) {
 	}
 	defer func() { PromptOverride = prev }()
 	staticPart, _ := plannerSystemParts("发现目标真实漏洞", "/data", "/data")
-	if !strings.Contains(staticPart, "规划黑板契约（代码持有）") || !strings.Contains(staticPart, "目标实地实测为主") {
-		t.Fatalf("plannerSystemParts with PromptOverride missing plannerKernelContractBlock target-first contract")
+	if !strings.Contains(staticPart, "规划黑板契约（代码持有）") || !strings.Contains(staticPart, "目标导向与自主权衡") {
+		t.Fatalf("plannerSystemParts with PromptOverride missing plannerKernelContractBlock goal-first autonomous contract")
+	}
+	if strings.Contains(staticPart, "至少一半槽位") {
+		t.Fatalf("plannerSystemParts must not enforce hardcoded 50%% slot quotas over LLM judgment")
 	}
 	wSysOverride := workerSystem("", "", "/data")
 	if !strings.Contains(wSysOverride, `insert_assets(type="endpoint")`) || !strings.Contains(wSysOverride, "历史 CVE 清单") {
@@ -371,11 +374,17 @@ func TestDriftDetectsCVETunnelingAndZeroEndpointWebGap(t *testing.T) {
 	}
 	reviews, _ := drift["review_suggested"].([]string)
 	joined := strings.Join(reviews, "\n")
-	if !strings.Contains(joined, "已知 CVE") {
-		t.Fatalf("expected CVE-tunnel advisory in drift.review_suggested, got %+v", reviews)
+	if !strings.Contains(joined, "已知 CVE") || !strings.Contains(joined, "结合当前未达成目标自主判断") {
+		t.Fatalf("expected goal-neutral CVE-tunnel observation in drift.review_suggested, got %+v", reviews)
 	}
-	if !strings.Contains(joined, "endpoints=0") {
-		t.Fatalf("expected zero-endpoint Web surface advisory in drift.review_suggested, got %+v", reviews)
+	if strings.Contains(joined, "越权、业务逻辑") {
+		t.Fatalf("drift.review_suggested must not hard-push IDOR/business-logic over the task goal, got %+v", reviews)
+	}
+	if strings.Contains(joined, "endpoints=0") {
+		t.Fatalf("drift.review_suggested must not nag endpoints=0 mapping; objective attack_surface metric is already exposed, got %+v", reviews)
+	}
+	if drift["http_services_without_endpoints"] != 1 {
+		t.Fatalf("expected objective http_services_without_endpoints=1 metric in drift, got %+v", drift["http_services_without_endpoints"])
 	}
 }
 
@@ -385,15 +394,30 @@ func TestFocusDeprioritizesCVELeadFact(t *testing.T) {
 		"unconsumed_facts": []map[string]any{
 			{"id": int64(1), "summary": "CVE side lane lead", "fact_type": "cve_lead", "origin": "ks:cve_match", "confidence": "inferred"},
 			{"id": int64(2), "summary": "Discovered /api/admin/export endpoint", "confidence": "observed"},
+			{"id": int64(3), "summary": "Cross-identity traffic diff lead", "fact_type": "traffic_diff_lead", "origin": "ks:traffic_diff", "confidence": "inferred"},
 		},
 	}
 	ts.appendFocus(out)
 	focus, _ := out["focus"].([]map[string]any)
-	if len(focus) != 2 {
-		t.Fatalf("expected 2 focus items, got %d", len(focus))
+	if len(focus) != 3 {
+		t.Fatalf("expected 3 focus items, got %d", len(focus))
 	}
 	if focus[0]["id"] != int64(2) {
-		t.Fatalf("real observed surface fact must rank above cve_lead in focus: %+v", focus)
+		t.Fatalf("real observed surface fact must rank above passive ks leads in focus: %+v", focus)
+	}
+}
+
+func TestLiveGoalAnchorIncludesAcceptance(t *testing.T) {
+	_, ts, _ := newToolWorker(t)
+	if _, err := ts.AddGoal(map[string]any{
+		"text":       "获取目标服务器权限",
+		"acceptance": "拿到可交互 shell 并执行 id/whoami",
+	}, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	got := liveGoalAnchor(ts, "fallback")
+	if !strings.Contains(got, "获取目标服务器权限") || !strings.Contains(got, "拿到可交互 shell 并执行 id/whoami") {
+		t.Fatalf("liveGoalAnchor should surface both goal text and acceptance verbatim, got: %q", got)
 	}
 }
 

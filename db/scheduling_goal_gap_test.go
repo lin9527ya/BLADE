@@ -53,12 +53,9 @@ func TestBreadthReservationPicksDivergentRoute(t *testing.T) {
 	}
 
 	// In deepen mode (Focus >= 100) with 8 workers (BreadthReserveSlots=2),
-	// up to 2 independent breadth slots are preserved (maxPerRoute=6) instead of
-	// clamping reserve down to 1.
-	deepenSignals := IntentDispatchSignals{
-		RunningByRoute: map[string]int{"dominant": 6, "side": 1},
-		RouteMomentum:  map[string]float64{},
-	}
+	// reserve is clamped to 1 (maxPerRoute=7) so the LLM's explicit deepen
+	// focus concentrates workers on its chosen main line while still preserving
+	// 1 breadth slot once the focused route already occupies 7 workers.
 	deepenHead := &Node{
 		ID: 10, Priority: 9, State: "open",
 		Schedule: &IntentScheduleExplanation{
@@ -66,14 +63,31 @@ func TestBreadthReservationPicksDivergentRoute(t *testing.T) {
 		},
 	}
 	deepenAlt := &Node{ID: 11, Priority: 6, State: "open", Schedule: &IntentScheduleExplanation{}}
-	deepenOut := applyBreadthSlotReservation(
+	deepenSignals6 := IntentDispatchSignals{
+		RunningByRoute: map[string]int{"dominant": 6, "side": 1},
+		RouteMomentum:  map[string]float64{},
+	}
+	deepenOut6 := applyBreadthSlotReservation(
 		[]*Node{deepenHead, deepenAlt},
 		map[int64]string{10: "dominant", 11: "side2"},
-		deepenSignals,
+		deepenSignals6,
 		8,
 	)
-	if deepenOut[0].ID != 11 {
-		t.Fatalf("deepen mode with 8 workers should preserve 2 independent breadth slots, got %d", deepenOut[0].ID)
+	if deepenOut6[0].ID != 10 {
+		t.Fatalf("deepen mode with 6/8 running on focus route should stay focused on #10, got %d", deepenOut6[0].ID)
+	}
+	deepenSignals7 := IntentDispatchSignals{
+		RunningByRoute: map[string]int{"dominant": 7},
+		RouteMomentum:  map[string]float64{},
+	}
+	deepenOut7 := applyBreadthSlotReservation(
+		[]*Node{deepenHead, deepenAlt},
+		map[int64]string{10: "dominant", 11: "side2"},
+		deepenSignals7,
+		8,
+	)
+	if deepenOut7[0].ID != 11 {
+		t.Fatalf("deepen mode with 7/8 running on focus route should preserve 1 breadth slot (#11), got %d", deepenOut7[0].ID)
 	}
 }
 

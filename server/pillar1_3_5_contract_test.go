@@ -44,24 +44,16 @@ func TestPillar2TargetInScopeSSOT(t *testing.T) {
 	}
 }
 
-func TestPillar3CVEDispatchCapFailOpenContract(t *testing.T) {
-	// With non-CVE work available: enforce soft cap.
-	if got := cveDispatchCap(6, 2); got != 2 {
-		t.Fatalf("cveDispatchCap(6, 2)=%d want 2", got)
+func TestPillar3ValidationDispatchCapProtectsExploration(t *testing.T) {
+	// Automatic playbook validation remains auxiliary when ordinary exploration exists.
+	if got := validationDispatchCap(6, 2); got != 2 {
+		t.Fatalf("validationDispatchCap(6, 2)=%d want 2", got)
 	}
-	if got := combinedAuxDispatchCap(6, 2); got != 3 {
-		t.Fatalf("combinedAuxDispatchCap(6, 2)=%d want 3", got)
+	if got := validationDispatchCap(1, 1); got != 0 {
+		t.Fatalf("validationDispatchCap(1, 1)=%d want 0", got)
 	}
-	// Single worker with non-CVE work: defer known-CVE.
-	if got := cveDispatchCap(1, 1); got != 0 {
-		t.Fatalf("cveDispatchCap(1, 1)=%d want 0", got)
-	}
-	// Fail-open when no non-CVE work is claimable: never idle workers.
-	if got := cveDispatchCap(6, 0); got != 6 {
-		t.Fatalf("cveDispatchCap(6, 0)=%d want 6 (fail-open)", got)
-	}
-	if got := combinedAuxDispatchCap(6, 0); got != 6 {
-		t.Fatalf("combinedAuxDispatchCap(6, 0)=%d want 6 (fail-open)", got)
+	if got := validationDispatchCap(1, 0); got != 1 {
+		t.Fatalf("validationDispatchCap(1, 0)=%d want 1 (fail-open)", got)
 	}
 }
 
