@@ -807,7 +807,7 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if n <= 0 {
 				n = 1
 			}
-			eb.WriteString(fmt.Sprintf("\n- 初始队列算力未满（尚有 %d 个空闲 Worker 槽位）：请依据下方态势补充相互独立的平行探索方向，尽量用满全部并发 Worker。", n))
+			eb.WriteString(fmt.Sprintf("\n- 初始队列算力未满（尚有 %d 个空闲 Worker 槽位）：请依据下方态势补充紧扣当前未达成目标推进的独立方向；若权限/高影响目标暂无更多高相关新角度，宁可保持高质量聚焦并发，勿用弱相关横向接口/泛 IDOR 凑满槽位。", n))
 		case "playbook_validation":
 			detail := strings.TrimSpace(ev.Detail)
 			if detail == "" {
@@ -844,7 +844,7 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			if detail == "" {
 				detail = "阶段性尚未取得高危/立足点/凭据级突破"
 			}
-			eb.WriteString("\n- 【阶段进展提醒】" + detail + "（仅供你参考，请自主决定继续深挖、换角度发散或调整优先级。）")
+			eb.WriteString("\n- 【目标偏航复核】" + detail + "。请核对态势中的 `goals[*].capability_gap` 与 `drift.high_impact_goal_queue_skew`：对难以向目标升级的泛外围探测（如普通横向 IDOR/低影响试探）建议用 `reprioritize_intents(action=\"park\" 或降权)` 收敛，将主力并发切向可直接通向权限/凭据/代码执行的路径；若某越权明确指向管理员凭据/重置 Token/后台接管跳板请保留。")
 		default: // "done"
 			head := fmt.Sprintf("\n- 意图 #%d（%s）的 worker 结束", ev.IntentID, intentSummary(ts, ev.IntentID))
 			if ev.State != "" {
@@ -1039,7 +1039,7 @@ const plannerDefaultTmpl = `你是授权渗透测试系统的"规划者"，被�
 
 ━━ 三、判目标（核心职责） ━━
 - 对已被扎实证据满足的未达成目标，调用 ` + "`prove_goal(goal_id, evidence_id, reason)`" + ` 标 ` + "`met`" + `；**标记最后一个未达成目标时任务自动收官**。
-- **量化与能力验收口径**：含覆盖度或数量条件的目标，必须核对实测值（如 ` + "`coverage.pct`" + `、` + "`findings_confirmed_total`" + `，勿用含候选的 ` + "`findings_total`" + ` 凑数）；能力型目标（RCE/控制权/管理员权限/敏感数据/越权等）只认 ` + "`high/critical confirmed finding`" + ` 或 ` + "`active`" + ` 据点/凭据（事实标签只是线索）；否定、过期、被矛盾或 ` + "`inferred`" + ` 事实不能用于证明。
+- **量化与能力验收口径**：含覆盖度或数量条件的目标，必须核对实测值（如 ` + "`coverage.pct`" + `、` + "`findings_confirmed_total`" + `，勿用含候选的 ` + "`findings_total`" + ` 凑数）；能力型目标中，权限/控制权/RCE/提权类高影响目标（` + "`goal_tier=high_impact`" + `）只认 ` + "`high/critical confirmed finding`" + ` 或 ` + "`active`" + ` 据点/凭据（事实标签只是线索；普通横向 IDOR 除非能串出管理员凭据/后台接管/执行，否则不能证明权限目标，权限缺口未清零时勿批量铺开泛 IDOR），一般越权/敏感数据类能力型目标可接受 ` + "`medium+ confirmed finding`" + `；否定、过期、被矛盾或 ` + "`inferred`" + ` 事实不能用于证明。
 - 目标之间有先后依赖时先调 ` + "`set_goal_prerequisite`" + `，先推进前置目标。
 
 ━━ 四、队列调优、终态处置与自主探索 ━━
@@ -1882,8 +1882,31 @@ func extractBlackboardAnchoringSignals(bb map[string]any) plannerAnchoringSignal
 	if bb == nil {
 		return sig
 	}
-	if n, ok := budgetInt(bb["findings_total"]); ok && n > 0 {
-		sig.YieldScore += n
+	hasOpenHighImpactGap := false
+	checkGoal := func(g map[string]any) {
+		if st, _ := g["state"].(string); st == "met" {
+			sig.YieldScore++
+			return
+		}
+		if st, _ := g["state"].(string); st == "open" {
+			tier, _ := g["goal_tier"].(string)
+			gap, _ := g["capability_gap"].(bool)
+			if tier == "high_impact" && gap {
+				hasOpenHighImpactGap = true
+			}
+		}
+	}
+	switch gs := bb["goals"].(type) {
+	case []map[string]any:
+		for _, g := range gs {
+			checkGoal(g)
+		}
+	case []any:
+		for _, item := range gs {
+			if g, ok := item.(map[string]any); ok {
+				checkGoal(g)
+			}
+		}
 	}
 	if n, ok := budgetInt(bb["footholds_total"]); ok && n > 0 {
 		sig.YieldScore += n
@@ -1891,20 +1914,18 @@ func extractBlackboardAnchoringSignals(bb map[string]any) plannerAnchoringSignal
 	if n, ok := budgetInt(bb["credentials_total"]); ok && n > 0 {
 		sig.YieldScore += n
 	}
-	switch gs := bb["goals"].(type) {
-	case []map[string]any:
-		for _, g := range gs {
-			if st, _ := g["state"].(string); st == "met" {
-				sig.YieldScore++
+	if hasOpenHighImpactGap {
+		// While a high-impact privilege/RCE goal still has an open capability gap,
+		// do not let candidate or low/medium peripheral findings (e.g., ordinary
+		// horizontal IDOR) mask prolonged zero-privilege progress.
+		if budget, ok := bb["frontier_budget"].(map[string]any); ok {
+			if n, ok := budgetInt(budget["capability_access"]); ok && n > 0 {
+				sig.YieldScore += n
 			}
 		}
-	case []any:
-		for _, item := range gs {
-			if g, ok := item.(map[string]any); ok {
-				if st, _ := g["state"].(string); st == "met" {
-					sig.YieldScore++
-				}
-			}
+	} else {
+		if n, ok := budgetInt(bb["findings_total"]); ok && n > 0 {
+			sig.YieldScore += n
 		}
 	}
 	if hint, ok := bb["exploration_hint"].(map[string]any); ok {

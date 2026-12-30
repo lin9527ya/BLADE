@@ -1,6 +1,10 @@
 package db
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
 
 // DriftCorrectionFor must catch a capability goal that keeps producing
 // info/surface facts or medium findings, and stop as soon as real capability
@@ -125,5 +129,143 @@ func TestDriftCorrectionIgnoresNonCapabilityGoals(t *testing.T) {
 	}
 	if got.Active || len(got.Goals) != 0 {
 		t.Fatalf("non-capability goal must not drift: %+v", got)
+	}
+}
+
+func TestGoalRequiresHighImpactAndPeripheralClassifier(t *testing.T) {
+	for _, text := range []string{"获取目标服务器权限", "拿到 RCE 并执行 id/whoami", "获取后台管理员权限", "提权到 root"} {
+		if !GoalRequiresHighImpact(text) {
+			t.Fatalf("%q should require high-impact privilege evidence", text)
+		}
+	}
+	for _, text := range []string{"排查是否存在 RCE", "获取权限后的清理痕迹", "验证订单接口是否存在横向越权", "整理测试报告"} {
+		if GoalRequiresHighImpact(text) {
+			t.Fatalf("%q should NOT require high-impact privilege evidence", text)
+		}
+	}
+
+	mustJSON := func(m map[string]any) []byte {
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	// Generic horizontal IDOR / XSS / CORS without privilege escalation -> peripheral.
+	peripheralCases := []map[string]any{
+		{"summary": "测试 /api/orders/{id} 横向越权查看其他用户订单", "risk_area": "idor"},
+		{"summary": "检查 /api/profile/{uid} BOLA 越权读取他人资料", "route": "profile-idor"},
+		{"summary": "验证评论区反射型 XSS", "risk_area": "xss"},
+		{"summary": "检测普通业务接口数据泄露", "contract": map[string]any{"produces": []string{"authz", "disclosure"}}},
+	}
+	for i, tc := range peripheralCases {
+		if !IntentIsPeripheralForHighImpactGoal(mustJSON(tc)) {
+			t.Fatalf("case %d expected peripheral=true: %+v", i, tc)
+		}
+	}
+	// Escalation-aligned IDOR (admin token / password reset / takeover) & direct privilege/recon -> NOT peripheral.
+	alignedCases := []map[string]any{
+		{"summary": "通过 /api/users/{id} 越权读取管理员 API Key 与密码重置 token 以接管后台", "risk_area": "idor"},
+		{"summary": "测试文件上传接口绕过写入 webshell 获取 RCE", "risk_area": "upload"},
+		{"summary": "验证 /admin 登录认证绕过与 JWT 伪造", "risk_area": "auth-bypass"},
+		{"summary": "梳理主站前端 JS 与关键接口攻击面", "route": "surface-recon"},
+		{"summary": "离线源码审计", "contract": map[string]any{"produces": []string{"info"}}},
+	}
+	for i, tc := range alignedCases {
+		if IntentIsPeripheralForHighImpactGoal(mustJSON(tc)) {
+			t.Fatalf("case %d expected peripheral=false (escalation/aligned): %+v", i, tc)
+		}
+	}
+}
+
+func TestDriftCorrectionQueueAlignmentSkewAndSoftSchedulerRanking(t *testing.T) {
+	_, s := intentLeaseFixture(t)
+	goal, err := s.AddGoal(map[string]any{"text": "获取目标后台管理员权限"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addGoalIntent := func(summary, route string, prio int) int64 {
+		id, err := s.AddIntentGraph(map[string]any{
+			"summary": summary,
+			"route":   route,
+			"goal_id": goal,
+		}, prio, nil, "planner", []IntentEdge{{From: goal, Rel: RelSpawns}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	idor1 := addGoalIntent("测试 /api/orders/{id} 横向越权查看他人订单", "orders-idor", 6)
+	idor2 := addGoalIntent("测试 /api/invoices/{id} 横向越权查看他人发票", "invoices-idor", 6)
+	idor3 := addGoalIntent("测试 /api/profile/{id} IDOR 遍历普通用户资料", "profile-idor", 6)
+	privP6 := addGoalIntent("测试 /api/upload 文件上传绕过获取 RCE", "upload-rce", 6)
+	idorP8 := addGoalIntent("测试 /api/tickets/{id} IDOR 查看工单正文", "tickets-idor", 8)
+
+	// DriftCorrectionFor must detect queue_alignment_skew (4/5 peripheral IDORs, 0 privilege breakthroughs).
+	assess, err := s.DriftCorrectionFor(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !assess.Active || len(assess.Goals) != 1 || assess.Goals[0].GoalID != goal {
+		t.Fatalf("expected active queue_alignment_skew drift, got: %+v", assess)
+	}
+	g := assess.Goals[0]
+	if g.PeripheralLive != 4 || g.LiveTotal != 5 {
+		t.Fatalf("expected PeripheralLive=4 LiveTotal=5, got %+v", g)
+	}
+	hasSkew := false
+	for _, r := range g.Reasons {
+		if r == "queue_alignment_skew" {
+			hasSkew = true
+		}
+	}
+	if !hasSkew {
+		t.Fatalf("missing queue_alignment_skew reason: %+v", g.Reasons)
+	}
+
+	// Soft scheduler ranking:
+	// - Explicit P8 IDOR still outranks P6 upload-rce (same-tier soft penalty never blocks Planner priority).
+	// - At equal P6, upload-rce (GoalAlignment=0) MUST rank ahead of generic P6 IDORs (GoalAlignment=-50).
+	ranked, err := s.rankedFrontier(20, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := map[int64]int{}
+	sched := map[int64]*IntentScheduleExplanation{}
+	for i, n := range ranked {
+		pos[n.ID] = i
+		sched[n.ID] = n.Schedule
+	}
+	if pos[idorP8] >= pos[privP6] {
+		t.Fatalf("explicit P8 intent must still outrank P6 (pos idorP8=%d privP6=%d)", pos[idorP8], pos[privP6])
+	}
+	for _, id := range []int64{idor1, idor2, idor3} {
+		if pos[privP6] >= pos[id] {
+			t.Fatalf("equal-priority P6 privilege intent must outrank P6 generic IDOR #%d (pos priv=%d idor=%d, privScore=%.1f idorScore=%.1f)",
+				id, pos[privP6], pos[id], sched[privP6].Score, sched[id].Score)
+		}
+		if sched[id].Components.GoalAlignment != -50 {
+			t.Fatalf("expected GoalAlignment=-50 on generic IDOR #%d, got %.1f", id, sched[id].Components.GoalAlignment)
+		}
+	}
+	if sched[privP6].Components.GoalAlignment != 0 {
+		t.Fatalf("expected GoalAlignment=0 on upload-rce intent, got %.1f", sched[privP6].Components.GoalAlignment)
+	}
+
+	// Once a real active foothold is yielded on the goal, drift clears cleanly.
+	fh, err := s.AddNode(KindFoothold, map[string]any{"summary": "webshell www-data"}, 0, StateLootActive, "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(privP6, RelYields, fh); err != nil {
+		t.Fatal(err)
+	}
+	assess, err = s.DriftCorrectionFor(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assess.Active {
+		t.Fatalf("active foothold should clear queue_alignment_skew drift: %+v", assess)
 	}
 }

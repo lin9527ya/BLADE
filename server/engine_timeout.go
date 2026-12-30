@@ -21,7 +21,12 @@ import (
 //   ④ 等在跑 worker drain(受 grace) → ⑤ 终局一轮 planner 判定 → ⑥ 定终态(带守卫)
 
 // goalGapWakeAfter is the live value; tests shrink it.
-var goalGapWakeAfter = defaultGoalGapWakeAfter
+var (
+	goalGapWakeAfter        = defaultGoalGapWakeAfter
+	driftQueueSkewWakeAfter = 5 * time.Minute
+	driftGeneralWakeAfter   = 12 * time.Minute
+	driftRewakeAfter        = 20 * time.Minute
+)
 
 const (
 	settleDrainGrace     = 90 * time.Second // 等在跑 worker 优雅收尾的上限;超过则硬 cancel
@@ -46,6 +51,8 @@ const (
 	// alive but produce nothing generates no trigger of its own, so nothing would
 	// ever wake the planner to fix it.
 	goalGapSweepInterval = 30 * time.Second
+	// driftSweepInterval is the goal-alignment drift watchdog cadence.
+	driftSweepInterval = 60 * time.Second
 	// defaultGoalGapWakeAfter is how long a goal must starve before the planner is
 	// woken, and the per-goal re-wake period afterwards (throttle, not a
 	// heartbeat). var for tests, which cannot wait ten minutes.
@@ -135,6 +142,7 @@ func (e *Engine) taskDeadline(t *Task) int64 {
 // stranded behind the previous terminal settling latch.
 func (e *Engine) resetTerminalRevival(taskID string) {
 	e.focusReviewSeen.Delete(taskID)
+	e.driftSeen.Delete(taskID)
 	e.settling.Delete(taskID)
 	e.goalDrainIntents.Delete(taskID)
 	e.coordStarted.Delete(taskID)
@@ -259,6 +267,7 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	var lastBlockedSweep time.Time // 零值 → 首轮立即扫一次；签名变化才唤醒 planner
 	var lastRaceSweep time.Time    // 同上，赛马崩溃窗口修复
 	var lastGoalGapSweep time.Time // 同上，目标断粮检查
+	var lastDriftSweep time.Time   // 同上，目标能力/队列偏航检查
 	for {
 		select {
 		case <-ctx.Done():
@@ -325,6 +334,12 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if time.Since(lastGoalGapSweep) >= goalGapSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
 			lastGoalGapSweep = time.Now()
 			e.sweepStarvingGoals(t)
+		}
+		// 目标偏航检查：有高影响/能力型目标持续零突破且活跃队列向非升级外围探测偏斜
+		// （或持续只产普通信息/中危线索）时，按签名+冷却温和唤醒 planner 复核队列。
+		if time.Since(lastDriftSweep) >= driftSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
+			lastDriftSweep = time.Now()
+			e.sweepGoalDrift(t)
 		}
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；
@@ -587,6 +602,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, why string, fallback s
 		e.completionWarn.Delete(t.ID)
 		e.blockedSignature.Delete(t.ID)
 		e.focusReviewSeen.Delete(t.ID)
+		e.driftSeen.Delete(t.ID)
 		e.budgetStage.Delete(t.ID)
 		e.notifyTaskSettled(t.ID)
 		e.emitPrunedIntentsOnGoalDone(t, pruned)
@@ -751,6 +767,132 @@ func clipGapText(s string, n int) string {
 		return string(r)
 	}
 	return string(r[:n]) + "…"
+}
+
+type driftCorrectionState struct {
+	sig   string
+	since time.Time
+	last  time.Time
+	wakes int
+}
+
+type driftCorrectionTracker struct {
+	mu sync.Mutex
+	st driftCorrectionState
+}
+
+// sweepGoalDrift evaluates whether open capability/high-impact goals have been
+// drifting (e.g., high-impact privilege goal at zero capability progress while
+// live queue is skewed toward non-escalating peripheral probes like generic
+// IDOR, or prolonged info/medium-only output). Strictly throttled by sustained
+// duration + re-wake cooldown; never mutates the graph or kills workers.
+func (e *Engine) sweepGoalDrift(t *Task) {
+	if e == nil || t == nil || t.Store == nil {
+		return
+	}
+	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
+		return
+	}
+	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		return
+	}
+	assess, err := t.Store.DriftCorrectionFor(8)
+	if err != nil {
+		log.Printf("[drift] task %s assess: %v", t.ID, err)
+		return
+	}
+	if !assess.Active || len(assess.Goals) == 0 {
+		e.driftSeen.Delete(t.ID)
+		return
+	}
+	sig, hasQueueSkew := driftSignature(assess)
+	wakeAfter := driftGeneralWakeAfter
+	if hasQueueSkew {
+		wakeAfter = driftQueueSkewWakeAfter
+	}
+
+	v, _ := e.driftSeen.LoadOrStore(t.ID, &driftCorrectionTracker{})
+	tr, _ := v.(*driftCorrectionTracker)
+	if tr == nil {
+		return
+	}
+	now := time.Now()
+	wakes := 0
+	shouldWake := false
+	tr.mu.Lock()
+	if tr.st.sig != sig {
+		// First observation of this drift signature: start clock, do not wake yet.
+		tr.st = driftCorrectionState{sig: sig, since: now}
+	} else if now.Sub(tr.st.since) >= wakeAfter && (tr.st.last.IsZero() || now.Sub(tr.st.last) >= driftRewakeAfter) {
+		tr.st.last = now
+		tr.st.wakes++
+		wakes = tr.st.wakes
+		shouldWake = true
+	}
+	tr.mu.Unlock()
+	if !shouldWake {
+		return
+	}
+	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || e.isSettling(t.ID) {
+		return
+	}
+	detail := formatDriftCorrectionDetail(assess)
+	log.Printf("[drift] task %s wake planner (wakes=%d, sig=%s): %s", t.ID, wakes, sig, detail)
+	t.NotifyDriftCorrection(detail)
+	// Respect planner_auto_context_reset toggle (default false per decision 2.A):
+	// ScheduleAutoContextReset is a no-op unless the user explicitly enabled it.
+	if wakes >= 2 {
+		if planner, _ := e.snapshotFor(t); planner != nil {
+			planner.ScheduleAutoContextReset(t.Store.ID(), agent.AutoResetReasonPersistentDrift, detail)
+		}
+	}
+}
+
+func driftSignature(assess db.DriftCorrectionAssessment) (string, bool) {
+	parts := make([]string, 0, len(assess.Goals)+1)
+	hasQueueSkew := false
+	for _, g := range assess.Goals {
+		for _, r := range g.Reasons {
+			if r == "queue_alignment_skew" {
+				hasQueueSkew = true
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%d:%s", g.GoalID, strings.Join(g.Reasons, "+")))
+	}
+	if len(assess.Reasons) > 0 {
+		parts = append(parts, "task:"+strings.Join(assess.Reasons, "+"))
+	}
+	return strings.Join(parts, ";"), hasQueueSkew
+}
+
+func formatDriftCorrectionDetail(assess db.DriftCorrectionAssessment) string {
+	parts := make([]string, 0, len(assess.Goals))
+	for _, g := range assess.Goals {
+		label := fmt.Sprintf("goal-%d「%s」", g.GoalID, clipGapText(g.Text, 80))
+		hasSkew := false
+		for _, r := range g.Reasons {
+			if r == "queue_alignment_skew" {
+				hasSkew = true
+				break
+			}
+		}
+		if hasSkew {
+			idStrs := make([]string, 0, len(g.PeripheralIntentIDs))
+			for _, id := range g.PeripheralIntentIDs {
+				idStrs = append(idStrs, fmt.Sprintf("#%d", id))
+			}
+			idsNote := ""
+			if len(idStrs) > 0 {
+				idsNote = "，样例意图 " + strings.Join(idStrs, "、")
+			}
+			parts = append(parts, fmt.Sprintf("%s 尚无高危/据点/有效凭据突破，但活跃队列中 %d/%d 条为非升级外围探测（如泛 IDOR/普通数据访问%s）",
+				label, g.PeripheralLive, g.LiveTotal, idsNote))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s 持续尚未取得高危/据点/有效凭据突破（原因：%s，info=%d、medium=%d）",
+				label, strings.Join(g.Reasons, "/"), g.InfoFacts, g.MediumFindings))
+		}
+	}
+	return strings.Join(parts, "；")
 }
 
 // sweepWaitingIntents reconciles the sleeping (waiting) intent set:

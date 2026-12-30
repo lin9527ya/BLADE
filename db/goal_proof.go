@@ -222,19 +222,34 @@ func goalHasLinkedIntentsTx(tx *sql.Tx, explorationID, goalID int64) (bool, erro
 // inferred 事实只允许当线索，不允许当目标证明——"我推断拿到了凭据"不等于拿到了。
 // 空值保持放行：升级前写入的历史事实没有这个字段，批量拒绝会把存量 met 目标
 // 全部误重开（发布说明另行点名）。
+func goalIsCheckOrCleanup(lowerText string) bool {
+	for _, neg := range []string{"是否存在", "是否可", "确认是否", "排查", "探测", "评估是否存在", "有无", "whether", "check if", "test if", "probe for",
+		"清理", "痕迹", "收尾"} {
+		if strings.Contains(lowerText, neg) {
+			return true
+		}
+	}
+	return false
+}
+
+// GoalRequiresHighImpact reports whether a goal explicitly demands
+// RCE / shell / privilege / takeover / foothold-level impact (excluding
+// existence-check and post-step cleanup goals).
+func GoalRequiresHighImpact(text string) bool {
+	t := strings.ToLower(strings.TrimSpace(text))
+	if t == "" || goalIsCheckOrCleanup(t) {
+		return false
+	}
+	return goalRequiresHighImpactOnly(t)
+}
+
 // GoalRequiresCapabilityEvidence reports whether a goal text demands a concrete
 // capability/impact outcome (RCE、控制权、敏感数据泄露、越权等) rather than a
 // yes/no existence check or routine cookie/session inspection.
 func GoalRequiresCapabilityEvidence(text string) bool {
 	t := strings.ToLower(strings.TrimSpace(text))
-	if t == "" {
+	if t == "" || goalIsCheckOrCleanup(t) {
 		return false
-	}
-	for _, neg := range []string{"是否存在", "是否可", "确认是否", "排查", "探测", "评估是否存在", "有无", "whether", "check if", "test if", "probe for",
-		"清理", "痕迹", "收尾"} {
-		if strings.Contains(t, neg) {
-			return false
-		}
 	}
 	if goalRequiresHighImpactOnly(t) {
 		return true

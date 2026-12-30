@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lin9527ya/Norma/llm"
+	"github.com/lin9527ya/blade/db"
 )
 
 func TestPillar1UncompactedTransientTailNotCached(t *testing.T) {
@@ -133,5 +134,91 @@ func TestPillar3StripEphemeralContextIndexInArrayContentAndWorkerBudgetBlock(t *
 		if strings.Contains(workerProjectionBudgetBlock, banned) {
 			t.Fatalf("workerProjectionBudgetBlock must not advertise planner-only tool %q", banned)
 		}
+	}
+}
+
+func TestGoalAlignmentPlannerProjectionAndYieldScore(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	goalID, err := ts.AddGoal(map[string]any{"text": "获取目标服务器权限"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := ts.AddIntentGraph(map[string]any{
+			"summary": "测试 /api/order/{id} 横向越权读取他人订单",
+			"route":   "order-idor",
+			"goal_id": goalID,
+		}, 6, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Planner view exposes goal_tier + capability_gap + queue skew advisory.
+	plannerTools := *tools
+	plannerTools.worker = "planner"
+	pOut := map[string]any{}
+	plannerTools.populateGoals(pOut, 20)
+	plannerTools.populateDriftSignals(pOut)
+
+	goals, _ := pOut["goals"].([]map[string]any)
+	if len(goals) != 1 {
+		t.Fatalf("expected 1 goal in planner projection, got %+v", goals)
+	}
+	if goals[0]["goal_tier"] != "high_impact" || goals[0]["capability_gap"] != true {
+		t.Fatalf("planner goal row missing high_impact/capability_gap: %+v", goals[0])
+	}
+	drift, _ := pOut["drift"].(map[string]any)
+	skews, _ := drift["high_impact_goal_queue_skew"].([]map[string]any)
+	if len(skews) != 1 {
+		t.Fatalf("expected high_impact_goal_queue_skew in planner drift, got: %+v", drift)
+	}
+	reviews, _ := drift["review_suggested"].([]string)
+	foundAdvice := false
+	for _, r := range reviews {
+		if strings.Contains(r, "泛 IDOR") || strings.Contains(r, "非升级外围探测") {
+			foundAdvice = true
+		}
+	}
+	if !foundAdvice {
+		t.Fatalf("expected queue skew review_suggested advisory, got: %+v", reviews)
+	}
+
+	// Worker view must NOT include planner-only goal_tier/capability_gap fields (KV prefix stability).
+	workerTools := *tools
+	workerTools.worker = "work#1"
+	wOut := map[string]any{}
+	workerTools.populateGoals(wOut, 20)
+	wGoals, _ := wOut["goals"].([]map[string]any)
+	if len(wGoals) != 1 {
+		t.Fatalf("expected 1 goal in worker projection, got %+v", wGoals)
+	}
+	if _, hasTier := wGoals[0]["goal_tier"]; hasTier {
+		t.Fatalf("worker goal projection must stay lean without goal_tier: %+v", wGoals[0])
+	}
+
+	// extractBlackboardAnchoringSignals: ordinary findings_total must not mask
+	// zero privilege progress when an open high_impact goal has capability_gap=true.
+	sig := extractBlackboardAnchoringSignals(map[string]any{
+		"goals":          goals,
+		"findings_total": 4,
+		"frontier_budget": map[string]any{
+			"capability_access":     0,
+			"capability_bottleneck": true,
+		},
+	})
+	if sig.YieldScore != 0 {
+		t.Fatalf("generic findings_total must not inflate YieldScore under open high_impact gap, got %d", sig.YieldScore)
+	}
+	sigHigh := extractBlackboardAnchoringSignals(map[string]any{
+		"goals":           goals,
+		"findings_total":  4,
+		"footholds_total": 1,
+		"frontier_budget": map[string]any{
+			"capability_access":     1,
+			"capability_bottleneck": true,
+		},
+	})
+	if sigHigh.YieldScore != 2 {
+		t.Fatalf("expected YieldScore=2 (1 high finding + 1 foothold), got %d", sigHigh.YieldScore)
 	}
 }

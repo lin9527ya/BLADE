@@ -3851,6 +3851,17 @@ func (t *Task) NotifyGoalGap(detail string) {
 	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "goal_gap", Detail: detail})
 }
 
+// NotifyDriftCorrection wakes the planner with an objective goal-alignment
+// drift observation (e.g., high-impact privilege goal still at zero capability
+// progress while live queue is skewed toward non-escalating peripheral probes).
+// Mid-priority: never interrupts running workers and never mutates the graph.
+func (t *Task) NotifyDriftCorrection(detail string) {
+	if t == nil || strings.TrimSpace(detail) == "" {
+		return
+	}
+	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "drift_correction", Detail: detail})
+}
+
 // NotifyFocusReview wakes the planner because a deepen focus outlived its
 // lease. The engine keeps deepen (and the non-focus penalty) until the planner
 // explicitly re-confirms or switches to explore.

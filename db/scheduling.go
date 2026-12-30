@@ -27,6 +27,11 @@ type ScheduleComponents struct {
 	Focus    float64 `json:"focus"`
 	Goal     float64 `json:"goal"`
 	GoalGap  float64 `json:"goal_gap"`
+	// GoalAlignment is a gentle same-tier score adjustment (-50) applied to
+	// non-escalating peripheral probes (e.g., generic horizontal IDOR) attached
+	// to an open high-impact goal with an open capability gap. It never alters
+	// priority tiers, so an explicit Planner priority bump always wins.
+	GoalAlignment float64 `json:"goal_alignment,omitempty"`
 	// GoalTier is the only tier-level goal shift: -1 for silent-drift intents
 	// while an actionable goal gap exists. Ordinary goal relevance is the
 	// score-only Goal component (soft +40); it must not outrank a P8 explicitly
@@ -492,6 +497,12 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 		// stale side branches cannot starve active objectives.
 		c.GoalGap = 100
 	}
+	if signals.HighImpactPeripheral[n.ID] {
+		// Soft same-tier alignment gravity: equal-priority privilege/RCE/upload/
+		// auth-bypass branches run ahead of generic horizontal IDOR/low-impact
+		// probes, while an explicit +1 Planner priority bump (+100) still wins.
+		c.GoalAlignment = -50
+	}
 	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] {
 		// Silent drift without goal_id or goal_unlinked_reason loses one tier
 		// while a starving goal has actionable work waiting.
@@ -533,7 +544,7 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if attempts, ok := p["attempts"].(float64); ok {
 		c.Retries = -attempts * 12
 	}
-	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
+	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.GoalAlignment + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
 	// Keep congestion strictly as a gentle same-tier score signal (c.Congestion = -25*running)
 	// without dropping an entire priority tier when the model intentionally parallels work.
 	fairPromotion := 0.0

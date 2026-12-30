@@ -16,14 +16,23 @@ func (t *ToolSet) populateGoals(out map[string]any, goalsCap int) {
 	}
 	goals, _ := t.ts.ListByKind(db.KindGoal, goalsCap)
 	goalIDs := make([]int64, 0, len(goals))
+	openGoalIDs := make([]int64, 0, len(goals))
 	for _, g := range goals {
 		goalIDs = append(goalIDs, g.ID)
+		if g != nil && g.State == "open" {
+			openGoalIDs = append(openGoalIDs, g.ID)
+		}
 	}
 	progress, _ := t.ts.GoalProgressFor(goalIDs)
+	var capProgress map[int64]db.GoalCapabilityProgress
+	if t.ts != nil && t.worker == "planner" && len(openGoalIDs) > 0 {
+		capProgress, _ = t.ts.GoalCapabilityProgress(openGoalIDs)
+	}
 	gsum := make([]map[string]any, 0, len(goals))
 	for _, g := range goals {
 		var p map[string]any
 		_ = json.Unmarshal(g.Payload, &p)
+		textStr, _ := p["text"].(string)
 		row := map[string]any{"id": g.ID, "state": g.State, "text": p["text"]}
 		// The acceptance check must be visible where goals are read; otherwise the
 		// planner judges completion from memory of its own prose.
@@ -48,6 +57,26 @@ func (t *ToolSet) populateGoals(out map[string]any, goalsCap int) {
 			}
 			if pr.Evidence > 0 {
 				row["evidence_total"] = pr.Evidence
+			}
+		}
+		if g.State == "open" && capProgress != nil {
+			if cp, ok := capProgress[g.ID]; ok && cp.RequiresCapability {
+				if db.GoalRequiresHighImpact(textStr) {
+					row["goal_tier"] = "high_impact"
+				} else {
+					row["goal_tier"] = "capability"
+				}
+				if cp.Gap {
+					row["capability_gap"] = true
+				}
+				if cp.Gap || cp.HighFindings > 0 || cp.MediumFindings > 0 || cp.Footholds > 0 || cp.Credentials > 0 {
+					row["capability_evidence"] = map[string]int{
+						"high_findings":   cp.HighFindings,
+						"medium_findings": cp.MediumFindings,
+						"footholds":       cp.Footholds,
+						"credentials":     cp.Credentials,
+					}
+				}
 			}
 		}
 		gsum = append(gsum, row)
@@ -684,11 +713,19 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 	if ids, err := t.ts.LiveIntentIDsWithoutGoal(5); err == nil && len(ids) > 0 {
 		drift["intents_without_goal_ids"] = ids
 	}
+	var highImpactGoalIDs []int64
 	if goals, err := t.ts.ListByKind(db.KindGoal, 100); err == nil {
 		goalIDs := make([]int64, 0, len(goals))
 		for _, g := range goals {
 			if g != nil && g.State == "open" {
 				goalIDs = append(goalIDs, g.ID)
+				var gp struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(g.Payload, &gp)
+				if db.GoalRequiresHighImpact(gp.Text) {
+					highImpactGoalIDs = append(highImpactGoalIDs, g.ID)
+				}
 			}
 		}
 		if stats, derr := t.ts.GoalDriftFor(goalIDs); derr == nil {
@@ -712,6 +749,39 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 			}
 			if len(gaps) > 0 {
 				drift["goal_gaps"] = gaps
+			}
+		}
+	}
+	if len(highImpactGoalIDs) > 0 {
+		caps, cerr := t.ts.GoalCapabilityProgress(highImpactGoalIDs)
+		aligns, aerr := t.ts.GoalIntentAlignmentStats(highImpactGoalIDs)
+		if cerr == nil && aerr == nil {
+			skews := make([]map[string]any, 0, len(highImpactGoalIDs))
+			for _, gid := range highImpactGoalIDs {
+				cp := caps[gid]
+				al := aligns[gid]
+				if !cp.Gap || al.PeripheralLive < 2 {
+					continue
+				}
+				if al.PeripheralLive <= al.AlignedLive && al.PeripheralLive*2 < al.LiveTotal {
+					continue
+				}
+				row := map[string]any{
+					"goal_id":         gid,
+					"live_total":      al.LiveTotal,
+					"aligned_live":    al.AlignedLive,
+					"peripheral_live": al.PeripheralLive,
+				}
+				if len(al.PeripheralIntentIDs) > 0 {
+					row["peripheral_intent_ids"] = al.PeripheralIntentIDs
+				}
+				if len(al.PeripheralRoutes) > 0 {
+					row["peripheral_routes"] = al.PeripheralRoutes
+				}
+				skews = append(skews, row)
+			}
+			if len(skews) > 0 {
+				drift["high_impact_goal_queue_skew"] = skews
 			}
 		}
 	}
@@ -826,6 +896,9 @@ func (t *ToolSet) populateDriftSignals(out map[string]any) {
 		if (cveStats.CVETotal >= 2 && cveStats.Total > 0 && float64(cveStats.CVETotal)/float64(cveStats.Total) >= 0.4) ||
 			(cveStats.CVELive >= 2 && cveStats.NonCVELive == 0) {
 			review = append(review, "当前较多探索集中在已知 CVE/组件指纹核验，请结合当前未达成目标自主判断是否需要同步推进目标自身真实攻击面实测")
+		}
+		if skews, ok := drift["high_impact_goal_queue_skew"].([]map[string]any); ok && len(skews) > 0 {
+			review = append(review, "高权限/控制权目标尚无高危漏洞、据点或有效凭据突破，但活跃队列中较多为非升级外围探测（如泛 IDOR/普通数据访问）；建议复核并将非升级支线降权或 park，把主力并发聚焦到可直接通向权限/凭据/代码执行的路径（若某越权直指管理员凭据/接管跳板请保留）")
 		}
 		if len(review) > 0 {
 			drift["review_suggested"] = review

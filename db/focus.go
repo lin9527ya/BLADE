@@ -780,6 +780,12 @@ type IntentDispatchSignals struct {
 	// GoalStale marks intents linked to an open goal that has no proves edge and
 	// is older than goalStaleAfter.
 	GoalStale map[int64]bool
+	// HighImpactPeripheral marks intents linked to an open high-impact goal
+	// (RCE/privilege/control/foothold) with an open capability gap whose own
+	// payload targets a non-escalating peripheral/lateral probe (e.g., generic
+	// horizontal IDOR without admin/credential/takeover path). They receive a
+	// soft same-tier score penalty (-50) and do not receive +100 GoalGap.
+	HighImpactPeripheral map[int64]bool
 	// GoalGapCount is the number of open goals with no open/running linked intent.
 	// It is a planner-visible liveness count; it includes zero-branch and
 	// waiting-only goals that the scheduler cannot fill by itself.
@@ -799,14 +805,15 @@ const goalNoYieldAfter = 15 * time.Minute // shared with starvingOpenGoalStates 
 // IntentDispatchSignals computes lineage momentum and active concurrency signals for ids.
 func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]string) (IntentDispatchSignals, error) {
 	sig := IntentDispatchSignals{
-		AncestryBonus:      map[int64]float64{},
-		RouteMomentum:      map[string]float64{},
-		RunningByRoute:     map[string]int{},
-		GoalOpen:           map[int64]bool{},
-		GoalDemand:         map[int64]bool{},
-		GoalStale:          map[int64]bool{},
-		DriftedUnlinked:    map[int64]bool{},
-		GoalLinkUnverified: map[int64]bool{},
+		AncestryBonus:        map[int64]float64{},
+		RouteMomentum:        map[string]float64{},
+		RunningByRoute:       map[string]int{},
+		GoalOpen:             map[int64]bool{},
+		GoalDemand:           map[int64]bool{},
+		GoalStale:            map[int64]bool{},
+		DriftedUnlinked:      map[int64]bool{},
+		GoalLinkUnverified:   map[int64]bool{},
+		HighImpactPeripheral: map[int64]bool{},
 	}
 	if len(ids) == 0 {
 		return sig, nil
@@ -815,17 +822,20 @@ func (s *ExplorationStore) IntentDispatchSignals(ids []int64, routes map[int64]s
 	// the goal per candidate so we can attach the gap/stale demand below.
 	goalOf := map[int64]int64{}
 	goalCreated := map[int64]time.Time{}
+	intentPayload := map[int64][]byte{}
 	if grows, gerr := s.db.Query(`SELECT e.dst_id, g.id, g.state, g.created_at,
-  COALESCE((SELECT i.payload->>'goal_link_verified' FROM exploration_nodes i WHERE i.id=e.dst_id), '')
+  COALESCE(i.payload->>'goal_link_verified', ''), i.payload
 FROM exploration_edges e
 JOIN exploration_nodes g ON g.id=e.src_id AND g.exploration_id=e.exploration_id AND g.kind='goal'
+JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
 WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
   AND g.state='open' AND NOT `+goalBlockedSQL+``, s.expID, ids); gerr == nil {
 		for grows.Next() {
 			var dst, gid int64
 			var state, linkVerified string
 			var createdAt time.Time
-			if grows.Scan(&dst, &gid, &state, &createdAt, &linkVerified) == nil && state == "open" {
+			var rawPayload []byte
+			if grows.Scan(&dst, &gid, &state, &createdAt, &linkVerified, &rawPayload) == nil && state == "open" {
 				// goal_link_verified=false means the host could not trace this
 				// intent to the goal's branch. It loses every goal-derived
 				// signal (soft +40, tier shift, stale/demand bonus) — a bare
@@ -837,6 +847,7 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
 				sig.GoalOpen[dst] = true
 				goalOf[dst] = gid
 				goalCreated[gid] = createdAt
+				intentPayload[dst] = append([]byte(nil), rawPayload...)
 			}
 		}
 		_ = grows.Close()
@@ -854,8 +865,22 @@ WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.dst_id=ANY($2::bigint[])
 	}
 	if len(goalOf) > 0 {
 		gids := make([]int64, 0, len(goalCreated))
+		highImpactGIDs := make([]int64, 0, len(goalCreated))
 		for gid := range goalCreated {
 			gids = append(gids, gid)
+			if st, ok := starveByID[gid]; ok && GoalRequiresHighImpact(st.Text) {
+				highImpactGIDs = append(highImpactGIDs, gid)
+			}
+		}
+		highImpactGap := map[int64]bool{}
+		if len(highImpactGIDs) > 0 {
+			if caps, cerr := s.GoalCapabilityProgress(highImpactGIDs); cerr == nil {
+				for gid, cp := range caps {
+					if cp.Gap {
+						highImpactGap[gid] = true
+					}
+				}
+			}
 		}
 		evidence := map[int64]int{}
 		if evRows, qerr := s.db.Query(`SELECT dst_id, COUNT(*) FROM exploration_edges
@@ -871,6 +896,10 @@ GROUP BY dst_id`, s.expID, gids); qerr == nil {
 			_ = evRows.Close()
 		}
 		for intentID, gid := range goalOf {
+			isPeripheral := highImpactGap[gid] && IntentIsPeripheralForHighImpactGoal(intentPayload[intentID])
+			if isPeripheral {
+				sig.HighImpactPeripheral[intentID] = true
+			}
 			if evidence[gid] == 0 && !goalCreated[gid].IsZero() && time.Since(goalCreated[gid]) >= goalStaleAfter {
 				sig.GoalStale[intentID] = true
 			}
@@ -878,9 +907,12 @@ GROUP BY dst_id`, s.expID, gids); qerr == nil {
 			if !ok || !st.Starving {
 				continue
 			}
-			// Every verified intent linked to a starving goal gets GoalDemand
-			// without requiring a fixed produces enum so creative divergent
-			// hypotheses are never starved.
+			// Non-escalating peripheral probes on a high-impact goal with an open
+			// capability gap do not receive the +100 GoalGap turbo boost; keep
+			// that boost for privilege/execution/escalation branches.
+			if isPeripheral {
+				continue
+			}
 			sig.GoalDemand[intentID] = true
 		}
 	}

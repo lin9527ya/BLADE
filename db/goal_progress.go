@@ -420,21 +420,211 @@ WHERE n.state <> 'deleted'`, s.expID, goalIDs)
 	return out, nil
 }
 
+// highImpactProducesTokens marks contract.produces values that directly target
+// execution, privilege, foothold, or credential acquisition.
+var highImpactProducesTokens = map[string]bool{
+	"capability": true, "rce": true, "foothold": true, "credential": true,
+	"shell": true, "webshell": true, "privesc": true, "privilege": true,
+	"privilege_escalation": true, "command_execution": true, "code_execution": true,
+	"admin": true, "takeover": true, "auth_bypass": true,
+}
+
+var peripheralProducesTokens = map[string]bool{
+	"authz": true, "idor": true, "disclosure": true, "sensitive_data": true,
+}
+
+var highImpactIntentEscalationTerms = []string{
+	"rce", "cmdi", "command_exec", "command exec", "code_exec", "code exec",
+	"命令执行", "代码执行", "getshell", "webshell", "reverse shell", "反弹shell", "反弹 shell", "shell",
+	"upload", "文件上传", "上传", "deserial", "反序列化", "ssti", "模板注入", "xxe", "ssrf",
+	"sqli", "sql注入", "sql 注入", "privesc", "privilege", "提权", "root",
+	"admin", "管理员", "后台", "takeover", "接管", "auth_bypass", "auth bypass",
+	"认证绕过", "登录绕过", "鉴权绕过", "credential", "凭据", "密码", "password",
+	"reset token", "reset_token", "重置密码", "密码重置", "api key", "apikey", "api_key",
+	"secret", "jwt", "session hijack", "会话劫持", "劫持", "foothold", "立足点",
+	"domain admin", "域控", "lfi", "arbitrary file read", "任意文件读", "文件包含",
+	"ssh", "kube", "docker", "metadata", "元数据", "imds", "oauth", "sso",
+	"提权跳板", "权限提升", "权限获取", "获取权限",
+}
+
+var peripheralNonEscalatingTerms = []string{
+	"idor", "bola", "bfla", "横向越权", "水平越权", "越权查看", "越权读取", "越权访问",
+	"越权修改", "越权删除", "越权操作", "订单越权", "用户资料越权", "跨用户", "遍历他人", "水平权限",
+	"xss", "csrf", "cors", "clickjack", "点击劫持", "安全头", "security header",
+	"info_disclosure", "普通信息泄露", "敏感信息泄露",
+}
+
+// IntentIsPeripheralForHighImpactGoal is the SSOT classifier deciding whether
+// an intent targets a non-escalating peripheral/lateral probe (e.g., generic
+// horizontal IDOR / user-data exposure / XSS / CORS / header audit) while the
+// parent goal demands privilege / RCE / control / foothold impact.
+//
+// Escalation stepping-stones (e.g., an IDOR aimed at leaking an admin token,
+// password reset token, API key, or taking over an admin panel) ALWAYS return
+// false so legitimate chained paths are never downgraded or flagged as drift.
+func IntentIsPeripheralForHighImpactGoal(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	var p struct {
+		Summary    string   `json:"summary"`
+		Hypothesis string   `json:"hypothesis"`
+		Route      string   `json:"route"`
+		RiskArea   string   `json:"risk_area"`
+		Mechanism  string   `json:"mechanism"`
+		Acceptance string   `json:"acceptance"`
+		Produces   []string `json:"produces"`
+		Contract   struct {
+			Route      string   `json:"route"`
+			Mechanism  string   `json:"mechanism"`
+			Acceptance string   `json:"acceptance"`
+			Produces   []string `json:"produces"`
+		} `json:"contract"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return false
+	}
+	produces := append([]string(nil), p.Produces...)
+	produces = append(produces, p.Contract.Produces...)
+	for _, tok := range produces {
+		if highImpactProducesTokens[strings.ToLower(strings.TrimSpace(tok))] {
+			return false
+		}
+	}
+	combined := strings.ToLower(strings.Join([]string{
+		p.Summary, p.Hypothesis, p.Route, p.RiskArea, p.Mechanism, p.Acceptance,
+		p.Contract.Route, p.Contract.Mechanism, p.Contract.Acceptance,
+	}, " "))
+	for _, term := range highImpactIntentEscalationTerms {
+		if strings.Contains(combined, term) {
+			return false
+		}
+	}
+	for _, term := range peripheralNonEscalatingTerms {
+		if strings.Contains(combined, term) {
+			return true
+		}
+	}
+	if len(produces) > 0 {
+		allPeripheral := true
+		for _, tok := range produces {
+			v := strings.ToLower(strings.TrimSpace(tok))
+			if v == "" {
+				continue
+			}
+			if !peripheralProducesTokens[v] {
+				allPeripheral = false
+				break
+			}
+		}
+		if allPeripheral {
+			return true
+		}
+	}
+	return false
+}
+
+// GoalIntentAlignment summarizes how a high-impact goal's live (open/running)
+// intents split between privilege/escalation-aligned work and non-escalating
+// peripheral probes (e.g., generic horizontal IDOR).
+type GoalIntentAlignment struct {
+	GoalID              int64    `json:"goal_id"`
+	LiveTotal           int      `json:"live_total"`
+	AlignedLive         int      `json:"aligned_live"`
+	PeripheralLive      int      `json:"peripheral_live"`
+	PeripheralIntentIDs []int64  `json:"peripheral_intent_ids,omitempty"`
+	PeripheralRoutes    []string `json:"peripheral_routes,omitempty"`
+}
+
+// GoalIntentAlignmentStats computes live-queue alignment breakdown for open
+// goals. Pure read-only telemetry; never modifies or rejects intents.
+func (s *ExplorationStore) GoalIntentAlignmentStats(goalIDs []int64) (map[int64]GoalIntentAlignment, error) {
+	out := make(map[int64]GoalIntentAlignment, len(goalIDs))
+	if s == nil || s.db == nil || len(goalIDs) == 0 {
+		return out, nil
+	}
+	for _, gid := range goalIDs {
+		if gid > 0 {
+			out[gid] = GoalIntentAlignment{GoalID: gid}
+		}
+	}
+	rows, err := s.db.Query(`SELECT e.src_id, i.id, i.payload
+FROM exploration_edges e
+JOIN exploration_nodes i ON i.id=e.dst_id AND i.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
+  AND i.kind='intent' AND i.state IN ('open','running')
+ORDER BY i.id ASC`, s.expID, goalIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	routeSeen := map[int64]map[string]bool{}
+	for rows.Next() {
+		var gid, iid int64
+		var raw []byte
+		if err := rows.Scan(&gid, &iid, &raw); err != nil {
+			return nil, err
+		}
+		st := out[gid]
+		st.GoalID = gid
+		st.LiveTotal++
+		if IntentIsPeripheralForHighImpactGoal(raw) {
+			st.PeripheralLive++
+			if len(st.PeripheralIntentIDs) < 6 {
+				st.PeripheralIntentIDs = append(st.PeripheralIntentIDs, iid)
+			}
+			var rp struct {
+				Route    string `json:"route"`
+				RiskArea string `json:"risk_area"`
+				Contract struct {
+					Route string `json:"route"`
+				} `json:"contract"`
+			}
+			_ = json.Unmarshal(raw, &rp)
+			r := NormalizeRouteKey(rp.Contract.Route)
+			if r == "" {
+				r = NormalizeRouteKey(rp.Route)
+			}
+			if r == "" {
+				r = NormalizeRouteKey(rp.RiskArea)
+			}
+			if r != "" {
+				if routeSeen[gid] == nil {
+					routeSeen[gid] = map[string]bool{}
+				}
+				if !routeSeen[gid][r] && len(st.PeripheralRoutes) < 4 {
+					routeSeen[gid][r] = true
+					st.PeripheralRoutes = append(st.PeripheralRoutes, r)
+				}
+			}
+		} else {
+			st.AlignedLive++
+		}
+		out[gid] = st
+	}
+	return out, rows.Err()
+}
+
 // DriftCorrectionGoal is one capability goal that keeps producing the wrong kind
 // of evidence: info/surface facts or medium findings instead of access,
-// credentials, a foothold or a high/critical confirmed finding.
+// credentials, a foothold or a high/critical confirmed finding, or whose live
+// queue is heavily skewed toward non-escalating peripheral probes.
 type DriftCorrectionGoal struct {
-	GoalID          int64
-	Text            string
-	InfoFacts       int
-	ClueFacts       int
-	HighFindings    int
-	MediumFindings  int
-	Footholds       int
-	Credentials     int
-	LastEvidenceAge int // minutes, -1 = no proves edge yet
-	DirectNoYield   int
-	Reasons         []string
+	GoalID              int64
+	Text                string
+	HighImpact          bool
+	InfoFacts           int
+	ClueFacts           int
+	HighFindings        int
+	MediumFindings      int
+	Footholds           int
+	Credentials         int
+	LastEvidenceAge     int // minutes, -1 = no proves edge yet
+	DirectNoYield       int
+	LiveTotal           int
+	PeripheralLive      int
+	PeripheralIntentIDs []int64
+	Reasons             []string
 }
 
 // DriftCorrectionAssessment is the read-only input for the active goal-drift
@@ -451,8 +641,10 @@ type DriftCorrectionAssessment struct {
 }
 
 // DriftCorrectionFor identifies capability goals whose live branches keep
-// producing info/surface facts or medium findings, plus task-wide off-goal yield
-// skew. It never mutates the graph and never changes proof/scheduling semantics.
+// producing info/surface facts or medium findings, high-impact goals whose live
+// queues are skewed toward non-escalating peripheral probes (e.g., generic IDOR),
+// plus task-wide off-goal yield skew. It never mutates the graph and never
+// changes proof/scheduling semantics.
 func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessment, error) {
 	var out DriftCorrectionAssessment
 	if s == nil || s.db == nil {
@@ -466,6 +658,8 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 		return out, err
 	}
 	ids := make([]int64, 0, len(nodes))
+	highImpactIDs := make([]int64, 0, len(nodes))
+	highImpactSet := make(map[int64]bool, len(nodes))
 	text := make(map[int64]string, len(nodes))
 	created := make(map[int64]time.Time, len(nodes))
 	for _, n := range nodes {
@@ -477,8 +671,13 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 		}
 		_ = json.Unmarshal(n.Payload, &payload)
 		ids = append(ids, n.ID)
-		text[n.ID] = strings.TrimSpace(payload.Text)
+		t := strings.TrimSpace(payload.Text)
+		text[n.ID] = t
 		created[n.ID] = n.CreatedAt
+		if GoalRequiresHighImpact(t) {
+			highImpactIDs = append(highImpactIDs, n.ID)
+			highImpactSet[n.ID] = true
+		}
 	}
 	if len(ids) == 0 {
 		return out, nil
@@ -490,6 +689,12 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 	drifts, err := s.GoalDriftFor(ids)
 	if err != nil {
 		return out, err
+	}
+	alignments := map[int64]GoalIntentAlignment{}
+	if len(highImpactIDs) > 0 {
+		if al, aerr := s.GoalIntentAlignmentStats(highImpactIDs); aerr == nil {
+			alignments = al
+		}
 	}
 	const (
 		minGoalAge      = 5 * time.Minute
@@ -506,23 +711,31 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 			continue
 		}
 		age := now.Sub(created[id])
-		if age < minGoalAge {
+		isHighImpact := highImpactSet[id]
+		align := alignments[id]
+		queueSkew := isHighImpact && align.PeripheralLive >= 3 && align.PeripheralLive*2 > align.LiveTotal
+		if age < minGoalAge && !queueSkew {
 			continue
 		}
 		// A goal with no live branch and no wrong-type evidence is starvation's
 		// job (goal_gap), not this corrector's.
-		if d.NoLive && cp.InfoFacts == 0 && cp.MediumFindings == 0 {
+		if d.NoLive && cp.InfoFacts == 0 && cp.MediumFindings == 0 && !queueSkew {
 			continue
 		}
-		reasons := make([]string, 0, 4)
-		if cp.InfoFacts > 0 || cp.ClueFacts > 0 {
-			reasons = append(reasons, "info_only")
+		reasons := make([]string, 0, 5)
+		if queueSkew {
+			reasons = append(reasons, "queue_alignment_skew")
 		}
-		if cp.MediumFindings > 0 && cp.HighFindings == 0 {
-			reasons = append(reasons, "medium_only")
-		}
-		if d.NoLive || d.DirectNoYield > 0 {
-			reasons = append(reasons, "no_live_progress")
+		if age >= minGoalAge {
+			if cp.InfoFacts > 0 || cp.ClueFacts > 0 {
+				reasons = append(reasons, "info_only")
+			}
+			if cp.MediumFindings > 0 && cp.HighFindings == 0 {
+				reasons = append(reasons, "medium_only")
+			}
+			if d.NoLive || d.DirectNoYield > 0 {
+				reasons = append(reasons, "no_live_progress")
+			}
 		}
 		evidenceAge := d.LastEvidenceAgeMinutes
 		if evidenceAge < 0 {
@@ -536,17 +749,21 @@ func (s *ExplorationStore) DriftCorrectionFor(limit int) (DriftCorrectionAssessm
 		}
 		sort.Strings(reasons)
 		out.Goals = append(out.Goals, DriftCorrectionGoal{
-			GoalID:          id,
-			Text:            text[id],
-			InfoFacts:       cp.InfoFacts,
-			ClueFacts:       cp.ClueFacts,
-			HighFindings:    cp.HighFindings,
-			MediumFindings:  cp.MediumFindings,
-			Footholds:       cp.Footholds,
-			Credentials:     cp.Credentials,
-			LastEvidenceAge: evidenceAge,
-			DirectNoYield:   d.DirectNoYield,
-			Reasons:         reasons,
+			GoalID:              id,
+			Text:                text[id],
+			HighImpact:          isHighImpact,
+			InfoFacts:           cp.InfoFacts,
+			ClueFacts:           cp.ClueFacts,
+			HighFindings:        cp.HighFindings,
+			MediumFindings:      cp.MediumFindings,
+			Footholds:           cp.Footholds,
+			Credentials:         cp.Credentials,
+			LastEvidenceAge:     evidenceAge,
+			DirectNoYield:       d.DirectNoYield,
+			LiveTotal:           align.LiveTotal,
+			PeripheralLive:      align.PeripheralLive,
+			PeripheralIntentIDs: align.PeripheralIntentIDs,
+			Reasons:             reasons,
 		})
 		if len(out.Goals) >= limit {
 			break
