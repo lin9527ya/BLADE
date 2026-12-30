@@ -61,17 +61,14 @@ func TestDomainToolCoercesNumericStringIDsWithoutChangingSchema(t *testing.T) {
 		}
 	}
 
-	// Non-numeric strings and missing required fields must still be rejected.
-	for _, bad := range []string{
-		`{"intent_id":"abc","message":"pivot"}`,
-		`{"intent_id":"18863"}`,
-	} {
-		res, err := dec.Call(context.Background(), json.RawMessage(bad), nil)
-		if err != nil {
-			t.Fatalf("unexpected error return: %v", err)
-		}
-		if !res.IsError || !strings.Contains(res.Flatten(), "invalid tool input") {
-			t.Fatalf("expected invalid tool input for %s, got isErr=%v text=%q", bad, res.IsError, res.Flatten())
-		}
+	// Non-numeric strings for integer fields must still be rejected as invalid input.
+	// Missing-required handling stays with each tool handler (legacy callers and
+	// tool-specific error messages depend on it and are covered elsewhere).
+	res, err := dec.Call(context.Background(), json.RawMessage(`{"intent_id":"abc","message":"pivot"}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error return: %v", err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "invalid tool input") {
+		t.Fatalf("expected invalid tool input for non-numeric id, got isErr=%v text=%q", res.IsError, res.Flatten())
 	}
 }
