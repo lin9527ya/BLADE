@@ -4,9 +4,17 @@
 
 ## [0.9.56] - 2026-12-30
 
+### 目标通用化、调度放宽与工具入参兼容
+
+- **移除已知 CVE 专属调度限制**：删除 `server/engine.go` 的 `cveDispatchCap` / `combinedAuxDispatchCap` 与 `known_cve_cap` 等待原因，`server/exploration_tracking_api.go` 不再按关键词限制已知 CVE 并发；探索调度保留 fail-open 的自动验证配额，不对特定漏洞类别设置额外硬上限。
+- **目标导向的自主探索提示词**：调整 `agent/planner.go`、`agent/worker.go`、`agent/blackboard_projection.go`、`agent/cvetools.go` 的文案，去除“至少一半并发投向目标自身实测 / 已知 CVE 仅少量旁路”等硬编码策略，改由当前未达成目标、验收标准与实测事实自主权衡；`liveGoalAnchor` 在热会话目标锚点中补充展示验收条件；`drift.review_suggested` 仅保留目标中立的客观观察，不再指定固定漏洞类别推进。
+- **黑板信号与被动知识源降噪**：`agent/blackboard_focus.go` / `db/fact_salience.go` 将 `ks:traffic_diff` 与 `traffic_diff_lead` 同 CVE 被动线索一致降权；`server/ks_traffic_diff.go` 上限调整为 4 且不再注入 SystemHint；deepen 聚焦下广度保留槽由 2 收紧为 1，使显式聚焦更集中。
+- **工具入参兼容性与校验边界**：`agent/tools.go` 对 schema 为 `integer` 的参数接受数字字符串及 `#` 前缀（含数组元素），对外 schema 仍保持 `integer` 以稳定缓存；无效数字字符串返回 `invalid tool input`，缺失必填字段与旧调用的宽松语义仍由各工具 handler 校验；`DecorateTool` / `meteredTool` 透传 `RawInput` 能力。
+- **CI 与测试对齐**：补齐工具入参 coercion、目标锚点验收条件与被动知识源测试，修复相应提示词契约测试，恢复 `go test -race` 工作流通过。
+
 ### Blackboard 2.0 五支柱、长程黑板补强与数据面治理
 
-- **Blackboard 2.0 五支柱优化**：升级单事务 8 跳递归 TMS 污点传播（`propagateTaintTx`）与 `RelContradicts` 双端对称级联、重算目标证明并防死锁；加固非阻塞同伴共享尾部注入（`AttachTransientTail` + 不可信数据围栏）与共享会话头域名作用域/并发安全；修复 `PrefixGuard` 数组 content 假断链告警、恢复纯调度层 fail-open 已知 CVE 并发上限与广度槽跳过冷却路线；修复异常 JSONB 布尔值查询崩溃、长任务运行时 Map 清理与通知队列上限，以及 SSE `LiveHub` 迟到订阅重放与真实 HTTP 429 门禁。
+- **Blackboard 2.0 五支柱优化**：升级单事务 8 跳递归 TMS 污点传播（`propagateTaintTx`）与 `RelContradicts` 双端对称级联、重算目标证明并防死锁；加固非阻塞同伴共享尾部注入（`AttachTransientTail` + 不可信数据围栏）与共享会话头域名作用域/并发安全；修复 `PrefixGuard` 数组 content 假断链告警、保持调度层 fail-open 并发保护与广度槽跳过冷却路线；修复异常 JSONB 布尔值查询崩溃、长任务运行时 Map 清理与通知队列上限，以及 SSE `LiveHub` 迟到订阅重放与真实 HTTP 429 门禁。
 - **长程黑板 KV 前缀隔离与死循环安全阀**：彻底隔离 Worker Turn-1 冻结前缀与 Planner 专有 `system_advisories`（`workerOverviewEpoch` 仅对人工战略提示哈希），消除系统建议击穿并发 Worker 缓存；Planner Delta 轮增量透出未过期 `delta_system_advisories`；Worker 窗口裁剪说明补回 `save_checkpoint` / `add_hypothesis` 提示；修复 `IntentYieldCount` 把 observer 自写 `dead_end` 误判为 Worker 新产出的自重置 Bug；新增极端机械死循环（`15/12` + 已写 Dead-End + 无后台长任务/零进展）硬安全阀与可观测指标；默认开启纯客观 `low_yield_reconcile`（≥12 轮零高价值产出无损解锚），并将 `PrefixPacer` 首路预热窗口调优至 1500ms（保持 5 路并发）。
 - **黑板数据面孤儿治理与核心大文件拆分**：修复 `blackboard_flush` 延迟触发器向已删探索写回孤儿版本/事件的泄漏并新增 `AFTER DELETE ON explorations` 自动清理触发器；移除 `blackboard_events.revision` 升级全表回填改为 O(1) 元数据加列，并以基于主键的递归索引跳跃扫描实现千万级表秒级孤儿清理（`PurgeOrphanBlackboardState` 接入存储清理）；清理已解绑的 `drift_correction` 引擎死代码，并将 `agent/tools.go`（6,815→708 行）与 `db/exploration.go`（5,320→1,444 行）按领域无行为变更拆分。
 
@@ -14,7 +22,7 @@
 
 - **自主发散探索与轻量护栏**：放宽 Planner 探索阶段的硬性调度与提示约束，保留操作约束、目标优先与防循环护栏，让 Planner 在存在空闲并发和多条独立假设时自主发散；同步校准前缀节流与目标关联口径。
 - **跨 Worker 实时共享绕过技巧、会话与情报**：新增任务内同伴实时共享通道（`server/peer_technique.go`、`db/worker_scope.go` 等），`record_technique`、已获取会话/凭据与情报可即时广播给同任务其他 Worker，减少重复试错并复用已打通路径。
-- **已知 CVE fail-open 并发上限与非 CMS 测试平衡**：对已知 CVE/组件核验施加 fail-open 并发上限，同时保留非 CMS 与目标自身攻击面测试的并发槽位，避免 CVE 隧道挤占自主探索。
+- **目标导向自主探索与副线信号降噪**：探索调度不再按 CVE 关键词预设并发上限或固定目标类别比例，由 Planner 依据未达成目标、验收条件与实测事实决定广度/深度；被动流量差分等参考信号降低显著性且不再注入系统提示。
 - **精简自主内核与提示词恢复**：移除冗长提示词膨胀、未使用常量与后台偏航微操催促，恢复黑板完整且温和简化的 Planner/Worker/Pentest/独立 Agent 提示词，并保留代码持有的安全、授权、范围与写回契约。
 - **缓存前缀守卫与告警降噪**：修复 PrefixGuard 误报缓存断链、重复告警与后台偏航催促，降低无效诊断和重复打扰；补齐对应回归测试并清理 staticcheck 告警。
 
