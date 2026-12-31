@@ -150,19 +150,18 @@ func TestPlannerOpeningPromptIncludesLightweightProbeAndRCEPrimitives(t *testing
 		"极轻量只读探测",
 		"硬上限 ≤2 次",
 		"禁止在规划阶段自己跑子域枚举",
-		"反序列化/对象注入",
-		"文件上传与任意文件写",
-		"SSTI/模板注入",
-		"认证绕过→后台代码执行",
+		"双轴正交规划",
+		"高危机理假设",
+		"输入/对象解析边界",
 		"首轮派发意图前先调用 `set_goal_prerequisite`",
-		"禁止伪并行",
+		"不要伪并行",
 	} {
 		if !strings.Contains(staticDefault, want) {
 			t.Fatalf("planner default system prompt missing %q", want)
 		}
 	}
 
-	// Code-owned contract block must preserve opening probe + RCE primitives even with PromptOverride.
+	// Code-owned contract block must preserve opening probe + dual-axis hypothesis ledger even with PromptOverride.
 	prev := PromptOverride
 	PromptOverride = func(key string) (string, bool) {
 		if key == "planner" {
@@ -172,7 +171,7 @@ func TestPlannerOpeningPromptIncludesLightweightProbeAndRCEPrimitives(t *testing
 	}
 	defer func() { PromptOverride = prev }()
 	staticOverride, _ := plannerSystemParts("获取目标 RCE 权限", "/data", "/data")
-	for _, want := range []string{"极轻量只读探测", "反序列化/对象注入", "SSTI/邮件与页面模板注入"} {
+	for _, want := range []string{"极轻量只读探测", "显式入口面 × 隐式机理假设", "高危机理假设账本"} {
 		if !strings.Contains(staticOverride, want) {
 			t.Fatalf("planner code-owned contract block missing %q under PromptOverride", want)
 		}
