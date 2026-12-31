@@ -659,12 +659,12 @@ func validGoalUnlinkedReason(reason string) bool {
 
 func (t *ToolSet) addIntent() actool.CoreTool {
 	schema := obj(map[string]any{
-		"intents":              map[string]any{"type": "array", "description": "要新增的探索方向数组。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。", "items": map[string]any{"type": "object"}},
+		"intents":              map[string]any{"type": "array", "description": "要新增的探索方向数组。每个元素字段同下方顶层字段（常用仅 summary/goal_id/asset_ids/priority）；顶层填写的 goal_id / goal_unlinked_reason 会自动继承给未单独指定的元素。", "items": map[string]any{"type": "object"}},
 		"summary":              str("[单条] 一句话描述这个探索方向：在哪个具体入口（路径/主机/参数/版本）做什么 + 验证什么。重试/复核已有方向时写清这次变了什么（身份/入口/手法/版本/新证据）。"),
 		"asset_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向针对的目标资产 id（list_assets 返回的资产 id，尽量传；全局侦察可留空）。"},
 		"lead_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：接手的线索 L<fact>-<index> / 提案 P<fact>-<index>；自动附来源，不用重复填 parent_ids。原文明确匹配唯一父节点线索时会自动关联，不必为了追踪填表。"},
-		"goal_id":              idp("有未达成目标时必填：本方向服务的 open 目标 id，写入 goal --spawns--> intent；与 goal_unlinked_reason 二选一。"),
-		"goal_unlinked_reason": str("可选：当没有可服务目标或确属纯外围探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一。"),
+		"goal_id":              idp("有未达成目标时必填：本方向服务的 open 目标 id，写入 goal --spawns--> intent；与 goal_unlinked_reason 二选一（批量提交可写在顶层自动继承）。"),
+		"goal_unlinked_reason": str("可选：当没有可服务目标或确属纯外围探索时必填，exploration|no_open_goal|seed|human_direct|cleanup；与 goal_id 二选一（批量提交可写在顶层自动继承）。"),
 		"goal_unlinked_note":   str("可选：说明该方向为什么暂不服务目标（审计用）。"),
 		"parent_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：驱动本方向的事实/发现/据点/凭据/AD对象/云对象节点 id；顶层全新方向留空，会自动挂到任务起点。否定/已忽略事实默认不能作父节点。"},
 		"verification":         boolp("可选：true 表示这是对旧否定/已忽略结论的复核实验（只有此时允许把 negative/dismissed 事实作为父节点）；应同时用 hypothesis/stop_condition 写清本次要验证的条件变化。"),
@@ -697,6 +697,31 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			items := a.Intents
 			if !batch {
 				items = []intentItem{a.intentItem}
+			} else {
+				// 批量提交时允许在顶层统一传 goal_id / goal_unlinked_reason / priority，
+				// 自动继承给未单独指定的子项，避免模型因顶层写 goal_id 反复校验报错。
+				topGoal := strings.TrimSpace(string(a.GoalID))
+				hasTopGoal := topGoal != "" && topGoal != "null"
+				topUnlinked := strings.TrimSpace(a.GoalUnlinkedReason)
+				topUnlinkedNote := strings.TrimSpace(a.GoalUnlinkedNote)
+				for i := range items {
+					itGoal := strings.TrimSpace(string(items[i].GoalID))
+					hasItGoal := itGoal != "" && itGoal != "null"
+					hasItUnlinked := strings.TrimSpace(items[i].GoalUnlinkedReason) != ""
+					if !hasItGoal && !hasItUnlinked {
+						if hasTopGoal {
+							items[i].GoalID = a.GoalID
+						} else if topUnlinked != "" {
+							items[i].GoalUnlinkedReason = topUnlinked
+							if strings.TrimSpace(items[i].GoalUnlinkedNote) == "" && topUnlinkedNote != "" {
+								items[i].GoalUnlinkedNote = topUnlinkedNote
+							}
+						}
+					}
+					if items[i].Priority == 0 && a.Priority > 0 {
+						items[i].Priority = a.Priority
+					}
+				}
 			}
 			claimable := -1
 			breadthDeficit := 0

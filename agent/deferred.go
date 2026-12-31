@@ -39,6 +39,9 @@ var plannerDeferredTools = []string{
 	"accept_artifact_risk",
 	"accept_footprint_risk",
 	"set_hypothesis_state",
+	"add_hypothesis",
+	"list_footprints",
+	"link_intent_source",
 }
 
 // mergeDeferred 把内置 deferred 工具并入本轮 DeferredInfo：既要藏 schema、列进

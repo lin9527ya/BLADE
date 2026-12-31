@@ -805,9 +805,9 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// record_playbook 归 playbook agent；record_playbook_feedback 保留在规划层，
 		// 但真正执行打法后的结果仍由 worker 回报（规划者只回报它实际核对过的结果）。
 		t.lookupPlaybooks(), t.recordPlaybookFeedback(), t.lookupCVEs(),
-		// SRC 领域工具（只组命令/落脚本，规划层可用；真正执行仍由 worker/Bash 完成）。
-		t.httpProbe(), t.jsAudit(), t.authRequest(), t.pocScaffold(),
-		t.diffResponses(), t.apiContractTool(),
+		// SRC 领域脚本工具（http_probe / js_audit / auth_request / poc_scaffold /
+		// diff_responses / api_contract）归 WorkerTools / MainAgentTools，不挂入规划层，
+		// 降低 Planner 工具面认知负担；开局极轻量只读探测直接用 Bash / WebFetch 即可。
 		// 移动设备只读态检测 / 证据校验（未绑定设备或非移动任务时由 server/assembly.go 剔除）。
 		t.mobileDeviceStatus(), t.mobileEvidenceCheck(),
 		// record_playbook 只作工具目录保留（defaultUnbound）：默认绑在 playbook agent，
