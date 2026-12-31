@@ -150,6 +150,7 @@ func TestPlannerOpeningPromptIncludesLightweightProbeAndRCEPrimitives(t *testing
 		"极轻量只读探测",
 		"硬上限 ≤2 次",
 		"禁止在规划阶段自己跑子域枚举",
+		"目标因果剪枝与单意图聚焦",
 		"双轴正交规划",
 		"高危机理假设",
 		"输入/对象解析边界",
@@ -161,7 +162,7 @@ func TestPlannerOpeningPromptIncludesLightweightProbeAndRCEPrimitives(t *testing
 		}
 	}
 
-	// Code-owned contract block must preserve opening probe + dual-axis hypothesis ledger even with PromptOverride.
+	// Code-owned contract block must preserve opening probe + dual-axis hypothesis ledger + goal-causality filter even with PromptOverride.
 	prev := PromptOverride
 	PromptOverride = func(key string) (string, bool) {
 		if key == "planner" {
@@ -171,7 +172,7 @@ func TestPlannerOpeningPromptIncludesLightweightProbeAndRCEPrimitives(t *testing
 	}
 	defer func() { PromptOverride = prev }()
 	staticOverride, _ := plannerSystemParts("获取目标 RCE 权限", "/data", "/data")
-	for _, want := range []string{"极轻量只读探测", "显式入口面 × 隐式机理假设", "高危机理假设账本"} {
+	for _, want := range []string{"极轻量只读探测", "显式入口面 × 隐式机理假设", "高危机理假设账本", "明确因果链"} {
 		if !strings.Contains(staticOverride, want) {
 			t.Fatalf("planner code-owned contract block missing %q under PromptOverride", want)
 		}
