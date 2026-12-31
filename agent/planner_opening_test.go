@@ -86,15 +86,76 @@ func TestAddIntentBatchInheritsTopLevelGoalAndPriority(t *testing.T) {
 	}
 }
 
+func TestAddIntentAcceptsSingularIntentAliasWithTopLevelDefaults(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	goal, err := ts.AddGoal(map[string]any{"text": "获取目标服务器命令执行权限", "vulnclass": "RCE"}, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{
+		"goal_id": %d,
+		"priority": 7,
+		"intent": {
+			"summary": "审计目标第三方上传模块与自定义接口的权限与文件写入缺陷"
+		}
+	}`, goal)
+	out := callTool(t, tools.PlannerTools(), "add_intent", raw)
+	if !strings.HasPrefix(out, "intent created: ") {
+		t.Fatalf("singular intent alias failed: %s", out)
+	}
+	id := lootNodeID(t, out)
+	n, err := ts.GetNode(id)
+	if err != nil || n == nil {
+		t.Fatalf("get node: %v", err)
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(n.Payload, &payload)
+	if int64(payload["goal_id"].(float64)) != goal {
+		t.Fatalf("goal_id=%v want %d", payload["goal_id"], goal)
+	}
+	if n.Priority != 7 {
+		t.Fatalf("priority=%d want 7", n.Priority)
+	}
+}
+
+func TestPlannerAndWorkerStopLossAndAntiAnchoringGuidance(t *testing.T) {
+	plannerBody := PlannerPromptBody()
+	for _, want := range []string{
+		"避免越俎代庖与历史打法卡锚定",
+		"在跑意图巡检与空转止损",
+		"独立资产拓展路线",
+		"steer_work",
+		"kill_work",
+	} {
+		if !strings.Contains(plannerBody, want) {
+			t.Fatalf("planner prompt missing %q", want)
+		}
+	}
+	workerBody := WorkerPromptBody()
+	for _, want := range []string{
+		"防死磕止损",
+		"释放槽位",
+		"尽快收尾交棒",
+		"不必起手空查",
+	} {
+		if !strings.Contains(workerBody, want) {
+			t.Fatalf("worker prompt missing %q", want)
+		}
+	}
+}
+
 func TestPlannerOpeningPromptIncludesLightweightProbeAndRCEPrimitives(t *testing.T) {
 	staticDefault, _ := plannerSystemParts("获取目标 RCE 权限", "/data", "/data")
 	for _, want := range []string{
 		"极轻量只读探测",
-		"最多探 ≤3 次",
+		"硬上限 ≤2 次",
+		"禁止在规划阶段自己跑子域枚举",
 		"反序列化/对象注入",
 		"文件上传与任意文件写",
-		"SSTI/邮件与页面模板注入",
+		"SSTI/模板注入",
 		"认证绕过→后台代码执行",
+		"首轮派发意图前先调用 `set_goal_prerequisite`",
+		"禁止伪并行",
 	} {
 		if !strings.Contains(staticDefault, want) {
 			t.Fatalf("planner default system prompt missing %q", want)

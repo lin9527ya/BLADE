@@ -690,13 +690,38 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Intents []intentItem `json:"intents"`
+				Intent  *intentItem  `json:"intent"`
 				intentItem
 			}
 			_ = json.Unmarshal(in, &a)
 			batch := len(a.Intents) > 0
 			items := a.Intents
 			if !batch {
-				items = []intentItem{a.intentItem}
+				single := a.intentItem
+				if a.Intent != nil && strings.TrimSpace(single.Summary) == "" {
+					single = *a.Intent
+					topGoal := strings.TrimSpace(string(a.GoalID))
+					hasTopGoal := topGoal != "" && topGoal != "null"
+					itGoal := strings.TrimSpace(string(single.GoalID))
+					hasItGoal := itGoal != "" && itGoal != "null"
+					if !hasItGoal && strings.TrimSpace(single.GoalUnlinkedReason) == "" {
+						if hasTopGoal {
+							single.GoalID = a.GoalID
+						} else if topUnlinked := strings.TrimSpace(a.GoalUnlinkedReason); topUnlinked != "" {
+							single.GoalUnlinkedReason = topUnlinked
+							if strings.TrimSpace(single.GoalUnlinkedNote) == "" {
+								single.GoalUnlinkedNote = strings.TrimSpace(a.GoalUnlinkedNote)
+							}
+						}
+					}
+					if len(single.AssetIDs) == 0 && len(a.AssetIDs) > 0 {
+						single.AssetIDs = a.AssetIDs
+					}
+					if single.Priority == 0 && a.Priority > 0 {
+						single.Priority = a.Priority
+					}
+				}
+				items = []intentItem{single}
 			} else {
 				// 批量提交时允许在顶层统一传 goal_id / goal_unlinked_reason / priority，
 				// 自动继承给未单独指定的子项，避免模型因顶层写 goal_id 反复校验报错。
