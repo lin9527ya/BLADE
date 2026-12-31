@@ -32,16 +32,11 @@ import (
 // （SearchExtraTools 自 11-26 起零调用）——等于把纠偏能力藏了起来，逼模型改用
 // "重派一条新意图"来绕开问题。
 var plannerDeferredTools = []string{
-	// 仅把低频收官/簿记工具放入 deferred；探索、回溯、证据核对、就地纠偏以及
-	// 解除图依赖/卡死工具（set_dependency_mode / drop_dependency / reopen_intent）
-	// 保持一等可见，避免依赖生产零调用的 SearchExtraTools。
-	"record_playbook_feedback",
-	"accept_artifact_risk",
-	"accept_footprint_risk",
-	"set_hypothesis_state",
-	"add_hypothesis",
-	"list_footprints",
-	"link_intent_source",
+	// 仅把低频自救/终态工具放入 deferred，其余 ~20 个核心规划工具保持一等可见（对齐 ARTEX）。
+	"abandon_goal",
+	"set_dependency_mode",
+	"drop_dependency",
+	"reopen_intent",
 }
 
 // mergeDeferred 把内置 deferred 工具并入本轮 DeferredInfo：既要藏 schema、列进

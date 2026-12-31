@@ -3929,29 +3929,14 @@ func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, a
 		return
 	}
 	if kind == "fact" {
-		wake := false
 		t.trigMu.Lock()
-		// 普通事实纯粹做事件合批，不再启动 45s 定时器按时钟唤醒；等到 worker 收尾、
-		// 突破事件或队列空闲时随 drainTriggers / FlushPendingOnIdle 一次性带出。
+		// 普通事实纯粹静默合批，绝不中途唤醒 Planner；等到 worker 收尾(NotifyDone)
+		// 或突破事件(finding/foothold/credential)时随 drainTriggers 一次性带出。
 		t.pendingFactCount++
 		t.pendingFactSummary = summary
 		ref := agent.TriggerFactRef{IntentID: intentID, FactID: factID, Summary: clipTriggerSummary(summary), AssetIDs: append([]int64(nil), assetIDs...)}
 		t.pendingFactRefs = append(t.pendingFactRefs, ref)
-		if t.pendingFactCount >= lowPriorityFactBatch {
-			changed := t.flushLowPriorityLocked()
-			running := int(t.runningHint.Load())
-			claimable := int(t.claimableHint.Load())
-			workers := int(t.workerCapHint.Load())
-			if workers <= 0 {
-				workers = 4
-			}
-			pipelineBusy := claimable >= max(6, workers*2) || (running > 0 && running+claimable >= workers)
-			wake = changed && !(running > 0 && pipelineBusy)
-		}
 		t.trigMu.Unlock()
-		if wake {
-			t.Notify()
-		}
 		return
 	}
 	ev := agent.TriggerEvent{
@@ -3962,7 +3947,15 @@ func (t *Task) NotifyFact(kind string, intentID, factID int64, summary string, a
 		t.notifyImmediateTrigger(ev)
 		return
 	}
-	t.notifyMidPriorityTrigger(ev)
+	// 非突破类中间信号（普通 fact / negative_fact / lead_fact / surface_fact / proposal 等）
+	// 只静默缓存在 pendingFact 队列，随 Worker 完成(NotifyDone)或突破事件一次性带出，
+	// 不中途高频打断 Planner（对齐 ARTEX 的克制唤醒节律）。
+	t.trigMu.Lock()
+	t.pendingFactCount++
+	t.pendingFactSummary = summary
+	ref := agent.TriggerFactRef{IntentID: intentID, FactID: factID, Summary: clipTriggerSummary(summary), AssetIDs: append([]int64(nil), assetIDs...)}
+	t.pendingFactRefs = append(t.pendingFactRefs, ref)
+	t.trigMu.Unlock()
 }
 
 // NotifyRaceWon records the single race resolution event and kicks both loops:

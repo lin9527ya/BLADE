@@ -174,9 +174,7 @@ func plannerToolProfileDigestWith(extra []string) string {
 	return hex.EncodeToString(h[:])
 }
 
-var plannerServerSeedTools = []string{
-	"intel_search", "ingest_ad_data", "ingest_cloud_data", "get_finding_traffic",
-}
+var plannerServerSeedTools []string
 
 func (s *Server) reconcilePlannerToolProfile() {
 	if s == nil || s.m == nil || s.m.pg == nil {
@@ -200,7 +198,7 @@ func (s *Server) reconcilePlannerToolProfile() {
 			return
 		}
 		var missing []string
-		for _, key := range []string{"goal_board", "goal_status", "set_goal_prerequisite"} {
+		for _, key := range []string{"set_goal_prerequisite"} {
 			row, gerr := s.m.pg.GetTool(key)
 			if gerr != nil || row == nil {
 				continue

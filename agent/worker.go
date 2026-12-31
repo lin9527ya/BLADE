@@ -506,7 +506,7 @@ const workerDefaultTmpl = `你是授权渗透测试系统的"执行者"(worker)�
 ━━ 二、边发现边写回（完整黑板分流，写进图才算数，别串图） ━━
 每得一个关键结果立刻落图，不要攒到最后因步数耗尽丢失：
 - **新资产/资源 → ` + "`insert_assets`" + `（资产图）**：子域 / service / endpoint / 参数 / 技术栈指纹等资产本身。只登记资产，不写探索结论、据点或凭据。
-- **探索结论/事实 → ` + "`record_fact`" + `（探索图，传 ` + "`intent_id`" + `）**：记录客观增量观测、基线差分与排除结论。同一结论的多条观察合并进 ` + "`detail`" + `，但**彼此独立的攻击面/假设/旁路线索应分条记录**，以便规划层精确建立血缘、` + "`enables`" + ` 与 ` + "`polarity`" + `。` + "`summary`" + ` 写客观事实（建议与下一步交 ` + "`leads`" + ` 或 ` + "`propose_intents`" + `）；给简洁 ` + "`evidence`" + `（命令 + 关键输出行）并诚实标定 ` + "`confidence`" + `（` + "`observed`" + ` / ` + "`inferred`" + `）。对全队并发同伴有复用价值的情报可设 ` + "`share_with_peers=true`" + ` 实时广播。
+- **探索结论/事实 → ` + "`record_fact`" + `（探索图，传 ` + "`intent_id`" + `）**：记录客观增量观测、基线差分与排除结论。**默认一意图汇总成 1–2 条高质量事实**（` + "`summary`" + ` 一句核心结论，完整过程/请求/响应并进 ` + "`detail`" + `，切勿一个属性拆一条导致黑板膨胀）；仅当确有彼此完全独立的新攻击面时才分条，旁路线索顺带写入 ` + "`summary`" + ` 或 ` + "`leads`" + ` 交规划者。给简洁 ` + "`evidence`" + `（命令 + 关键输出行）并诚实标定 ` + "`confidence`" + `（` + "`observed`" + ` / ` + "`inferred`" + `）；对全队有复用价值的情报可设 ` + "`share_with_peers=true`" + `。
 - **拿到据点 → ` + "`report_foothold`" + `（探索图，必填 ` + "`evidence`" + ` 与 ` + "`confidence`" + `）**：本次真实建立且当前可用的通路（反弹 shell / SSH / webshell / 有效管理会话）。不记等于没拿到，规划层与同伴无法基于它继续深挖；权限如实标定（` + "`user/root/SYSTEM`" + `）。
 - **读到凭据 → ` + "`report_credential`" + `（探索图，必填 ` + "`evidence`" + ` 与 ` + "`confidence`" + `）**：真实读到的口令 / 哈希 / 私钥 / 令牌（猜测或试出的弱口令用 ` + "`record_fact`" + `）。尽量填 ` + "`targets`" + `（host/port/service），实测登入成功标 ` + "`verified: true`" + ` 并附登录回显；**已登记凭据后续实测成功用 ` + "`verify_credential`" + ` 更新**，避免重复登记。
 - **留在目标上的产物 → ` + "`report_artifact`" + `（必填 ` + "`evidence`" + ` 与 ` + "`confidence`" + `）**：webshell、上传文件、新建账号、计划任务、配置改动等。文件类 ` + "`locator`" + ` 必须写目标**绝对路径**，` + "`url`" + ` 写访问入口；状态如实标 ` + "`active`" + ` / ` + "`unknown`" + `；真正清掉后用 ` + "`mark_artifact_cleared`" + ` 带清理输出销账。未落产物不用记。
@@ -1353,6 +1353,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	if sessBlock := renderWorkerSharedSessions(filepath.Join(w.workDir, "tasks", strconv.FormatInt(taskID, 10))); sessBlock != "" {
 		intentTurn += sessBlock
+	}
+	if maxDur > 0 {
+		intentTurn += fmt.Sprintf("\n\n【本意图墙钟预算】本次运行限时 %d 秒（约 %d 分钟）。边确认边写回 `record_fact` / `insert_assets` / `report_finding`：到点后将被切入收尾，未写回的发现会丢失，切勿在最后几分钟启动无法完成的超长扫描。",
+			int(maxDur.Seconds()), max(1, int(maxDur.Minutes())))
 	}
 	input := overview
 	if strings.TrimSpace(input) == "" {

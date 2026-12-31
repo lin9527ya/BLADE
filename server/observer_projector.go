@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -487,6 +488,11 @@ func shouldEmitMidRunCheck(
 // Autonomy guardrail: NEVER interrupts or SteerWorks the running worker.
 func (e *Engine) maybeEmitMidRunCheck(t *Task, intentID int64, sig db.IntentLoopSignals, yields int, st *observerTaskState, entry *observerIntentState) {
 	if e == nil || t == nil || t.Store == nil || st == nil || intentID <= 0 {
+		return
+	}
+	// 默认关闭 40 步中段抽检提示唤醒，避免把 Planner 切碎到高频抽检循环；
+	// Worker 自身墙钟预算 + 收尾写回负责有界收敛。需要时设 BLADE_ENABLE_MIDRUN_CHECK=1。
+	if os.Getenv("BLADE_ENABLE_MIDRUN_CHECK") != "1" {
 		return
 	}
 	now := time.Now()

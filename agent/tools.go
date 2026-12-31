@@ -757,62 +757,26 @@ func jsonResult(v any) (actool.Result, error) {
 	return actool.Text(string(b)), nil
 }
 
-// PlannerTools is the read + intent-generation + goal-judgement tool set.
+// PlannerTools is the lean read + intent-generation + goal-judgement tool set
+// aligned with ARTEX's core (~24 active tools). Execution/intel/playbook/CVE/
+// state-machine tools remain available on WorkerTools / MainAgentTools / catalog.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	tools := []actool.CoreTool{
-		t.graphOverview(), t.blackboardView(), t.listFindings(), t.listFacts(), t.listLeads(), t.nodeDetail(), t.graphTrace(),
-		// ARTEX planner exploration entries: the planner may register a finding it
-		// already verified and widen task/company scope when the model decides to.
-		t.addFinding(), t.addHypothesis(), t.setHypothesisState(), t.addTaskScope(), t.listTaskScope(), t.addCompanyScope(),
-		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
-		t.expandDigest(),
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.readArtifactOutput(),
-		// list_worker_traces 只作工具目录保留（defaultUnbound）：规划者用
-		// search_all_worker_traces 已能翻全量轨迹，默认不再重复给。
-		t.listWorkerTraces(),
-		t.listGoals(), t.goalStatus(), t.goalBoard(), t.setGoalPrerequisite(), t.addIntent(), t.dropIntent(), t.reprioritizeIntents(), t.setExplorationFocus(), t.proveGoal(), t.goalMet(),
-		// 依赖自救：改模式/拆边/重开失败意图。都是显式能力，不是新的默认闸门。
-		t.setDependencyMode(), t.dropDependency(), t.reopenIntent(),
-		// consume_hint：采纳战略提示后把它移出 active 窗口（否则每轮重复出现）。
-		t.consumeHint(),
-		t.acceptArtifactRisk(),
-		// 目标侧痕迹：planner 收官前查看并决定接受风险；清理意图由 worker 执行。
-		t.listFootprints(), t.acceptFootprintRisk(),
-		// 补血缘：add_intent 漏传 parent_ids 时，把已建意图接回真实来源（不动节点、不丢产出）。
-		t.linkIntentSource(),
-		t.abandonGoal(),
-		t.killWorkTool(), t.steerWorkTool(),
-		// 执行类工具（run/wait/get/grep/cancel_execution、loot_*、foothold_exec、
-		// tunnel_open、oast_*、cve_exploit）不在规划层：planner 不亲自打，执行写进
-		// 意图交给 worker。report_finding 是例外且**仍然绑定**：只用于规划者用极少量
-		// 只读检查直接、可复现地证实漏洞时（见 planner 正文）；其余观察用 add_intent
-		// 的 observation 交接给 worker 验证，不能写成事实或漏洞。
-		//
-		// list_companies：查看企业列表 + scope + 资产数（拿 company_id / 理解归属范围）。
-		t.listCompanies(),
-		// list_assets：规划时按 DSL 检索全资产库（配合 list_untested_assets 的"范围内未测"视角，
-		// 补上"按域名/指纹/端口/状态码等条件在整库里查"的能力）。
-		t.listAssets(), t.assetNeighbors(), t.assetDossier(), t.blackboardQuery(), t.routeDossier(), t.searchPrecedents(), t.verifyEvidence(),
-		// add_task_scope / add_company_scope（上面的 PlannerTools 首行）是 ARTEX 的
-		// 扩面入口：planner 在有归属证据时可主动把根域/公司/子域/IP 纳入范围。
-		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
-		t.listUntestedAssets(),
-		// ad_paths（P32）：读导入的域内采集结果推出的攻击路径（非特权账号 → 高价值目标）。
-		t.adPaths(),
-		// opsec_notes（P38）：派意图前查这一手预计会留下什么（事前知识库，与 P31 的实测分开）。
-		t.opsecNotes(),
-		// 只读知识查询留在规划层：开局就能按资产/指纹查已有打法与 CVE，避免重复探测。
-		// record_playbook 归 playbook agent；record_playbook_feedback 保留在规划层，
-		// 但真正执行打法后的结果仍由 worker 回报（规划者只回报它实际核对过的结果）。
-		t.lookupPlaybooks(), t.recordPlaybookFeedback(), t.lookupCVEs(),
-		// SRC 领域脚本工具（http_probe / js_audit / auth_request / poc_scaffold /
-		// diff_responses / api_contract）归 WorkerTools / MainAgentTools，不挂入规划层，
-		// 降低 Planner 工具面认知负担；开局极轻量只读探测直接用 Bash / WebFetch 即可。
-		// 移动设备只读态检测 / 证据校验（未绑定设备或非移动任务时由 server/assembly.go 剔除）。
+		// 核心黑板读取（ARTEX 原生 5 件套）
+		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.expandDigest(),
+		// 经规划者只读复现的漏洞上报 + 范围管理
+		t.addFinding(), t.addTaskScope(), t.addCompanyScope(),
+		// Worker 轨迹回看与就地纠偏/止损
+		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.killWorkTool(), t.steerWorkTool(),
+		// 目标与意图生命周期
+		t.listGoals(), t.setGoalPrerequisite(), t.addIntent(), t.dropIntent(), t.proveGoal(), t.abandonGoal(),
+		t.setDependencyMode(), t.dropDependency(), t.reopenIntent(), t.consumeHint(),
+		// 资产视图
+		t.listCompanies(), t.listAssets(), t.listUntestedAssets(),
+		// 移动设备只读态检测（非移动任务时由 server/assembly.go 自动剔除）
 		t.mobileDeviceStatus(), t.mobileEvidenceCheck(),
-		// record_playbook 只作工具目录保留（defaultUnbound）：默认绑在 playbook agent，
-		// 需要时可在工具页改绑；不放给 planner 默认使用。
-		t.recordPlaybook(),
+		// 以下仅作目录保留（defaultUnbound），默认不绑给 planner
+		t.goalMet(), t.recordPlaybook(), t.listWorkerTraces(),
 	}
 	return tools
 }
