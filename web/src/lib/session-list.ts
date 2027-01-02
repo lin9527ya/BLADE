@@ -14,12 +14,14 @@ export function visibleWorkerIntents(intents: readonly TaskNode[]): TaskNode[] {
 export function buildSessionList({
   mainSessions,
   plannerSession,
+  verifierSession,
   workerSessions,
   systemSession,
   locatedSession,
 }: {
   mainSessions: readonly Session[];
   plannerSession: Session;
+  verifierSession?: Session;
   workerSessions: readonly Session[];
   systemSession: Session;
   locatedSession?: Session;
@@ -28,7 +30,13 @@ export function buildSessionList({
   grouped: Record<SessionRole, Session[]>;
 } {
   const visibleWorkers = workerSessions.filter((s) => s.status !== "deleted");
-  const sessions: Session[] = [...mainSessions, plannerSession, ...visibleWorkers, systemSession];
+  const sessions: Session[] = [
+    ...mainSessions,
+    plannerSession,
+    ...(verifierSession ? [verifierSession] : []),
+    ...visibleWorkers,
+    systemSession,
+  ];
   if (locatedSession && !sessions.some((s) => s.id === locatedSession.id)) {
     sessions.push(locatedSession);
   }
@@ -46,6 +54,7 @@ export function buildSessionList({
   const grouped: Record<SessionRole, Session[]> = {
     mainagent: [...mainSessions],
     planner: [plannerSession],
+    verifier: verifierSession ? [verifierSession] : [],
     worker: workerList,
     system: [systemSession],
   };

@@ -14,6 +14,7 @@ import {
   Loader2Icon,
   PauseIcon,
   RadioIcon,
+  ShieldCheckIcon,
   UserIcon,
   ZapOffIcon,
 } from "lucide-react";
@@ -101,6 +102,7 @@ export function sessionKeyOf(a: Activity): string {
   if (a.worker === "system" || a.kind === "llm_switch" || a.kind === "llm_failover") return "system";
   if (a.worker === "mainagent") return `main:${a.main_seg ?? 0}`; // one key per conversation segment
   if (a.worker === "planner") return "plan";
+  if (a.worker === "verifier") return "verify";
   // Each intent has its own independent worker session; fall back to slot:<n> only
   // for legacy slot-only rows without an intent_id.
   if (a.intent_id) return `intent:${a.intent_id}`;
@@ -235,6 +237,7 @@ export function fmtDuration(ms: number): string {
 export const roleMeta = {
   mainagent: { label: "主 Agent", icon: UserIcon },
   planner: { label: "规划 Planner", icon: BrainIcon },
+  verifier: { label: "独立核验 Verifier", icon: ShieldCheckIcon },
   worker: { label: "Workers", icon: RadioIcon },
   system: { label: "系统审计", icon: HistoryIcon },
 } as const;
@@ -274,6 +277,18 @@ export const PLANNER_SESSION: Session = {
   last_activity: "",
 };
 
+// The independent verifier session displays Tier-0 replay and Tier-1 blind LLM
+// verification steps emitted under worker === "verifier", placed right below Planner.
+export const VERIFIER_ID = "s-verifier";
+export const VERIFIER_SESSION: Session = {
+  id: VERIFIER_ID,
+  role: "verifier",
+  title: "独立核验 Verifier · 漏洞复测",
+  status: "running",
+  live: true,
+  last_activity: "",
+};
+
 // LLM provider switches are task-level audit events rather than agent output. The
 // history endpoint has no "system" filter, so this fixed session is populated by
 // scanning the generic incremental activity endpoint and then tailed by task SSE.
@@ -292,6 +307,7 @@ export const SYSTEM_SESSION: Session = {
 export function keyForSession(s: Session): string {
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
   if (s.role === "planner") return "plan";
+  if (s.role === "verifier") return "verify";
   if (s.role === "system") return "system";
   if (s.intent_id) return `intent:${s.intent_id}`;
   return `slot:${s.slot}`;

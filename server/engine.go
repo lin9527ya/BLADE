@@ -303,6 +303,8 @@ type Engine struct {
 	// Route A independent 3-stage Verifier (dedicated per-task context immune to AbortGoalMet).
 	verifier         *verifier.Engine
 	verifySem        chan struct{}
+	verifyTaskMu     sync.Mutex
+	verifyTaskLocks  map[string]chan struct{}
 	verifyInFlight   sync.Map // findingID -> bool
 	verifyExecMu     sync.Mutex
 	verifyExecCtx    map[string]context.Context
@@ -360,11 +362,29 @@ func (e *Engine) cancelVerifyFor(taskID string) {
 	if cancel != nil {
 		cancel()
 	}
+	e.verifyTaskMu.Lock()
+	delete(e.verifyTaskLocks, taskID)
+	e.verifyTaskMu.Unlock()
+}
+
+func (e *Engine) taskVerifyLockFor(taskID string) chan struct{} {
+	e.verifyTaskMu.Lock()
+	defer e.verifyTaskMu.Unlock()
+	if e.verifyTaskLocks == nil {
+		e.verifyTaskLocks = map[string]chan struct{}{}
+	}
+	ch := e.verifyTaskLocks[taskID]
+	if ch == nil {
+		ch = make(chan struct{}, 1)
+		e.verifyTaskLocks[taskID] = ch
+	}
+	return ch
 }
 
 // ScheduleFindingVerify enqueues one finding into the asynchronous Route A
-// independent 3-stage Verifier with concurrency bounding and 3-attempt retry
-// on transient verifier.ErrRetryableVerify errors.
+// independent 3-stage Verifier with per-task serialization (preventing
+// concurrent replay storms against the same target), global cross-task
+// concurrency bounding (2), and 3-attempt retry on transient errors.
 func (e *Engine) ScheduleFindingVerify(taskID string, findingID int64) {
 	if e == nil || e.verifier == nil || taskID == "" || findingID <= 0 {
 		return
@@ -373,6 +393,7 @@ func (e *Engine) ScheduleFindingVerify(taskID string, findingID int64) {
 		return
 	}
 	vctx := e.verifyContextFor(taskID)
+	taskLock := e.taskVerifyLockFor(taskID)
 	sem := e.verifySem
 	if sem == nil {
 		sem = make(chan struct{}, 2)
@@ -380,6 +401,14 @@ func (e *Engine) ScheduleFindingVerify(taskID string, findingID int64) {
 	v := e.verifier
 	go func() {
 		defer e.verifyInFlight.Delete(findingID)
+		// Serialize verification within the same task so multiple findings do not
+		// hammer the same target simultaneously and trigger IP/account bans.
+		select {
+		case taskLock <- struct{}{}:
+			defer func() { <-taskLock }()
+		case <-vctx.Done():
+			return
+		}
 		select {
 		case sem <- struct{}{}:
 			defer func() { <-sem }()

@@ -523,6 +523,20 @@ func LoadSessionHeadersForHost(taskRoot, name, host string) map[string]string {
 	return out
 }
 
+// LoadSessionCookiesForURL performs a read-only load of cookies matching u from
+// the task's named Netscape cookie jar without modifying disk state.
+func LoadSessionCookiesForURL(taskRoot, name string, u *url.URL) []*http.Cookie {
+	if u == nil {
+		return nil
+	}
+	jarPath := SessionCookieJarPath(taskRoot, name)
+	if jarPath == "" {
+		return nil
+	}
+	jar := newJarStore(jarPath)
+	return jar.Cookies(u)
+}
+
 // ListSavedSessionNames returns sorted session names that have saved jars or header stores under taskRoot.
 func ListSavedSessionNames(taskRoot string) []string {
 	if strings.TrimSpace(taskRoot) == "" {

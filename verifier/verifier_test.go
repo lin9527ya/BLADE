@@ -112,3 +112,39 @@ func TestBuildHTTPClientBypassesExternalProxyForLoopback(t *testing.T) {
 		t.Fatalf("expected empty 502 with Proxy-Connection to be classified as proxy/gateway failure")
 	}
 }
+
+func TestVerifierAppliesBrowserFingerprintAndWAFClassification(t *testing.T) {
+	var seenUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUA = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer srv.Close()
+
+	eng := New(Options{MinHostInterval: -1})
+	rep, err := eng.doReplayHTTP(context.Background(), 42, 0, nil, "GET", srv.URL+"/page", nil, "", false)
+	if err != nil {
+		t.Fatalf("doReplayHTTP: %v", err)
+	}
+	if rep.Status != 200 {
+		t.Fatalf("unexpected status=%d", rep.Status)
+	}
+	if seenUA == "" || seenUA == "Go-http-client/1.1" {
+		t.Fatalf("expected coherent browser User-Agent, got %q", seenUA)
+	}
+
+	// Verify WAF/429 classification vs normal app 403.
+	if blocked, kind := classifyEnvBlock(&freshReplay{Status: 429, Body: []byte("slow down")}); !blocked || kind != "waf_rate_limit" {
+		t.Fatalf("429 must classify as waf_rate_limit, got (%v,%q)", blocked, kind)
+	}
+	if blocked, kind := classifyEnvBlock(&freshReplay{Status: 403, Headers: http.Header{"Cf-Mitigated": []string{"challenge"}}, Body: []byte("Just a moment...")}); !blocked || kind != "waf_rate_limit" {
+		t.Fatalf("Cloudflare 403 challenge must classify as waf_rate_limit, got (%v,%q)", blocked, kind)
+	}
+	if blocked, kind := classifyEnvBlock(&freshReplay{Status: 522, Body: []byte("Connection timed out")}); !blocked || kind != "proxy_gateway" {
+		t.Fatalf("Cloudflare 522 must classify as proxy_gateway, got (%v,%q)", blocked, kind)
+	}
+	if blocked, kind := classifyEnvBlock(&freshReplay{Status: 403, Body: []byte(`{"error":"forbidden: cannot view other user's message"}`)}); blocked {
+		t.Fatalf("normal app 403 must NOT be classified as WAF block, got (%v,%q)", blocked, kind)
+	}
+}

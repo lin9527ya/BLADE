@@ -55,6 +55,7 @@ func (s *Server) cloneTask(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds:       t.TimeoutSeconds,
 		PlanHeartbeatSeconds: t.PlanHeartbeatSeconds,
 		CoverageEnabled:      &coverage,
+		TaskMode:             t.TaskMode,
 		InterceptRules:       inputs,
 		WorkerCount:          t.WorkerCount,
 		Remark:               t.Remark,

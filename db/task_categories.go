@@ -33,6 +33,7 @@ type TaskCategory struct {
 	// 场景预设：建任务时未显式指定则按分类带出（显式值优先）。
 	SeedFirstIntent        bool      `json:"seed_first_intent"`
 	DefaultCoverageEnabled bool      `json:"default_coverage_enabled"`
+	DefaultTaskMode        string    `json:"default_task_mode"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
 }
@@ -40,13 +41,16 @@ type TaskCategory struct {
 const taskCategoryCols = `category.id, category.name, category.nkey,
        count(task.id) FILTER (WHERE task.deleted_at IS NULL),
        category.seed_first_intent, category.default_coverage_enabled,
+       COALESCE(category.default_task_mode,'coverage'),
        category.created_at, category.updated_at`
 
 func scanTaskCategory(row interface{ Scan(...any) error }) (TaskCategory, error) {
 	var category TaskCategory
 	err := row.Scan(&category.ID, &category.Name, &category.NKey, &category.TaskCount,
 		&category.SeedFirstIntent, &category.DefaultCoverageEnabled,
+		&category.DefaultTaskMode,
 		&category.CreatedAt, &category.UpdatedAt)
+	category.DefaultTaskMode = NormalizeTaskMode(category.DefaultTaskMode)
 	return category, err
 }
 
@@ -71,10 +75,11 @@ func taskCategoryUniqueViolation(err error) bool {
 type TaskCategoryPreset struct {
 	SeedFirstIntent        bool
 	DefaultCoverageEnabled bool
+	DefaultTaskMode        string
 }
 
 func (d *DB) CreateTaskCategory(name string) (*TaskCategory, error) {
-	return d.CreateTaskCategoryWithPreset(name, TaskCategoryPreset{DefaultCoverageEnabled: true})
+	return d.CreateTaskCategoryWithPreset(name, TaskCategoryPreset{DefaultCoverageEnabled: true, DefaultTaskMode: TaskModeCoverage})
 }
 
 func (d *DB) CreateTaskCategoryWithPreset(name string, preset TaskCategoryPreset) (*TaskCategory, error) {
@@ -82,17 +87,19 @@ func (d *DB) CreateTaskCategoryWithPreset(name string, preset TaskCategoryPreset
 	if err != nil {
 		return nil, err
 	}
+	taskMode := NormalizeTaskMode(preset.DefaultTaskMode)
 	category, err := scanTaskCategory(d.QueryRow(`
 WITH inserted AS (
-    INSERT INTO task_categories(name, nkey, seed_first_intent, default_coverage_enabled)
-    VALUES ($1,$2,$3,$4)
+    INSERT INTO task_categories(name, nkey, seed_first_intent, default_coverage_enabled, default_task_mode)
+    VALUES ($1,$2,$3,$4,$5)
     ON CONFLICT (nkey) DO NOTHING
     RETURNING *
 )
 SELECT inserted.id, inserted.name, inserted.nkey, 0,
        inserted.seed_first_intent, inserted.default_coverage_enabled,
+       COALESCE(inserted.default_task_mode,'coverage'),
        inserted.created_at, inserted.updated_at
-FROM inserted`, name, nkey, preset.SeedFirstIntent, preset.DefaultCoverageEnabled))
+FROM inserted`, name, nkey, preset.SeedFirstIntent, preset.DefaultCoverageEnabled, taskMode))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskCategoryNameConflict
 	}
@@ -152,6 +159,7 @@ WITH updated AS (
 SELECT updated.id, updated.name, updated.nkey,
        (SELECT count(*) FROM tasks WHERE category_id=updated.id AND deleted_at IS NULL),
        updated.seed_first_intent, updated.default_coverage_enabled,
+       COALESCE(updated.default_task_mode,'coverage'),
        updated.created_at, updated.updated_at
 FROM updated`, id, name, nkey))
 	if err == sql.ErrNoRows {
@@ -173,14 +181,16 @@ func (d *DB) UpdateTaskCategoryPreset(id int64, preset TaskCategoryPreset) (*Tas
 	if id <= 0 {
 		return nil, ErrTaskCategoryNotFound
 	}
+	taskMode := NormalizeTaskMode(preset.DefaultTaskMode)
 	category, err := scanTaskCategory(d.QueryRow(`
 UPDATE task_categories
-SET seed_first_intent=$2, default_coverage_enabled=$3, updated_at=now()
+SET seed_first_intent=$2, default_coverage_enabled=$3, default_task_mode=$4, updated_at=now()
 WHERE id=$1
 RETURNING id, name, nkey,
           (SELECT count(*) FROM tasks WHERE category_id=$1 AND deleted_at IS NULL),
           seed_first_intent, default_coverage_enabled,
-          created_at, updated_at`, id, preset.SeedFirstIntent, preset.DefaultCoverageEnabled))
+          COALESCE(default_task_mode,'coverage'),
+          created_at, updated_at`, id, preset.SeedFirstIntent, preset.DefaultCoverageEnabled, taskMode))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskCategoryNotFound
 	}
@@ -226,6 +236,7 @@ WITH selected AS (
 SELECT selected.id, selected.name, selected.nkey,
        (SELECT count(*) FROM tasks WHERE category_id=selected.id AND deleted_at IS NULL),
        selected.seed_first_intent, selected.default_coverage_enabled,
+       COALESCE(selected.default_task_mode,'coverage'),
        selected.created_at, selected.updated_at
 FROM selected, updated`, taskID, *categoryID))
 	if err == sql.ErrNoRows {

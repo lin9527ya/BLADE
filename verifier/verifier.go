@@ -55,11 +55,15 @@ type Options struct {
 	PG               *db.DB
 	Traffic          *traffic.Traffic
 	WorkDir          string
+	MinHostInterval  time.Duration // minimum spacing between non-concurrent requests to the same non-loopback host (0 -> default 350ms; <0 -> disabled)
 	ResolveTier1Prov func(taskID int64) llm.Provider
 	ProxySnapshot    func(taskID int64) (addr, caCert string)
+	OnWAFBlock       func(taskID int64, rawURL string, status int, detail string)
 	OnResult         func(VerifyResult)
 	EmitActivity     func(taskID int64, act db.Activity)
 }
+
+const defaultMinHostInterval = 350 * time.Millisecond
 
 // Engine executes independent three-stage finding verification directly against
 // native findings, 8788 proxy recordings, BLADE's CAS output artifacts, and
@@ -68,21 +72,32 @@ type Engine struct {
 	pg               *db.DB
 	traffic          *traffic.Traffic
 	workDir          string
+	minHostInterval  time.Duration
 	resolveTier1Prov func(taskID int64) llm.Provider
 	proxySnapshot    func(taskID int64) (addr, caCert string)
+	onWAFBlock       func(taskID int64, rawURL string, status int, detail string)
 	onResult         func(VerifyResult)
 	emitActivity     func(taskID int64, act db.Activity)
+	hostThrottleMu   sync.Mutex
+	hostLastReq      map[string]time.Time
 }
 
 func New(opts Options) *Engine {
+	interval := opts.MinHostInterval
+	if interval == 0 {
+		interval = defaultMinHostInterval
+	}
 	return &Engine{
 		pg:               opts.PG,
 		traffic:          opts.Traffic,
 		workDir:          opts.WorkDir,
+		minHostInterval:  interval,
 		resolveTier1Prov: opts.ResolveTier1Prov,
 		proxySnapshot:    opts.ProxySnapshot,
+		onWAFBlock:       opts.OnWAFBlock,
 		onResult:         opts.OnResult,
 		emitActivity:     opts.EmitActivity,
+		hostLastReq:      map[string]time.Time{},
 	}
 }
 
@@ -287,7 +302,7 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 		verdictUnlock     string
 	)
 	for i := range preReplays {
-		if isProxyOrGatewayFailure(&preReplays[i]) {
+		if blocked, _ := classifyEnvBlock(&preReplays[i]); blocked {
 			proxyFailCount++
 		} else {
 			appReachableCount++
@@ -296,7 +311,7 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 
 	httpTool := actool.Build(actool.Spec{
 		Name:        "verify_http",
-		Description: "发出独立新鲜 HTTP 请求验证结果（自动维护 CookieJar 并支持并发校验；测试 3xx 跳转请设 no_redirect=true）。",
+		Description: "发出独立新鲜 HTTP 请求验证结果（自动套用任务浏览器指纹、只读预载默认会话 Cookie 并自动维护独立 CookieJar；测试 3xx 跳转请设 no_redirect=true；仅在验证竞态类漏洞时使用 concurrency>1）。",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -305,7 +320,7 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 				"headers":     map[string]any{"type": "object", "description": "可选请求头键值"},
 				"body":        map[string]any{"type": "string", "description": "可选请求体"},
 				"no_redirect": map[string]any{"type": "boolean", "description": "是否禁止自动跟随 3xx 重定向"},
-				"concurrency": map[string]any{"type": "integer", "description": "可选：并发请求数（默认 1，上限 20）"},
+				"concurrency": map[string]any{"type": "integer", "description": "可选：并发请求数（默认 1，上限 10，仅用于竞态/并发漏洞复测）"},
 			},
 			"required": []string{"url"},
 		},
@@ -328,32 +343,40 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 				a.Method = http.MethodGet
 			}
 			if a.Concurrency <= 1 {
-				rep, err := e.doReplayHTTP(rctx, taskID, expID, jar, a.Method, a.URL, a.Headers, a.Body, a.NoRedirect)
+				rep, err := e.doReplayHTTPWithOpts(rctx, taskID, expID, jar, a.Method, a.URL, a.Headers, a.Body, a.NoRedirect, false)
 				if err != nil {
 					mu.Lock()
 					proxyFailCount++
 					mu.Unlock()
 					return actool.Errorf(fmt.Sprintf("HTTP 重放失败: %v（请求未触达目标应用；若持续不可达请提交 verdict=\"inconclusive\"，严禁据此证伪漏洞）", err)), nil
 				}
-				proxyFail := isProxyOrGatewayFailure(rep)
+				envBlocked, blockKind := classifyEnvBlock(rep)
 				mu.Lock()
 				freshList = append(freshList, *rep)
 				idx := len(freshList)
-				if proxyFail {
+				if envBlocked {
 					proxyFailCount++
 				} else {
 					appReachableCount++
 				}
 				mu.Unlock()
 				out := fmt.Sprintf("fresh_replay#%d: %s", idx, rep.SummaryLog)
-				if proxyFail {
-					out += "\n[WARN: 检测到代理/网关故障（如 502/503/504 空响应或 407），本次请求未触达目标应用；严禁据此将漏洞判为 refuted（证伪），若目标/代理持续不可达请提交 verdict=\"inconclusive\"]"
+				if envBlocked {
+					if blockKind == "waf_rate_limit" {
+						if e.onWAFBlock != nil {
+							e.onWAFBlock(taskID, rep.URL, rep.Status, rep.SummaryLog)
+						}
+						e.waitBackoff(rctx, rep)
+						out += "\n[WARN: 检测到目标 WAF 拦截或速率限制（429/WAF 阻断页），本次请求被防护层拦下而非应用正常业务拒绝；已触发出口观察/退避。严禁据此将漏洞判为 refuted（证伪），若持续被拦截请提交 verdict=\"inconclusive\"]"
+					} else {
+						out += "\n[WARN: 检测到代理/网关故障（如 502/503/504 空响应或 407），本次请求未触达目标应用；严禁据此将漏洞判为 refuted（证伪），若目标/代理持续不可达请提交 verdict=\"inconclusive\"]"
+					}
 				}
 				return actool.Text(out), nil
 			}
 			n := a.Concurrency
-			if n > 20 {
-				n = 20
+			if n > 10 {
+				n = 10
 			}
 			reps := make([]*freshReplay, n)
 			errs := make([]error, n)
@@ -364,7 +387,7 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 				go func(idx int) {
 					defer wg.Done()
 					<-startGate
-					reps[idx], errs[idx] = e.doReplayHTTP(rctx, taskID, expID, jar, a.Method, a.URL, a.Headers, a.Body, a.NoRedirect)
+					reps[idx], errs[idx] = e.doReplayHTTPWithOpts(rctx, taskID, expID, jar, a.Method, a.URL, a.Headers, a.Body, a.NoRedirect, true)
 				}(i)
 			}
 			close(startGate)
@@ -373,23 +396,31 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 			fmt.Fprintf(&summary, "concurrent_replay(n=%d) %s %s:\n", n, strings.ToUpper(a.Method), a.URL)
 			statusCounts := map[int]int{}
 			errCount := 0
-			batchProxyFails := 0
+			batchEnvBlocks := 0
 			batchAppReachable := 0
+			sawWAF := false
+			var firstWAF *freshReplay
 			var firstSample string
 			for i := 0; i < n; i++ {
 				if errs[i] != nil {
 					errCount++
-					batchProxyFails++
+					batchEnvBlocks++
 					continue
 				}
 				if reps[i] != nil {
 					statusCounts[reps[i].Status]++
-					pf := isProxyOrGatewayFailure(reps[i])
+					envBlocked, blockKind := classifyEnvBlock(reps[i])
 					mu.Lock()
 					freshList = append(freshList, *reps[i])
-					if pf {
+					if envBlocked {
 						proxyFailCount++
-						batchProxyFails++
+						batchEnvBlocks++
+						if blockKind == "waf_rate_limit" {
+							sawWAF = true
+							if firstWAF == nil {
+								firstWAF = reps[i]
+							}
+						}
 					} else {
 						appReachableCount++
 						batchAppReachable++
@@ -405,9 +436,15 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 				proxyFailCount += errCount
 				mu.Unlock()
 			}
+			if sawWAF && firstWAF != nil {
+				if e.onWAFBlock != nil {
+					e.onWAFBlock(taskID, firstWAF.URL, firstWAF.Status, firstWAF.SummaryLog)
+				}
+				e.waitBackoff(rctx, firstWAF)
+			}
 			fmt.Fprintf(&summary, "status_counts=%v errors=%d\nfirst_sample: %s", statusCounts, errCount, firstSample)
-			if batchAppReachable == 0 && batchProxyFails > 0 {
-				summary.WriteString("\n[WARN: 本批并发请求全部命中代理/网关故障或网络错误，未触达目标应用；严禁据此将漏洞判为 refuted，请提交 verdict=\"inconclusive\"]")
+			if batchAppReachable == 0 && batchEnvBlocks > 0 {
+				summary.WriteString("\n[WARN: 本批并发请求全部命中 WAF/限流/代理网关故障或网络错误，未触达目标应用；严禁据此将漏洞判为 refuted，请提交 verdict=\"inconclusive\"]")
 			}
 			return actool.Text(summary.String()), nil
 		},
@@ -467,11 +504,11 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 			case "refuted":
 				if reachable == 0 && pFails > 0 {
 					// Physical anti-false-refutation guard: never refute a finding when
-					// every single probe hit proxy/gateway/network failures and never
-					// reached the target application.
+					// every single probe hit WAF/rate-limit/proxy/gateway/network failures
+					// and never reached the target application.
 					verdictStatus = db.VerifyStatusNeedsHumanConfirm
-					if !strings.HasPrefix(reason, "[环境/代理不可达，未证伪]") {
-						reason = "[环境/代理不可达，未证伪] " + reason
+					if !strings.HasPrefix(reason, "[环境/WAF/代理受阻，未证伪]") {
+						reason = "[环境/WAF/代理受阻，未证伪] " + reason
 					}
 				} else {
 					verdictStatus = db.VerifyStatusRefuted
@@ -552,7 +589,27 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 			fmt.Fprintf(&prompt, "- fresh_replay#%d: %s\n", i+1, rep.SummaryLog)
 		}
 	}
-	prompt.WriteString("\n【裁决要求】\n1. 若上方已有新鲜重放且直接证实漏洞机制，可直接调用 commit_verdict(verdict=\"proven\", proven=true, reason=...)。\n2. 否则用 verify_http 做最小必要的新鲜独立复现（多步/认证/边界对照）。若接口返回未登录跳转（302 /login 或 401）且上方任务背景提供了测试凭据，先通过 verify_http 登录获取会话 Cookie 后再复现，严禁因未登录拦截直接驳回。\n3. 若所有请求均遇到代理/网关故障（如 502/503/504 空响应、407 或网络错误），说明根本未触达目标应用，应立即停止无效重试并调用 commit_verdict(verdict=\"inconclusive\", reason=...) 转交人工确认，严禁将环境/代理不可达误判为 refuted（证伪）。\n4. 仅当目标应用本身正常响应且独立复现证实漏洞不成立时，才调用 commit_verdict(verdict=\"refuted\", proven=false, reason=...)。")
+	if taskID > 0 && strings.TrimSpace(finding.VulnClass) != "" {
+		if existing, _, ferr := e.pg.ListFindingsPage(db.FindingFilter{TaskID: strconv.FormatInt(taskID, 10)}, 1, 100); ferr == nil {
+			var siblings []string
+			for _, ef := range existing {
+				if ef.ID == finding.ID || ef.VerifyStatus != db.VerifyStatusProven {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(ef.VulnClass), strings.TrimSpace(finding.VulnClass)) {
+					siblings = append(siblings, fmt.Sprintf("#%d %s", ef.ID, clipText(ef.Name, 80)))
+					if len(siblings) >= 3 {
+						break
+					}
+				}
+			}
+			if len(siblings) > 0 {
+				fmt.Fprintf(&prompt, "\n【降频提示】本任务同类别(%s)已有已确证漏洞：%s。请用最小 1–2 次精准验证确认当前条目是否独立成立，避免重复登录或大批量请求触发目标限流/WAF。\n",
+					finding.VulnClass, strings.Join(siblings, "；"))
+			}
+		}
+	}
+	prompt.WriteString("\n【裁决要求】\n1. 若上方已有新鲜重放且直接证实漏洞机制，可直接调用 commit_verdict(verdict=\"proven\", proven=true, reason=...)。\n2. 否则用 verify_http 做最小必要的新鲜独立复现（系统已只读预载任务默认会话 Cookie，若直接已登录则无需重复 POST /login；若遇 302 /login 或 401 且上方提供了测试凭据再登录复现，严禁因未登录拦截直接驳回）。\n3. 若请求全部命中代理/网关故障（502/503/504 空响应、407、520–526）、WAF 拦截/429 限速或网络错误，说明未触达目标应用，应立即停止无效重试并调用 commit_verdict(verdict=\"inconclusive\", reason=...) 转交人工确认，严禁将封禁/限流/代理故障误判为 refuted（证伪）。\n4. 仅当目标应用本身正常响应且独立复现证实漏洞不成立时，才调用 commit_verdict(verdict=\"refuted\", proven=false, reason=...)。")
 
 	vctx := llmpool.WithMinTier(ctx, llmpool.TierVerify)
 	vctx = llmrec.WithTaskID(vctx, strconv.FormatInt(taskID, 10))
@@ -668,19 +725,55 @@ func (e *Engine) finalize(ctx context.Context, finding *db.DBFinding, status, ve
 }
 
 func (e *Engine) doReplayHTTP(ctx context.Context, taskID, expID int64, jar http.CookieJar, method, rawURL string, headers map[string]string, body string, noRedirect bool) (*freshReplay, error) {
+	return e.doReplayHTTPWithOpts(ctx, taskID, expID, jar, method, rawURL, headers, body, noRedirect, false)
+}
+
+func (e *Engine) doReplayHTTPWithOpts(ctx context.Context, taskID, expID int64, jar http.CookieJar, method, rawURL string, headers map[string]string, body string, noRedirect, skipThrottle bool) (*freshReplay, error) {
 	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(strings.TrimSpace(method)), strings.TrimSpace(rawURL), strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	// Inherit saved task default session headers when not overridden explicitly.
+	if !skipThrottle && req.URL != nil {
+		if err := e.throttleHost(ctx, req.URL.Hostname()); err != nil {
+			return nil, err
+		}
+	}
+	customHeaders := map[string]bool{}
+	for k := range headers {
+		if kl := strings.ToLower(strings.TrimSpace(k)); kl != "" {
+			customHeaders[kl] = true
+		}
+	}
+	// Inherit saved task default session headers & read-only cookies (without writing
+	// back to disk) to avoid redundant POST /login storms that trigger account lockouts.
 	if e.workDir != "" && taskID > 0 && req.URL != nil {
 		taskRoot := filepath.Join(e.workDir, "tasks", strconv.FormatInt(taskID, 10))
 		for hk, hv := range agent.LoadSessionHeadersForHost(taskRoot, "default", req.URL.Hostname()) {
-			if _, exists := headers[hk]; !exists {
-				req.Header.Set(hk, hv)
+			kl := strings.ToLower(strings.TrimSpace(hk))
+			if kl == "" || kl == "host" || kl == "content-length" || customHeaders[kl] {
+				continue
+			}
+			req.Header.Set(hk, hv)
+			customHeaders[kl] = true
+		}
+		if jar != nil && !customHeaders["cookie"] && len(jar.Cookies(req.URL)) == 0 {
+			if cookies := agent.LoadSessionCookiesForURL(taskRoot, "default", req.URL); len(cookies) > 0 {
+				jar.SetCookies(req.URL, cookies)
 			}
 		}
 	}
+	// Align HTTP browser fingerprint with the task's Workers so WAF/CDN does not
+	// immediately block bare Go-http-client/1.1 traffic.
+	lowPath := ""
+	if req.URL != nil {
+		lowPath = strings.ToLower(req.URL.Path)
+	}
+	apiStyle := strings.EqualFold(req.Method, http.MethodPost) ||
+		strings.EqualFold(req.Method, http.MethodPut) ||
+		strings.EqualFold(req.Method, http.MethodPatch) ||
+		strings.Contains(lowPath, "/api/") ||
+		strings.Contains(lowPath, "graphql")
+	agent.ApplyRequestProfile(req, agent.OutboundProfileForTask(taskID), apiStyle, customHeaders)
 	for k, v := range headers {
 		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Content-Length") {
 			continue
@@ -802,22 +895,141 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-func isProxyOrGatewayFailure(rep *freshReplay) bool {
+func (e *Engine) throttleHost(ctx context.Context, host string) error {
+	if e == nil || e.minHostInterval <= 0 || isLoopbackHost(host) {
+		return nil
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return nil
+	}
+	e.hostThrottleMu.Lock()
+	if e.hostLastReq == nil {
+		e.hostLastReq = map[string]time.Time{}
+	}
+	now := time.Now()
+	var wait time.Duration
+	if prev, ok := e.hostLastReq[h]; ok {
+		if elapsed := now.Sub(prev); elapsed < e.minHostInterval {
+			wait = e.minHostInterval - elapsed
+		}
+	}
+	e.hostLastReq[h] = now.Add(wait)
+	e.hostThrottleMu.Unlock()
+	if wait <= 0 {
+		return nil
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Engine) waitBackoff(ctx context.Context, rep *freshReplay) {
+	wait := 1500 * time.Millisecond
+	if rep != nil && rep.Headers != nil {
+		if ra := strings.TrimSpace(rep.Headers.Get("Retry-After")); ra != "" {
+			if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
+				wait = time.Duration(secs) * time.Second
+			}
+		}
+	}
+	if wait > 5*time.Second {
+		wait = 5 * time.Second
+	}
+	if e != nil && e.minHostInterval < 0 {
+		// Tests that explicitly disable throttling also skip backoff sleeps.
+		return
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+var verifierWAFMarkers = []string{
+	"cf-mitigated",
+	"just a moment",
+	"attention required",
+	"cloudflare",
+	"incapsula",
+	"akamai",
+	"akamaighost",
+	"sucuri",
+	"aws waf",
+	"web application firewall",
+	"modsecurity",
+	"request blocked",
+	"request unsuccessful",
+	"the requested url was rejected",
+	"reference #",
+	"safeline",
+	"雷池",
+	"长亭",
+	"aliyun",
+	"阿里云",
+	"腾讯云",
+	"access denied by waf",
+	"rate limit exceeded",
+	"too many requests",
+}
+
+func classifyEnvBlock(rep *freshReplay) (bool, string) {
 	if rep == nil {
-		return true
+		return true, "proxy_gateway"
 	}
 	if rep.Status == http.StatusProxyAuthRequired {
-		return true
+		return true, "proxy_gateway"
+	}
+	if rep.Status >= 520 && rep.Status <= 526 {
+		return true, "proxy_gateway"
 	}
 	if rep.Status == http.StatusBadGateway || rep.Status == http.StatusServiceUnavailable || rep.Status == http.StatusGatewayTimeout {
 		if len(rep.Body) == 0 {
-			return true
+			return true, "proxy_gateway"
 		}
 		if rep.Headers != nil && strings.TrimSpace(rep.Headers.Get("Proxy-Connection")) != "" {
-			return true
+			return true, "proxy_gateway"
 		}
 	}
-	return false
+	if rep.Status == http.StatusTooManyRequests {
+		return true, "waf_rate_limit"
+	}
+	if rep.Status == http.StatusForbidden || rep.Status == http.StatusNotAcceptable || rep.Status == http.StatusTeapot {
+		if rep.Headers != nil {
+			if strings.TrimSpace(rep.Headers.Get("Cf-Mitigated")) != "" {
+				return true, "waf_rate_limit"
+			}
+			srv := strings.ToLower(rep.Headers.Get("Server"))
+			if strings.Contains(srv, "akamaighost") || strings.Contains(srv, "sucuri") || strings.Contains(srv, "awselb") {
+				if len(rep.Body) == 0 {
+					return true, "waf_rate_limit"
+				}
+			}
+		}
+		body := rep.Body
+		if len(body) > 16384 {
+			body = body[:16384]
+		}
+		lower := strings.ToLower(string(body))
+		for _, m := range verifierWAFMarkers {
+			if strings.Contains(lower, m) {
+				return true, "waf_rate_limit"
+			}
+		}
+	}
+	return false, ""
+}
+
+func isProxyOrGatewayFailure(rep *freshReplay) bool {
+	blocked, _ := classifyEnvBlock(rep)
+	return blocked
 }
 
 func parseRawHTTPHeaders(reqHead string) map[string]string {

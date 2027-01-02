@@ -1372,6 +1372,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if refutedBlock := renderWorkerRefutedAndStale(ts, intentAssetIDs(intent)); refutedBlock != "" {
 		intentTurn += refutedBlock
 	}
+	if modeBlock := renderWorkerTaskModeBlock(ts.TaskMode(taskID)); modeBlock != "" {
+		intentTurn += modeBlock
+	}
 	if sessBlock := renderWorkerSharedSessions(filepath.Join(w.workDir, "tasks", strconv.FormatInt(taskID, 10))); sessBlock != "" {
 		intentTurn += sessBlock
 	}

@@ -59,6 +59,7 @@ import {
   SYSTEM_SESSION,
   sessionKeyOf,
   sessionWorkerNo,
+  VERIFIER_SESSION,
   workerMessageCharCount,
   workerSlotSessionId,
 } from "./session-helpers";
@@ -74,6 +75,7 @@ function sessionFromFocusKey(key: string, lastActivity = ""): Session | undefine
     return { ...MAIN_SESSION, id: mainSessionId(seg), seg, title: mainSessionTitle(seg), live: false };
   }
   if (key === "plan") return { ...PLANNER_SESSION, live: false };
+  if (key === "verify") return { ...VERIFIER_SESSION, live: false };
   if (key.startsWith("slot:")) {
     const slot = Number(key.slice(5));
     if (Number.isFinite(slot) && slot > 0) {
@@ -480,7 +482,7 @@ export function useSessionsState(taskId: string, pendingInterceptsCount?: number
   usePolling(
     async (alive) => {
       const targetSession = activeKeyRef.current;
-      const wantSessionCost = targetSession === "plan" || targetSession.startsWith("main:");
+      const wantSessionCost = targetSession === "plan" || targetSession === "verify" || targetSession.startsWith("main:");
       await Promise.all([
         api
           .tokenStats(taskId)
@@ -1095,6 +1097,7 @@ export function useSessionsState(taskId: string, pendingInterceptsCount?: number
       if (!pendingIntercepts.length) return false;
       if (s.role === "mainagent") return pendingIntercepts.some((r) => r.agent_name === "mainagent");
       if (s.role === "planner") return pendingIntercepts.some((r) => r.agent_name === "planner");
+      if (s.role === "verifier") return pendingIntercepts.some((r) => r.agent_name === "verifier");
       // Worker: extract intent ID from "worker#<intentID> · #<intentID>" / "work#N · #<intentID>" / "worker#<intentID>"
       return pendingIntercepts.some((r) => {
         const m = r.agent_name.match(/(?:·\s*#|^worker#)(\d+)$/);
@@ -1123,6 +1126,7 @@ export function useSessionsState(taskId: string, pendingInterceptsCount?: number
       (planLast.kind === "text" &&
         (planLast.is_error || planLast.summary === "（本轮规划已停止，可继续发送下一条提示）")));
   const plannerLive = !planSettled && (plannerRunningState ?? recentLive("plan"));
+  const verifierLive = recentLive("verify");
 
   // 只在「有东西正在流式」时才需要周期性重渲染：没有活的会话时，「活」这个渲染期判断
   // （recentLive 读 Date.now()）不会随时间改变，周期重渲染纯属浪费。此前是无条件每 1.5
@@ -1183,11 +1187,12 @@ export function useSessionsState(taskId: string, pendingInterceptsCount?: number
       buildSessionList({
         mainSessions,
         plannerSession: { ...PLANNER_SESSION, live: plannerLive },
+        verifierSession: { ...VERIFIER_SESSION, live: verifierLive },
         workerSessions,
         systemSession: SYSTEM_SESSION,
         locatedSession: resolvedLocated,
       }),
-    [mainSessions, plannerLive, workerSessions, resolvedLocated],
+    [mainSessions, plannerLive, verifierLive, workerSessions, resolvedLocated],
   );
 
   const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;

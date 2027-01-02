@@ -346,6 +346,23 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			ProxySnapshot: func(taskID int64) (string, string) {
 				return s.m.ProxySnapshotForTask(strconv.FormatInt(taskID, 10))
 			},
+			OnWAFBlock: func(taskID int64, rawURL string, status int, detail string) {
+				if taskID <= 0 {
+					return
+				}
+				t := s.m.TaskByID(strconv.FormatInt(taskID, 10))
+				if t == nil {
+					return
+				}
+				act := db.Activity{
+					Worker:  "verifier",
+					Kind:    "tool_result",
+					Tool:    "verify_http",
+					Summary: fmt.Sprintf("HTTP %d %s", status, rawURL),
+					Detail:  fmt.Sprintf("HTTP %d %s\n%s", status, rawURL, detail),
+				}
+				s.engine.observeEgress(t, act)
+			},
 			OnResult: func(res verifier.VerifyResult) {
 				if res.TaskID <= 0 {
 					return
@@ -361,6 +378,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				t := s.m.TaskByID(strconv.FormatInt(taskID, 10))
 				if t != nil && t.Store != nil {
 					_, _ = t.Store.AppendActivity(act)
+					if act.Kind == "tool_result" {
+						s.engine.observeEgress(t, act)
+						s.engine.observeEgressBlocked(t, act)
+					}
 				}
 			},
 		}))

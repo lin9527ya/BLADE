@@ -105,8 +105,9 @@ func (s *Server) pgRenameTaskCategory(w http.ResponseWriter, r *http.Request) {
 // taskCategoryPresetRequest carries the scenario defaults. Pointers distinguish
 // "leave unchanged" from an explicit false/0.
 type taskCategoryPresetRequest struct {
-	SeedFirstIntent        *bool `json:"seed_first_intent"`
-	DefaultCoverageEnabled *bool `json:"default_coverage_enabled"`
+	SeedFirstIntent        *bool   `json:"seed_first_intent"`
+	DefaultCoverageEnabled *bool   `json:"default_coverage_enabled"`
+	DefaultTaskMode        *string `json:"default_task_mode"`
 }
 
 func (s *Server) pgUpdateTaskCategoryPreset(w http.ResponseWriter, r *http.Request) {
@@ -137,12 +138,16 @@ func (s *Server) pgUpdateTaskCategoryPreset(w http.ResponseWriter, r *http.Reque
 	preset := db.TaskCategoryPreset{
 		SeedFirstIntent:        current.SeedFirstIntent,
 		DefaultCoverageEnabled: current.DefaultCoverageEnabled,
+		DefaultTaskMode:        current.DefaultTaskMode,
 	}
 	if req.SeedFirstIntent != nil {
 		preset.SeedFirstIntent = *req.SeedFirstIntent
 	}
 	if req.DefaultCoverageEnabled != nil {
 		preset.DefaultCoverageEnabled = *req.DefaultCoverageEnabled
+	}
+	if req.DefaultTaskMode != nil {
+		preset.DefaultTaskMode = db.NormalizeTaskMode(*req.DefaultTaskMode)
 	}
 	category, err := pg.UpdateTaskCategoryPreset(id, preset)
 	if err != nil {

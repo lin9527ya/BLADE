@@ -90,6 +90,7 @@ export interface TaskCategory {
   /** 场景预设：建任务未显式指定时按分类带出。 */
   seed_first_intent: boolean;
   default_coverage_enabled: boolean;
+  default_task_mode?: "coverage" | "reachability";
   created_at: string;
   updated_at: string;
 }
@@ -2038,7 +2039,7 @@ export interface LogLine {
   text: string;
 }
 
-export type SessionRole = "mainagent" | "planner" | "worker" | "system";
+export type SessionRole = "mainagent" | "planner" | "verifier" | "worker" | "system";
 export type SessionStatus =
   | "running"
   | "paused"

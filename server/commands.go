@@ -106,7 +106,7 @@ func (s *Server) pgTokenByModel(w http.ResponseWriter, r *http.Request) {
 	)
 	if sess == "" {
 		models, err = pg.TokenByModel(id)
-	} else if sess == "plan" || sess == "main" || strings.HasPrefix(sess, "main:") {
+	} else if sess == "plan" || sess == "verify" || sess == "main" || strings.HasPrefix(sess, "main:") {
 		taskID := id
 		expID := db.ParseExpID(id)
 		if t := s.m.ResolveTask(id); t != nil {

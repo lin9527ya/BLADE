@@ -718,6 +718,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// 场景预设：分类未显式指定的项按分类默认值带出；显式值优先。
 	seedFirstIntent := req.SeedFirstIntent
 	coverageEnabled := req.CoverageEnabled
+	taskMode := strings.TrimSpace(req.TaskMode)
 	if req.CategoryID != nil {
 		if category, cerr := s.m.pg.GetTaskCategory(*req.CategoryID); cerr == nil && category != nil {
 			if seedFirstIntent == nil {
@@ -726,8 +727,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			if coverageEnabled == nil {
 				coverageEnabled = &category.DefaultCoverageEnabled
 			}
+			if taskMode == "" && strings.TrimSpace(category.DefaultTaskMode) != "" {
+				taskMode = category.DefaultTaskMode
+			}
 		}
 	}
+	taskMode = db.NormalizeTaskMode(taskMode)
 	appMode := strings.ToLower(strings.TrimSpace(req.AppMode))
 	if appMode != "mobile" && (len(req.AppSamplePaths) > 0 || strings.TrimSpace(req.MobileDeviceID) != "") {
 		appMode = "mobile"
@@ -740,6 +745,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled:         coverageEnabled,
+		TaskMode:                taskMode,
 		InterceptRules:          interceptRules,
 		WorkerCount:             req.WorkerCount,
 		Remark:                  req.Remark,

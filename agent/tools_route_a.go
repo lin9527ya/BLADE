@@ -165,10 +165,27 @@ func (t *ToolSet) populateRouteAProjection(out map[string]any) {
 		delete(out, k)
 	}
 
+	taskMode := db.TaskModeCoverage
 	if t.taskID > 0 {
-		out["task_mode"] = t.ts.TaskMode(t.taskID)
+		taskMode = t.ts.TaskMode(t.taskID)
+		out["task_mode"] = taskMode
 		if pending := t.ts.PendingVerifyCount(t.taskID); pending > 0 {
 			out["pending_verify_count"] = pending
+		}
+	}
+	// In reachability (single-point breakthrough) mode, retain scope/host_count
+	// awareness while removing untested/coverage-flattening pressure metrics so
+	// Planner concentrates on the shortest high-impact path to top goals.
+	if taskMode == db.TaskModeReachability {
+		if cov, ok := out["coverage"].(map[string]any); ok {
+			slim := map[string]any{}
+			if sc, ok := cov["scope"]; ok {
+				slim["scope"] = sc
+			}
+			if hc, ok := cov["host_count"]; ok {
+				slim["host_count"] = hc
+			}
+			out["coverage"] = slim
 		}
 	}
 
@@ -259,6 +276,18 @@ func (t *ToolSet) populateRouteAProjection(out map[string]any) {
 			})
 		}
 		out["stale_notices"] = rows
+	}
+}
+
+// renderWorkerTaskModeBlock appends a concise exploration-mode mandate to the
+// Worker's launch turn so both Planner and Workers stay aligned on single-point
+// breakthrough (reachability) vs systematic coverage.
+func renderWorkerTaskModeBlock(mode string) string {
+	switch db.NormalizeTaskMode(mode) {
+	case db.TaskModeReachability:
+		return "\n\n【当前任务探索模式：reachability（单点打穿）】请聚焦最短高危路径直奔顶层目标（RCE/提权/核心后台接管/密钥或敏感凭据）；命中高价值线索时优先就地纵深打穿，切勿在无法升级到顶层目标的低危/普通横向问题上耗费轮次。"
+	default:
+		return ""
 	}
 }
 

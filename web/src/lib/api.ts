@@ -594,6 +594,7 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    taskMode?: "coverage" | "reachability";
     assetScopePolicy?: "exact" | "target";
     lootExecEnabled?: boolean;
     credentialAttemptBudget?: number; // -1=继承全局，0=不限
@@ -622,6 +623,7 @@ export const api = {
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
+      task_mode: input.taskMode ?? "coverage", // coverage=全面覆盖 | reachability=单点打穿
       asset_scope_policy: input.assetScopePolicy ?? "target", // 默认 target：目标所属全资产自动可测
       loot_exec_enabled: input.lootExecEnabled ?? false,
       credential_attempt_budget: input.credentialAttemptBudget,
@@ -696,8 +698,14 @@ export const api = {
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
-  updateTaskCategoryPreset: (id: number, preset: { seed_first_intent?: boolean; default_coverage_enabled?: boolean }) =>
-    patch<TaskCategory>(`/task-categories/${id}/preset`, preset),
+  updateTaskCategoryPreset: (
+    id: number,
+    preset: {
+      seed_first_intent?: boolean;
+      default_coverage_enabled?: boolean;
+      default_task_mode?: "coverage" | "reachability";
+    },
+  ) => patch<TaskCategory>(`/task-categories/${id}/preset`, preset),
   renameTaskCategory: (id: number, name: string) => patch<TaskCategory>(`/task-categories/${id}`, { name }),
   deleteTaskCategory: (id: number) => del<{ deleted: number }>(`/task-categories/${id}`),
   updateTaskCategory: (taskId: string, categoryId?: number) =>

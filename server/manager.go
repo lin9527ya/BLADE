@@ -88,6 +88,7 @@ type Task struct {
 	PlanHeartbeatSeconds int    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
 	WorkerCount          int    `json:"worker_count"`           // 每任务并发覆盖；0=跟随全局
 	CoverageEnabled      bool   `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
+	TaskMode             string `json:"task_mode"`              // coverage（全面覆盖）| reachability（单点打穿）
 	AssetScopePolicy     string `json:"asset_scope_policy"`     // exact | target（目标所属全资产）
 	LootExecEnabled      bool   `json:"loot_exec_enabled"`      // 任务级后渗透执行 opt-in；默认关
 	// CredentialAttemptBudget 是任务级凭据尝试预算/30分钟：-1=继承全局，0=不限。
@@ -2288,6 +2289,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds, WorkerCount: pt.WorkerCount,
 		CoverageEnabled:         pt.CoverageEnabled,
+		TaskMode:                pgdb.NormalizeTaskMode(pt.TaskMode),
 		AssetScopePolicy:        pt.AssetScopePolicy,
 		LootExecEnabled:         pt.LootExecEnabled,
 		CredentialAttemptBudget: pt.CredentialAttemptBudget,

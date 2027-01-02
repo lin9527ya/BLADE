@@ -113,3 +113,27 @@ test("buildSessionList retains non-deleted archived worker deep links in left wo
     ["101", "12"],
   );
 });
+
+test("buildSessionList places verifier session right under planner", () => {
+  const { mainSessions, plannerSession, systemSession } = fixedBase();
+  const verifierSession = {
+    id: "s-verifier",
+    role: "verifier",
+    title: "独立核验 Verifier · 漏洞复测",
+    status: "running",
+    live: true,
+    last_activity: "",
+  };
+  const result = buildSessionList({
+    mainSessions,
+    plannerSession,
+    verifierSession,
+    workerSessions: [workerSession("101", "running")],
+    systemSession,
+  });
+  assert.deepEqual(
+    result.grouped.verifier.map((s) => s.id),
+    ["s-verifier"],
+  );
+  assert.equal(result.sessions[2].id, "s-verifier");
+});

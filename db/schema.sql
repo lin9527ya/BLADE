@@ -834,6 +834,7 @@ CREATE INDEX IF NOT EXISTS idx_task_categories_name ON task_categories(name, id)
 
 ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS seed_first_intent BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS default_coverage_enabled BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS default_task_mode TEXT NOT NULL DEFAULT 'coverage';
 DROP TRIGGER IF EXISTS trg_task_categories_upd ON task_categories;
 CREATE TRIGGER trg_task_categories_upd BEFORE UPDATE ON task_categories
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

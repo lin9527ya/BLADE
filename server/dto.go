@@ -83,6 +83,7 @@ type TaskDTO struct {
 	ArchiveBlockedBy        string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs              []int64            `json:"company_ids"`
 	CoverageEnabled         bool               `json:"coverage_enabled"`          // 资产覆盖度功能开关(创建时定)
+	TaskMode                string             `json:"task_mode"`                 // coverage（全面覆盖）| reachability（单点打穿）
 	AssetScopePolicy        string             `json:"asset_scope_policy"`        // exact | target
 	LootExecEnabled         bool               `json:"loot_exec_enabled"`         // 任务级后渗透执行 opt-in
 	CredentialAttemptBudget int                `json:"credential_attempt_budget"` // -1=继承全局；0=不限
@@ -173,6 +174,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		SourceTaskIDs:           sourceIDs,
 		CompanyIDs:              lifecycle.CompanyIDs,
 		CoverageEnabled:         t.CoverageEnabled,
+		TaskMode:                db.NormalizeTaskMode(t.TaskMode),
 		AssetScopePolicy:        lifecycle.AssetScopePolicy,
 		LootExecEnabled:         lifecycle.LootExecEnabled,
 		CredentialAttemptBudget: lifecycle.CredentialAttemptBudget,

@@ -268,4 +268,63 @@ func TestRouteA_ThreeStageVerifierEndToEnd(t *testing.T) {
 	if len(afterRefuted) != len(beforeRefuted) {
 		t.Fatalf("proxy 502 must NOT add is_refuted negative fact: before=%d after=%d", len(beforeRefuted), len(afterRefuted))
 	}
+
+	// Stage 3c: WAF 403 / 429 block triggers OnWAFBlock and MUST NOT refute.
+	wafSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cf-Mitigated", "challenge")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("<html><title>Just a moment...</title>Cloudflare</html>"))
+	}))
+	defer wafSrv.Close()
+
+	var wafCallbackHits atomic.Int32
+	tier1WAF := &blindVerifierMockProvider{
+		step: func(call int, _ llm.CompletionRequest) llm.Message {
+			if call == 1 {
+				in, _ := json.Marshal(map[string]any{"method": "GET", "url": wafSrv.URL + "/admin"})
+				return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "w1", Name: "verify_http", Input: in}}}
+			}
+			in, _ := json.Marshal(map[string]any{
+				"proven": false,
+				"reason": "blocked by cloudflare 403",
+			})
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "w2", Name: "commit_verdict", Input: in}}}
+		},
+	}
+	engWAF := verifier.New(verifier.Options{
+		PG:              pg,
+		WorkDir:         workDir,
+		MinHostInterval: -1,
+		ResolveTier1Prov: func(int64) llm.Provider {
+			return tier1WAF
+		},
+		OnWAFBlock: func(int64, string, int, string) {
+			wafCallbackHits.Add(1)
+		},
+	})
+	recWAF, err := es.RecordFinding(context.Background(), db.RecordFindingInput{
+		TaskID: task.ID, ExplorationID: task.ExplorationID, IntentID: intentID,
+		VulnClass: "sqli", Name: "Real SQLi during WAF block", Severity: db.SeverityHigh,
+		Summary: "SQLi on /admin", Evidence: "curl " + wafSrv.URL + "/admin", Worker: "worker", Confidence: db.ConfidenceHigh,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pg.SetFindingVerifyPending(recWAF.FindingID, false)
+	resWAF, err := engWAF.VerifyFinding(context.Background(), recWAF.FindingID)
+	if err != nil {
+		t.Fatalf("Stage 3c verify failed: %v", err)
+	}
+	if wafCallbackHits.Load() < 1 {
+		t.Fatalf("expected OnWAFBlock callback to fire at least once")
+	}
+	if resWAF.VerifyStatus != db.VerifyStatusNeedsHumanConfirm {
+		t.Fatalf("WAF block must downgrade to needs_human_confirm instead of refuting, got %+v", resWAF)
+	}
+
+	// Verify parseActivitySession("verify") maps cleanly to worker="verifier".
+	vf, ok := parseActivitySession("verify")
+	if !ok || vf.Worker != "verifier" {
+		t.Fatalf("parseActivitySession(\"verify\") = (%+v, %v), want Worker=\"verifier\"", vf, ok)
+	}
 }

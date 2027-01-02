@@ -37,6 +37,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -540,6 +541,17 @@ function TaskDetailInner({ id }: { id: string }) {
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs sm:inline">
             {task.id}
           </code>
+          <Badge
+            variant="outline"
+            className="hidden shrink-0 text-[11px] sm:inline-flex"
+            title={
+              task.task_mode === "reachability"
+                ? "单点打穿模式：聚焦最短高危路径直奔顶层目标"
+                : "全面覆盖模式：系统覆盖范围内功能面并纵深挖掘"
+            }
+          >
+            {task.task_mode === "reachability" ? "单点打穿" : "全面覆盖"}
+          </Badge>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl
             task={task}

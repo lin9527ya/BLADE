@@ -72,6 +72,8 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 		return db.ActivitySessionFilter{Main: true, MainSeg: &seg}, true
 	case sess == "plan":
 		return db.ActivitySessionFilter{Worker: "planner"}, true
+	case sess == "verify":
+		return db.ActivitySessionFilter{Worker: "verifier"}, true
 	case strings.HasPrefix(sess, "slot:"):
 		n, err := strconv.Atoi(strings.TrimPrefix(sess, "slot:"))
 		if err != nil || n <= 0 {

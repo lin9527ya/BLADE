@@ -202,6 +202,7 @@ export function CreateTaskSheet({
   const [remark, setRemark] = React.useState(""); // 任务备注
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 创建时下发种子意图,worker 免等首轮 planner 直接开跑;默认关闭,走标准先规划再执行
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 资产覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
+  const [taskMode, setTaskMode] = React.useState<"coverage" | "reachability">("coverage"); // 探索模式：coverage=全面覆盖 | reachability=单点打穿
   const [assetScopePolicy, setAssetScopePolicy] = React.useState<"exact" | "target">("target"); // 资产范围策略;新任务默认 target=目标所属全资产自动可测
   const [lootExecEnabled, setLootExecEnabled] = React.useState(false); // 任务级后渗透执行 opt-in;默认关
   const [credentialBudget, setCredentialBudget] = React.useState(""); // 任务级凭据预算;-1/空=继承全局,0=不限
@@ -391,6 +392,7 @@ export function CreateTaskSheet({
     setPresetAppliedFor(categoryID);
     setSeedFirstIntent(category.seed_first_intent);
     setCoverageEnabled(category.default_coverage_enabled);
+    setTaskMode(category.default_task_mode === "reachability" ? "reachability" : "coverage");
   }, [open, categoryID, categories, presetAppliedFor]);
 
   async function createTask() {
@@ -424,6 +426,7 @@ export function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
+        taskMode,
         assetScopePolicy,
         lootExecEnabled,
         credentialAttemptBudget: credBudget,
@@ -466,6 +469,7 @@ export function CreateTaskSheet({
       setHeartbeatMin("10");
       setSeedFirstIntent(false);
       setCoverageEnabled(true);
+      setTaskMode("coverage");
       setAssetScopePolicy("target");
       setPresetAppliedFor(undefined);
       setInterceptRules([]);
@@ -812,9 +816,23 @@ export function CreateTaskSheet({
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
-                可选，单个分类；用于任务列表筛选和归档，不影响 Agent 执行。分类配置了场景预设时会带出种子意图 / 覆盖度。
+                可选，单个分类；用于任务列表筛选和归档，不影响 Agent 执行。分类配置了场景预设时会带出种子意图 / 覆盖度 / 探索模式。
               </FieldDescription>
             </Field>
+            <div className="grid gap-2">
+              <Label htmlFor="task-mode">探索模式</Label>
+              <NativeSelect
+                id="task-mode"
+                value={taskMode}
+                onChange={(e) => setTaskMode(e.target.value === "reachability" ? "reachability" : "coverage")}
+              >
+                <NativeSelectOption value="coverage">全面覆盖（Coverage · 系统覆盖功能面并纵深挖掘）</NativeSelectOption>
+                <NativeSelectOption value="reachability">单点打穿（Reachability · 聚焦最短高危路径直奔顶层目标）</NativeSelectOption>
+              </NativeSelect>
+              <p className="text-muted-foreground text-xs">
+                「全面覆盖」适合全面安全评估与多漏洞靶场；「单点打穿」适合红队拿权/RCE/CTF，发现高危突破口后集中算力纵深打穿，不为边缘覆盖率分心。
+              </p>
+            </div>
             <div className="grid gap-2">
               <Label htmlFor="description">描述</Label>
               <Textarea

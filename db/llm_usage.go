@@ -197,6 +197,8 @@ func (d *DB) SessionTokensByModel(taskID string, expID int64, sessionKey string)
 			)
 		}
 		return d.tokenByModelWhere("WHERE u.task_id = $1 AND u.worker IN ('planner', 'goals')", taskID)
+	case sessionKey == "verify":
+		return d.tokenByModelWhere("WHERE u.task_id = $1 AND u.worker = 'verifier'", taskID)
 	case sessionKey == "main" || strings.HasPrefix(sessionKey, "main:"):
 		seg := 0
 		if strings.HasPrefix(sessionKey, "main:") {

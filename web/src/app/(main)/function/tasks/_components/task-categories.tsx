@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import {
   Combobox,
   ComboboxChip,
@@ -467,7 +468,11 @@ export function CategoryManagementDialog({
   }
 
   // 场景预设：选中已有分类时，开关即时保存（不依赖"保存名称"按钮）。
-  async function savePreset(patch: { seed_first_intent?: boolean; default_coverage_enabled?: boolean }) {
+  async function savePreset(patch: {
+    seed_first_intent?: boolean;
+    default_coverage_enabled?: boolean;
+    default_task_mode?: "coverage" | "reachability";
+  }) {
     if (!selectedCategory || presetSaving) return;
     setPresetSaving(true);
     try {
@@ -637,6 +642,21 @@ export function CategoryManagementDialog({
                           />
                           默认启用资产覆盖度
                         </label>
+                        <div className="mt-1 grid gap-1.5">
+                          <span className="text-muted-foreground text-xs">默认探索模式</span>
+                          <NativeSelect
+                            value={selectedCategory.default_task_mode === "reachability" ? "reachability" : "coverage"}
+                            disabled={presetSaving}
+                            onChange={(e) =>
+                              void savePreset({
+                                default_task_mode: e.target.value === "reachability" ? "reachability" : "coverage",
+                              })
+                            }
+                          >
+                            <NativeSelectOption value="coverage">全面覆盖（Coverage）</NativeSelectOption>
+                            <NativeSelectOption value="reachability">单点打穿（Reachability）</NativeSelectOption>
+                          </NativeSelect>
+                        </div>
                       </div>
                     </Field>
                   )}
