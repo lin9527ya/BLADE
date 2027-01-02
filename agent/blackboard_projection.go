@@ -2,7 +2,6 @@ package agent
 
 import (
 	"encoding/json"
-	"math"
 	"strings"
 	"time"
 
@@ -679,312 +678,6 @@ func (t *ToolSet) populateDeltaChangedEntities(out map[string]any, changes db.Bl
 	}
 }
 
-// populateDriftSignals adds the planner-only structural drift diagnostics:
-// intents with no goal link, open goals with no live intent, the active deepen
-// focus age, and the candidate/confirmed finding split. They are descriptive,
-// not scheduling inputs; seeing them early is what lets the planner correct a
-// direction before momentum/focus compounds it.
-func (t *ToolSet) populateDriftSignals(out map[string]any) {
-	if t == nil || t.ts == nil {
-		return
-	}
-	drift := map[string]any{}
-	if n, err := t.ts.CountIntentsWithoutGoal(); err == nil {
-		drift["intents_without_goal"] = n
-	}
-	if n, err := t.ts.CountDeclaredGoalUnlinked(); err == nil {
-		drift["intents_goal_unlinked_declared"] = n
-	}
-	if n, err := t.ts.CountUnverifiedGoalLinkedIntents(); err == nil && n > 0 {
-		drift["intents_goal_link_unverified"] = n
-	}
-	if n, err := t.ts.CountCapabilityProducesMissingIntents(); err == nil && n > 0 {
-		drift["intents_capability_produces_missing"] = n
-	}
-	if n, err := t.ts.CountUnanchoredObservedFacts(); err == nil && n > 0 {
-		drift["unanchored_observed_facts"] = n
-	}
-	if n, err := t.ts.CountOpenGoalsWithoutLiveIntent(); err == nil {
-		drift["open_goals_without_live_intent"] = n
-	}
-	if n, err := t.ts.CountOpenGoalsWaitingOnly(); err == nil {
-		drift["open_goals_waiting_only"] = n
-	}
-	if ids, err := t.ts.LiveIntentIDsWithoutGoal(5); err == nil && len(ids) > 0 {
-		drift["intents_without_goal_ids"] = ids
-	}
-	var highImpactGoalIDs []int64
-	if goals, err := t.ts.ListByKind(db.KindGoal, 100); err == nil {
-		goalIDs := make([]int64, 0, len(goals))
-		for _, g := range goals {
-			if g != nil && g.State == "open" {
-				goalIDs = append(goalIDs, g.ID)
-				var gp struct {
-					Text string `json:"text"`
-				}
-				_ = json.Unmarshal(g.Payload, &gp)
-				if db.GoalRequiresHighImpact(gp.Text) {
-					highImpactGoalIDs = append(highImpactGoalIDs, g.ID)
-				}
-			}
-		}
-		if stats, derr := t.ts.GoalDriftFor(goalIDs); derr == nil {
-			gaps := make([]map[string]any, 0, 8)
-			for _, id := range goalIDs {
-				d, ok := stats[id]
-				if !ok || len(gaps) >= 8 {
-					continue
-				}
-				if !d.Blocked && !d.NoLive && d.Waiting == 0 && d.LastEvidenceAgeMinutes >= 0 && d.DirectNoYield == 0 {
-					continue
-				}
-				row := map[string]any{
-					"id": id, "no_live": d.NoLive, "blocked": d.Blocked, "waiting_intents": d.Waiting,
-					"direct_no_yield": d.DirectNoYield,
-				}
-				if d.LastEvidenceAgeMinutes >= 0 {
-					row["last_evidence_age_min"] = stabilizeAgeMinutes(d.LastEvidenceAgeMinutes)
-				}
-				gaps = append(gaps, row)
-			}
-			if len(gaps) > 0 {
-				drift["goal_gaps"] = gaps
-			}
-		}
-	}
-	if len(highImpactGoalIDs) > 0 {
-		caps, cerr := t.ts.GoalCapabilityProgress(highImpactGoalIDs)
-		aligns, aerr := t.ts.GoalIntentAlignmentStats(highImpactGoalIDs)
-		if cerr == nil && aerr == nil {
-			skews := make([]map[string]any, 0, len(highImpactGoalIDs))
-			for _, gid := range highImpactGoalIDs {
-				cp := caps[gid]
-				al := aligns[gid]
-				if !cp.Gap || al.PeripheralLive < 2 {
-					continue
-				}
-				if al.PeripheralLive <= al.AlignedLive && al.PeripheralLive*2 < al.LiveTotal {
-					continue
-				}
-				row := map[string]any{
-					"goal_id":         gid,
-					"live_total":      al.LiveTotal,
-					"aligned_live":    al.AlignedLive,
-					"peripheral_live": al.PeripheralLive,
-				}
-				if len(al.PeripheralIntentIDs) > 0 {
-					row["peripheral_intent_ids"] = al.PeripheralIntentIDs
-				}
-				if len(al.PeripheralRoutes) > 0 {
-					row["peripheral_routes"] = al.PeripheralRoutes
-				}
-				skews = append(skews, row)
-			}
-			if len(skews) > 0 {
-				drift["high_impact_goal_queue_skew"] = skews
-			}
-		}
-	}
-	if focus, err := t.ts.GetExplorationFocus(); err == nil && focus.Mode == db.ExploreModeDeepen {
-		drift["focus_mode"] = focus.Mode
-		if age, ok := focus.Age(time.Now()); ok {
-			drift["focus_age_min"] = stabilizeAgeMinutes(int(age.Minutes()))
-		}
-	}
-	active, aerr := t.ts.CountActiveFindings()
-	confirmed, cerr := t.ts.CountConfirmedFindings()
-	if aerr == nil && cerr == nil {
-		candidates := active - confirmed
-		if candidates < 0 {
-			candidates = 0
-		}
-		drift["findings_candidate_total"] = candidates
-		drift["findings_confirmed_total"] = confirmed
-		if confirmed > 0 {
-			drift["candidate_confirmed_ratio"] = math.Round(float64(candidates)/float64(confirmed)*100) / 100
-		}
-	}
-	// Outcome distribution by goal ownership: the ratio this whole change exists
-	// to move. If off-goal branches keep producing most facts/findings, the
-	// incentives are still wrong regardless of what the prompt says.
-	if share, n, err := t.ts.UnlinkedYieldShare(); err == nil && n > 0 {
-		drift["unlinked_branch_yield_share"] = math.Round(share*100) / 100
-		drift["yielded_facts_total"] = n
-	}
-	if mins, err := t.ts.StarvingGoalAgeMinutes(); err == nil && mins >= 0 {
-		drift["goal_gap_age_min"] = mins
-	}
-	if share, n, err := t.ts.HighPrioritySelfAssignedShare(); err == nil && n > 0 {
-		drift["priority_self_assigned_gt8_share"] = math.Round(share*100) / 100
-	}
-	if loops, err := t.ts.RepeatedCommandIntents(3, 5); err == nil && len(loops) > 0 {
-		rows := make([]map[string]any, 0, len(loops))
-		for _, l := range loops {
-			rows = append(rows, map[string]any{"intent_id": l.IntentID, "count": l.Count, "command": l.Command})
-		}
-		drift["repeated_command_intents"] = rows
-	}
-	if loops, err := t.ts.RepeatedOutputIntents(2, 5); err == nil && len(loops) > 0 {
-		rows := make([]map[string]any, 0, len(loops))
-		for _, l := range loops {
-			rows = append(rows, map[string]any{"intent_id": l.IntentID, "count": l.Count, "sha256": l.SHA256})
-		}
-		drift["repeated_output_intents"] = rows
-	}
-	var cveStats db.CVEIntentDistribution
-	if stats, err := t.ts.CVEIntentStats(); err == nil && stats.CVETotal > 0 {
-		cveStats = stats
-		drift["cve_intents_total"] = stats.CVETotal
-		drift["cve_intents_live"] = stats.CVELive
-		if stats.Total > 0 {
-			drift["cve_intent_share"] = math.Round(float64(stats.CVETotal)/float64(stats.Total)*100) / 100
-		}
-	}
-	// Only record the zero-endpoint Web gap metric when no active deepen focus or
-	// unadvanced breakthrough chains/findings are already waiting to be driven home.
-	suppressSurfaceGap := false
-	if focus, ferr := t.ts.GetExplorationFocus(); ferr == nil && focus.Mode == db.ExploreModeDeepen && focus.HasTargets() {
-		suppressSurfaceGap = true
-	}
-	if !suppressSurfaceGap {
-		if chains, ok := out["unadvanced_chains"].([]map[string]any); ok && len(chains) > 0 {
-			suppressSurfaceGap = true
-		}
-	}
-	if !suppressSurfaceGap {
-		if fhs, _ := t.ts.ListByKindState(db.KindFoothold, "active", 1); len(fhs) > 0 {
-			suppressSurfaceGap = true
-		} else if creds, _ := t.ts.ListByKindState(db.KindCredential, "active", 1); len(creds) > 0 {
-			suppressSurfaceGap = true
-		}
-	}
-	if !suppressSurfaceGap && t.as != nil && t.taskID > 0 {
-		if surf, ok := out["attack_surface"].(*db.AttackSurfaceSummary); ok && surf != nil {
-			if surf.HTTPServicesTotal > 0 && surf.EndpointsTotal == 0 {
-				if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
-					drift["http_services_without_endpoints"] = len(surf.ServicesWithoutEndpoints)
-				}
-			}
-		} else if sum, serr := t.as.TaskAttackSurfaceSummary(t.taskID, t.ts.ID()); serr == nil && sum != nil && sum.HTTPServicesTotal > 0 && sum.EndpointsTotal == 0 {
-			if doneTotal, derr := t.ts.CountFinishedIntents(); derr == nil && doneTotal >= 2 {
-				drift["http_services_without_endpoints"] = len(sum.ServicesWithoutEndpoints)
-			}
-		}
-	}
-	if len(drift) > 0 {
-		// Surface only objective mechanical loop/honeypot, open proof-gap, and
-		// goal-neutral CVE concentration observations (advisory only; never prescribes
-		// specific vulnerability classes or forces business-endpoint fanning).
-		var review []string
-		if loops, ok := drift["repeated_command_intents"].([]map[string]any); ok && len(loops) > 0 {
-			review = append(review, "有运行中的意图重复执行相同命令")
-		}
-		if loops, ok := drift["repeated_output_intents"].([]map[string]any); ok && len(loops) > 0 {
-			review = append(review, "有运行中的意图反复得到相同输出")
-			if cmds, ok2 := drift["repeated_command_intents"].([]map[string]any); ok2 && len(cmds) > 0 {
-				review = append(review, "存在疑似消耗型蜜罐/空转迹象：意图重复执行相同命令且输出重复（仅建议复核，不自动停止探索）")
-			}
-		}
-		if gaps, err := t.ts.OutstandingProofGaps(3); err == nil {
-			for _, g := range gaps {
-				if g.Severity == "critical" || g.Severity == "high" {
-					review = append(review, "存在未闭合的高价值证据缺口（open_proof_gap）")
-					break
-				}
-			}
-		}
-		if (cveStats.CVETotal >= 2 && cveStats.Total > 0 && float64(cveStats.CVETotal)/float64(cveStats.Total) >= 0.4) ||
-			(cveStats.CVELive >= 2 && cveStats.NonCVELive == 0) {
-			review = append(review, "当前较多探索集中在已知 CVE/组件指纹核验，请结合当前未达成目标自主判断是否需要同步推进目标自身真实攻击面实测")
-		}
-		if skews, ok := drift["high_impact_goal_queue_skew"].([]map[string]any); ok && len(skews) > 0 {
-			review = append(review, "高权限/控制权目标尚无高危漏洞、据点或有效凭据突破，但活跃队列中较多为非升级外围探测（如泛 IDOR/普通数据访问）；建议复核并将非升级支线降权或 park，把主力并发聚焦到可直接通向权限/凭据/代码执行的路径（若某越权直指管理员凭据/接管跳板请保留）")
-		}
-		if len(review) > 0 {
-			drift["review_suggested"] = review
-		}
-		out["drift"] = drift
-	}
-	// Advisory breadth/depth signals: facts only, no prescription. The planner
-	// decides whether to deepen a productive route, switch width, or keep waiting.
-	if stats, err := t.ts.RouteScorecard(12); err == nil && len(stats) > 0 {
-		hint := map[string]any{}
-		var stalled, productive, dormant []string
-		for _, r := range stats {
-			if r.Route == "" {
-				continue
-			}
-			switch r.ROIHint {
-			case "stalled":
-				if len(stalled) < 5 {
-					stalled = append(stalled, r.Route)
-				}
-			case "high_yield", "promising":
-				if len(productive) < 5 {
-					productive = append(productive, r.Route)
-				}
-			}
-			if r.Intents > 0 && r.Open+r.Running == 0 {
-				if len(dormant) < 5 {
-					dormant = append(dormant, r.Route)
-				}
-			}
-		}
-		if len(stalled) > 0 {
-			hint["stalled_routes"] = stalled
-		}
-		if len(productive) > 0 {
-			hint["productive_routes"] = productive
-		}
-		if len(dormant) > 0 {
-			hint["routes_without_live_intent"] = dormant
-		}
-		if gaps, gerr := t.ts.OutstandingProofGaps(5); gerr == nil && len(gaps) > 0 {
-			rows := make([]map[string]any, 0, len(gaps))
-			for _, g := range gaps {
-				rows = append(rows, map[string]any{"id": g.ID, "severity": g.Severity, "summary": clipLine(g.Summary, 120), "age_min": g.AgeMin})
-			}
-			hint["proof_gaps"] = rows
-			out["proof_gaps"] = rows
-		}
-		if low, lerr := t.ts.LowSeverityDerivedLiveIntents(5); lerr == nil && len(low) > 0 {
-			rows := make([]map[string]any, 0, len(low))
-			for _, l := range low {
-				rows = append(rows, map[string]any{
-					"intent_id": l.IntentID, "finding_id": l.FindingID, "severity": l.Severity,
-					"summary": clipLine(l.Summary, 100),
-				})
-			}
-			hint["low_severity_finding_branches"] = rows
-		}
-		if costs, cerr := t.ts.RouteCostStats(5); cerr == nil && len(costs) > 0 {
-			rows := make([]map[string]any, 0, len(costs))
-			for _, c := range costs {
-				rows = append(rows, map[string]any{
-					"route": c.Route, "tokens": c.InputTokens + c.OutputTokens + c.CacheRead + c.CacheWrite,
-					"cache_hit_rate": math.Round(c.CacheHitRate*100) / 100,
-				})
-			}
-			hint["route_cost"] = rows
-		}
-		if len(hint) > 0 {
-			out["exploration_hint"] = hint
-		}
-	}
-	if hyps, err := t.ts.ListHypotheses(10); err == nil && len(hyps) > 0 {
-		rows := make([]map[string]any, 0, len(hyps))
-		for _, h := range hyps {
-			row := map[string]any{"id": h.ID, "state": h.State, "summary": h.Summary,
-				"supports": h.Supports, "refutes": h.Refutes}
-			if h.Hypothesis != "" {
-				row["hypothesis"] = clipLine(h.Hypothesis, 160)
-			}
-			rows = append(rows, row)
-		}
-		out["hypotheses"] = rows
-	}
-}
-
 // populatePassiveHoneypotSignals emits review-only behavior signals that often
 // indicate a consumption honeypot (fake progress / endless pages / repeated
 // output). It never schedules, stops, or downgrades exploration by itself.
@@ -1181,7 +874,6 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 		lineageParents, lineageYields, lineageKinds := scopedIntentLineage(t.ts, openNodes, runNodes, pausedNodes, recentDone)
 		out["recent_done_intents"] = compactIntents(recentDone, lineageParents, lineageYields, lineageKinds)
 	}
-	t.populatePortfolioSignals(out)
 
 	totals := map[string]any{}
 	if states, err := t.ts.CountIntentStates(); err == nil {
@@ -1191,43 +883,37 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	if snap, err := t.ts.IntentDispatchSnapshot(); err == nil {
 		_, exploreClaimable := snap.ExploreWorkCounts()
 		out["claimable_intents"] = exploreClaimable
-		out["validation_open_intents"] = snap.ValidationOpen
-		out["validation_claimable_intents"] = snap.ValidationClaimable
-		out["validation_running_intents"] = snap.ValidationRunning
-		out["blocked_open_intents"] = snap.Blocked
-		out["strict_blocked_intents"] = snap.Blocked
+		if snap.ValidationOpen > 0 || snap.ValidationRunning > 0 {
+			out["validation_open_intents"] = snap.ValidationOpen
+			out["validation_claimable_intents"] = snap.ValidationClaimable
+			out["validation_running_intents"] = snap.ValidationRunning
+		}
 		if snap.Blocked > 0 {
+			out["blocked_open_intents"] = snap.Blocked
 			if blocked, berr := t.ts.ListBlockedOpenIntents(10); berr == nil && len(blocked) > 0 {
 				out["blocked_intents"] = blocked
 			}
 		}
 		out["frontier_open"] = snap.ExploreOpen
-		// waiting_intents 是休眠等前置的方向：不可领、不占槽位，但也不是已覆盖。
-		// 计数必须出现，否则 planner 看见 frontier 空了会以为"没方向了"而重派
-		// 一条一模一样的意图（它会再次进入 waiting，纯浪费一轮）。
-		out["waiting_intents"] = snap.Waiting
-		totals["waiting_intents"] = snap.Waiting
-		totals["open_intents"] = snap.ExploreOpen
-		totals["claimable"] = exploreClaimable
+		// waiting_intents 是休眠等前置的方向：仅非零时输出，减少零值噪音。
+		if snap.Waiting > 0 {
+			out["waiting_intents"] = snap.Waiting
+		}
 	}
 	if dt, err := t.ts.CountFinishedIntents(); err == nil {
 		out["done_intents_total"] = dt
-		totals["done_intents"] = dt
 	}
 	if total, err := t.ts.CountByKindExcludingState(db.KindIntent, db.StateIntentDeleted); err == nil {
 		out["intents_total"] = total
 	}
 	if total, err := t.ts.CountActiveFindings(); err == nil {
 		out["findings_total"] = total
-		totals["findings"] = total
 	}
 	if total, err := t.ts.CountConfirmedFindings(); err == nil {
 		out["findings_confirmed_total"] = total
-		totals["confirmed_findings"] = total
 	}
 	if total, err := t.ts.CountByKind(db.KindFact); err == nil {
 		out["facts"] = total
-		totals["facts"] = total
 	}
 	if total, err := t.ts.CountByKind(db.KindFoothold); err == nil {
 		out["footholds_total"] = total

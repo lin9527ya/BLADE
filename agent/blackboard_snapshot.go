@@ -72,7 +72,12 @@ func (t *ToolSet) projectionContractWithMode(out map[string]any, deltaMode bool)
 			if rows, ok := out[key].([]map[string]any); ok {
 				for _, r := range rows {
 					if id, ok := r["id"].(int64); ok {
-						r["evidence_state"] = states[id]
+						// Only attach evidence_state when a row carries an actionable warning
+						// flag (expired/contested/superseded/stale/refuted); skip benign
+						// observation_time_unknown noise on healthy rows.
+						if st, exists := states[id]; exists && hasActionableEvidenceFlag(st.Flags) {
+							r["evidence_state"] = st
+						}
 					}
 				}
 			}
@@ -102,4 +107,14 @@ func (t *ToolSet) projectionContractWithMode(out map[string]any, deltaMode bool)
 		}
 	}
 	out["read_status"] = map[string]any{"state": "complete", "sections": sections}
+}
+
+func hasActionableEvidenceFlag(flags []string) bool {
+	for _, f := range flags {
+		switch f {
+		case "expired", "contested", "superseded", "stale", "refuted":
+			return true
+		}
+	}
+	return false
 }

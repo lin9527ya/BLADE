@@ -150,10 +150,10 @@ func TestBlackboardViewEventCursor(t *testing.T) {
 		}
 		lastID = id
 	}
-	out := callTool(t, tools.PlannerTools(), "blackboard_view", `{"limit":1}`)
+	out := callTool(t, tools.PlannerTools(), "graph_overview", `{"limit":1}`)
 	var first map[string]any
 	if err := json.Unmarshal([]byte(out), &first); err != nil {
-		t.Fatalf("blackboard_view 不是 JSON: %v", err)
+		t.Fatalf("graph_overview 不是 JSON: %v", err)
 	}
 	cursor, _ := first["change_cursor"].(string)
 	if cursor == "" {
@@ -162,8 +162,71 @@ func TestBlackboardViewEventCursor(t *testing.T) {
 	if err := ts.SetNodeState(lastID, "dismissed"); err != nil {
 		t.Fatal(err)
 	}
-	second := callTool(t, tools.PlannerTools(), "blackboard_view", `{"limit":10,"change_cursor":"`+cursor+`"}`)
+	second := callTool(t, tools.PlannerTools(), "graph_overview", `{"limit":10,"change_cursor":"`+cursor+`"}`)
 	if !strings.Contains(second, `"operation":"update"`) {
 		t.Fatalf("对旧节点的更新应出现在增量变更里: %s", second)
+	}
+}
+
+func TestBlackboardPhase2ArchitecturalSlimming(t *testing.T) {
+	tools, ts, _ := newToolWorker(t)
+	healthyID, err := ts.AddNode(db.KindFact, map[string]any{"summary": "正常事实：端口 80 开放"}, 0, "confirmed", "work#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleID, err := ts.AddNode(db.KindFact, map[string]any{"summary": "旧凭据已失效"}, 0, "confirmed", "work#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newerID, err := ts.AddNode(db.KindFact, map[string]any{"summary": "新凭据生效"}, 0, "confirmed", "work#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Link(newerID, db.RelSupersedes, staleID); err != nil {
+		t.Fatal(err)
+	}
+
+	view := tools.blackboardViewData(20)
+	// Legacy wasted / noisy fields must not appear in default compact blackboard view.
+	for _, banned := range []string{
+		"deferred_parked_total", "dispatch_order", "strict_blocked_intents",
+		"validation_open_intents", "validation_claimable_intents", "validation_running_intents",
+		"waiting_intents", "blocked_open_intents", "drift", "exploration_focus", "frontier_budget", "route_scorecard",
+	} {
+		if _, ok := view[banned]; ok {
+			t.Fatalf("compact blackboardViewData must omit noisy/wasted key %q: %+v", banned, view[banned])
+		}
+	}
+	// Totals keeps intent state histogram without duplicating top-level counters.
+	totals, _ := view["totals"].(map[string]any)
+	if _, ok := totals["intents"]; !ok {
+		t.Fatalf("totals.intents must be preserved: %+v", totals)
+	}
+	for _, dup := range []string{"facts", "findings", "confirmed_findings", "open_intents", "done_intents", "claimable"} {
+		if _, ok := totals[dup]; ok {
+			t.Fatalf("totals must not duplicate top-level counter %q: %+v", dup, totals)
+		}
+	}
+	// Healthy rows must omit empty evidence_state; superseded rows must still carry it.
+	facts, _ := view["recent_facts"].([]map[string]any)
+	var sawHealthy, sawSuperseded bool
+	for _, f := range facts {
+		id, _ := f["id"].(int64)
+		_, hasES := f["evidence_state"]
+		if id == healthyID {
+			sawHealthy = true
+			if hasES {
+				t.Fatalf("healthy fact #%d must omit empty evidence_state: %+v", healthyID, f)
+			}
+		}
+		if id == staleID {
+			sawSuperseded = true
+			if !hasES {
+				t.Fatalf("superseded fact #%d must retain evidence_state: %+v", staleID, f)
+			}
+		}
+	}
+	if !sawHealthy || !sawSuperseded {
+		t.Fatalf("expected both healthy(%v) and superseded(%v) facts in recent_facts", sawHealthy, sawSuperseded)
 	}
 }

@@ -333,32 +333,8 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 		delete(states, db.StateIntentDeleted)
 		totals["intents"] = states
 	}
-	if v, ok := out["facts"]; ok {
-		totals["facts"] = v
-	}
-	if v, ok := out["findings_total"]; ok {
-		totals["findings"] = v
-	}
-	if v, ok := out["findings_confirmed_total"]; ok {
-		totals["confirmed_findings"] = v
-	}
-	if v, ok := out["footholds_total"]; ok {
-		totals["footholds"] = v
-	}
-	if v, ok := out["credentials_total"]; ok {
-		totals["credentials"] = v
-	}
 	if v, ok := out["edges_total"]; ok {
 		totals["edges"] = v
-	}
-	if v, ok := out["frontier_open"]; ok {
-		totals["open_intents"] = v
-	}
-	if v, ok := out["done_intents_total"]; ok {
-		totals["done_intents"] = v
-	}
-	if v, ok := out["claimable_intents"]; ok {
-		totals["claimable"] = v
 	}
 	routes := blackboardRoutes(out)
 	// blackboardRoutes only sees graphOverview's capped intent window. Replace the
@@ -411,13 +387,22 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	for _, k := range []string{
 		"folded_facts", "folded_intents", "folded_intents_note",
 		"related_tasks", "cold_digests_more",
+		"dispatch_order", "strict_blocked_intents", "deferred_parked_total",
 	} {
 		delete(out, k)
+	}
+	// Drop zero-valued auxiliary queue counters in compact blackboard view.
+	for _, k := range []string{
+		"validation_open_intents", "validation_claimable_intents", "validation_running_intents",
+		"waiting_intents", "blocked_open_intents",
+	} {
+		if n, ok := out[k].(int); ok && n == 0 {
+			delete(out, k)
+		}
 	}
 	if len(relatedSummary) > 0 {
 		out["related_tasks_summary"] = relatedSummary
 	}
-	t.populatePortfolioSignals(out)
 	truncateMaps := func(key string, n int) {
 		if arr, ok := out[key].([]map[string]any); ok && len(arr) > n {
 			out[key] = arr[:n]
@@ -797,7 +782,6 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	}
 	parentsOf, yieldsOf, lineageKinds := scopedIntentLineage(t.ts, openIntents, running, pausedIntents, recentDone)
 	out["open_intents"] = compactIntents(openIntents, parentsOf, yieldsOf, lineageKinds)
-	t.populatePortfolioSignals(out)
 	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf, lineageKinds)
 	// paused 既不是"待领"也不是"已结束"：此前三个桶都不收它，planner 在态势里完全看不到，
 	// 容易把一条被人为暂缓的方向当成从未派过而重派。

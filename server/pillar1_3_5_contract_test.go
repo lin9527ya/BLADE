@@ -137,20 +137,12 @@ func TestPillar5AdvisoryQueueCapAndCleanupTaskRuntimeState(t *testing.T) {
 	}
 
 	// Verify cleanupTaskRuntimeState clears every task-scoped map.
-	e.goalGapSeen.Store("42", &goalGapTracker{})
-	e.driftSeen.Store("42", &driftCorrectionTracker{})
 	e.ksRunner.lastRuns["42|cve_match"] = time.Now()
 	peerTechniqueDedup.Store("42|100|k", time.Now())
 	hostileAlertDedup.Store("42|trap|t", time.Now())
 
 	e.cleanupTaskRuntimeState("42")
 
-	if _, ok := e.goalGapSeen.Load("42"); ok {
-		t.Fatalf("goalGapSeen not cleaned")
-	}
-	if _, ok := e.driftSeen.Load("42"); ok {
-		t.Fatalf("driftSeen not cleaned")
-	}
 	if _, ok := e.lastTopic["42"]; ok {
 		t.Fatalf("lastTopic not cleaned")
 	}
@@ -178,85 +170,5 @@ func TestResidualAutonomyWorkerRunSecondsDefaultUnlimited(t *testing.T) {
 	}
 	if got := srv.agentRunSeconds("planner"); got != 1200 {
 		t.Fatalf("planner default run_seconds = %d, want 1200", got)
-	}
-}
-
-func TestSweepGoalDriftWakesOnQueueSkewRespectsCooldownAndResets(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
-	}
-	defer m.Close()
-
-	origSkew := driftQueueSkewWakeAfter
-	origRewake := driftRewakeAfter
-	driftQueueSkewWakeAfter = 15 * time.Millisecond
-	driftRewakeAfter = time.Hour
-	t.Cleanup(func() {
-		driftQueueSkewWakeAfter = origSkew
-		driftRewakeAfter = origRewake
-	})
-
-	e := NewEngine(m)
-	task, err := m.CreateTask("Drift sweep test", "获取目标后台管理员权限", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_, _ = m.pg.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
-	}()
-
-	goalID, err := task.Store.AddGoal(map[string]any{"text": "获取目标后台管理员权限"}, "planner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lastID int64
-	for i := 0; i < 3; i++ {
-		lastID, err = task.Store.AddIntentGraph(map[string]any{
-			"summary": "测试 /api/orders/{id} 横向越权查看他人订单",
-			"route":   "orders-idor",
-			"goal_id": goalID,
-		}, 6, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Drain any initial creation triggers so we observe only sweepGoalDrift wakes.
-	_ = task.drainTriggers()
-
-	// 1st sweep starts the drift clock; must not wake immediately.
-	e.sweepGoalDrift(task)
-	if evs := task.drainTriggers(); len(evs) != 0 {
-		t.Fatalf("first observation must not wake immediately, got: %+v", evs)
-	}
-
-	// After sustained threshold, 2nd sweep fires exactly one drift_correction wake.
-	time.Sleep(25 * time.Millisecond)
-	e.sweepGoalDrift(task)
-	evs := task.drainTriggers()
-	if len(evs) != 1 || evs[0].Kind != "drift_correction" {
-		t.Fatalf("expected 1 drift_correction trigger, got: %+v", evs)
-	}
-	if !strings.Contains(evs[0].Detail, "非升级外围探测") {
-		t.Fatalf("expected queue skew detail in drift trigger, got: %q", evs[0].Detail)
-	}
-
-	// 3rd sweep within re-wake cooldown must NOT spam another wake.
-	e.sweepGoalDrift(task)
-	if evs := task.drainTriggers(); len(evs) != 0 {
-		t.Fatalf("expected cooldown suppression, got: %+v", evs)
-	}
-
-	// Once an active foothold clears the capability gap, driftSeen resets cleanly.
-	fh, err := task.Store.AddNode(db.KindFoothold, map[string]any{"summary": "admin shell"}, 0, db.StateLootActive, "worker", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := task.Store.Link(lastID, db.RelYields, fh); err != nil {
-		t.Fatal(err)
-	}
-	e.sweepGoalDrift(task)
-	if _, ok := e.driftSeen.Load(task.ID); ok {
-		t.Fatalf("expected driftSeen cleared after capability breakthrough")
 	}
 }

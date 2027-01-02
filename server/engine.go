@@ -202,13 +202,6 @@ type Engine struct {
 	egressBreakerMu sync.Mutex
 	egressBreaker   *egressBreaker
 	egressPause     func(*Task) error
-	// goalGapSeen 目标断粮检查器状态：taskID -> (goalID -> 首次观测/上次唤醒时间)。
-	// 必须按任务隔离：Engine 是共享的，若只用一张 map，任务 A 的扫描会把任务 B
-	// 的条目当成"已不 starving"清掉。
-	goalGapSeen sync.Map // taskID -> *goalGapTracker
-	// driftSeen 目标偏航检查器状态：taskID -> *driftCorrectionTracker。按任务隔离，
-	// 持续满足偏航签名超过阈值才低频唤醒 Planner，不打断 Worker、不改写图谱。
-	driftSeen sync.Map // taskID -> *driftCorrectionTracker
 	// focusReviewSeen 聚焦复核提醒状态：taskID -> *focusReviewState。deepen 焦点
 	// 到期时改为唤醒规划者复核（保持 deepen 扣分），而不是静默降级回 explore。
 	focusReviewSeen sync.Map
@@ -739,8 +732,6 @@ func (e *Engine) cleanupTaskRuntimeState(taskID string) {
 	if e == nil || taskID == "" {
 		return
 	}
-	e.goalGapSeen.Delete(taskID)
-	e.driftSeen.Delete(taskID)
 	e.lastTopicMu.Lock()
 	delete(e.lastTopic, taskID)
 	e.lastTopicMu.Unlock()

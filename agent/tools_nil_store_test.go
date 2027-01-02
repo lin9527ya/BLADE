@@ -86,7 +86,8 @@ func TestWorkerScopeRequestToolIsProposalOnly(t *testing.T) {
 	}
 }
 
-// P0 只读取景工具：planner/main/worker 都应能按资产/路线查看窗口外黑板。
+// P0 只读取景工具：Route A 下 planner 使用精简 5+1 黑板核心读取工具，
+// mainagent/worker 保留完整只读取景与核对工具面。
 func TestBlackboardReadToolsSurface(t *testing.T) {
 	ts := NewToolSet(nil, "")
 	surfaces := map[string]map[string]bool{
@@ -94,7 +95,13 @@ func TestBlackboardReadToolsSurface(t *testing.T) {
 		"mainagent": namesOf(ts.MainAgentTools()),
 		"worker":    namesOf(ts.WorkerTools()),
 	}
-	for agent, have := range surfaces {
+	for _, want := range []string{"graph_overview", "query_entities", "list_facts", "node_detail", "expand_digest"} {
+		if !surfaces["planner"][want] {
+			t.Fatalf("planner 缺少核心黑板读取工具 %s", want)
+		}
+	}
+	for _, agent := range []string{"mainagent", "worker"} {
+		have := surfaces[agent]
 		for _, want := range []string{"asset_dossier", "blackboard_query", "verify_evidence", "route_dossier", "search_precedents"} {
 			if !have[want] {
 				t.Fatalf("%s 缺少只读取景/核对工具 %s", agent, want)
@@ -107,7 +114,7 @@ func TestBlackboardReadToolsSurface(t *testing.T) {
 	if surfaces["planner"]["propose_intents"] {
 		t.Fatal("propose_intents 只应给 worker，不应直接给 planner")
 	}
-	out := callTool(t, ts.PlannerTools(), "blackboard_query", `{}`)
+	out := callTool(t, ts.WorkerTools(), "blackboard_query", `{}`)
 	if !strings.Contains(out, "需要任务上下文") {
 		t.Fatalf("无任务上下文应拒绝: %s", out)
 	}

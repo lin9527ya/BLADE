@@ -704,6 +704,20 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		ri := agent.RunInfoFrom(ctx)
 		return ri.TaskID > 0 && pg.TaskLootExecEnabled(ri.TaskID)
 	}
+	taskHasLoot := func(ctx context.Context) bool {
+		ri := agent.RunInfoFrom(ctx)
+		if ri.ExplorationID <= 0 {
+			return true
+		}
+		es := pg.Exploration(ri.ExplorationID)
+		if n, err := es.CountByKind(db.KindFoothold); err == nil && n > 0 {
+			return true
+		}
+		if n, err := es.CountByKind(db.KindCredential); err == nil && n > 0 {
+			return true
+		}
+		return false
+	}
 	taskMobileBound := func(ctx context.Context) bool {
 		ri := agent.RunInfoFrom(ctx)
 		return ri.TaskID > 0 && pg.TaskHasMobileDevice(ri.TaskID)
@@ -852,9 +866,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				}
 			}
 		}
-		// loot_exec 默认关：未启用时**从工具面移除**，而不是让模型看见一个永远拒绝的工具——
-		// 那样每轮都会浪费一次调用去确认它能不能用。操作者打开设置后，下一次装配即出现。
-		if !lootExecEnabled() && !taskLootExecEnabled(ctx) {
+		// loot_exec 默认关：未启用时从工具面移除；即便全局开启，若本任务未显式开启任务级
+		// loot_exec_enabled 且尚无任何据点/凭据，也暂不挂载物理不可用的 6 个后渗透工具，
+		// 一旦产出 foothold/credential 下轮自动解锁。
+		if (!lootExecEnabled() && !taskLootExecEnabled(ctx)) || (!taskLootExecEnabled(ctx) && !taskHasLoot(ctx)) {
 			out = dropToolByName(out, toolpolicy.GatedTools("agent_loot_exec")...)
 		}
 		// OAST 未配置时同样从工具面移除：让模型看见一个永远拒绝的工具只会浪费调用。

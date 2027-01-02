@@ -154,12 +154,11 @@ func TestGoalAlignmentPlannerProjectionAndYieldScore(t *testing.T) {
 		}
 	}
 
-	// Planner view exposes goal_tier + capability_gap + queue skew advisory.
+	// Planner view exposes goal_tier + capability_gap cleanly without legacy drift blob.
 	plannerTools := *tools
 	plannerTools.worker = "planner"
 	pOut := map[string]any{}
 	plannerTools.populateGoals(pOut, 20)
-	plannerTools.populateDriftSignals(pOut)
 
 	goals, _ := pOut["goals"].([]map[string]any)
 	if len(goals) != 1 {
@@ -167,21 +166,6 @@ func TestGoalAlignmentPlannerProjectionAndYieldScore(t *testing.T) {
 	}
 	if goals[0]["goal_tier"] != "high_impact" || goals[0]["capability_gap"] != true {
 		t.Fatalf("planner goal row missing high_impact/capability_gap: %+v", goals[0])
-	}
-	drift, _ := pOut["drift"].(map[string]any)
-	skews, _ := drift["high_impact_goal_queue_skew"].([]map[string]any)
-	if len(skews) != 1 {
-		t.Fatalf("expected high_impact_goal_queue_skew in planner drift, got: %+v", drift)
-	}
-	reviews, _ := drift["review_suggested"].([]string)
-	foundAdvice := false
-	for _, r := range reviews {
-		if strings.Contains(r, "泛 IDOR") || strings.Contains(r, "非升级外围探测") {
-			foundAdvice = true
-		}
-	}
-	if !foundAdvice {
-		t.Fatalf("expected queue skew review_suggested advisory, got: %+v", reviews)
 	}
 
 	// Worker view must NOT include planner-only goal_tier/capability_gap fields (KV prefix stability).
