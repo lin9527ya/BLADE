@@ -137,23 +137,21 @@ func TestSystemHintDoesNotReceiveHumanAncestryBonus(t *testing.T) {
 	}
 }
 
-func TestDeepenFocusDoesNotDropNonFocusedTier(t *testing.T) {
+func TestRouteAPurePriorityOrderingDoesNotApplyFocusPenalty(t *testing.T) {
 	now := time.Now()
 	pFocus, _ := json.Marshal(map[string]any{"summary": "focused p5", "asset_ids": []int64{42}})
 	pOther, _ := json.Marshal(map[string]any{"summary": "other p7", "asset_ids": []int64{99}})
 	focusedP5 := &Node{ID: 1, Priority: 5, State: "open", CreatedAt: now, Payload: pFocus}
 	otherP7 := &Node{ID: 2, Priority: 7, State: "open", CreatedAt: now, Payload: pOther}
 
-	focus := ExplorationFocus{Mode: ExploreModeDeepen, FocusRoutes: []string{"admin-rce"}, FocusAssetIDs: []int64{42}}
-	scFocus, tierFocus := scoreIntentWithSignals(focusedP5, now, "admin-rce", 1, 1, false, focus, IntentDispatchSignals{})
-	scOther, tierOther := scoreIntentWithSignals(otherP7, now, "new-ssrf", 1, 1, false, focus, IntentDispatchSignals{})
+	scFocus := scoreIntentRouteA(focusedP5, now, "admin-rce", 1, 1, false)
+	scOther := scoreIntentRouteA(otherP7, now, "new-ssrf", 1, 1, false)
 
-	if tierFocus != 6 || tierOther != 7 {
-		t.Fatalf("expected P7 non-focused (tier 7) to strictly beat P5 focused (tier 6): focus=(tier=%d score=%.1f) other=(tier=%d score=%.1f)",
-			tierFocus, scFocus.Score, tierOther, scOther.Score)
+	if scOther.Score <= scFocus.Score {
+		t.Fatalf("expected P7 (%.1f) to strictly outrank P5 (%.1f) under Route A pure priority", scOther.Score, scFocus.Score)
 	}
-	if scOther.Components.Focus != -40 {
-		t.Fatalf("non-focused deepen score penalty should remain -40 within tier, got %.1f", scOther.Components.Focus)
+	if scOther.Components.Focus != 0 || scFocus.Components.Focus != 0 {
+		t.Fatalf("Route A must not apply heuristic focus adjustments, got focus=%+v other=%+v", scFocus.Components, scOther.Components)
 	}
 }
 

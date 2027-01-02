@@ -24,53 +24,36 @@ func TestExplorationFocusNormalizeAndMatches(t *testing.T) {
 	}
 }
 
-func TestScoreIntentWithSignalsTierAndBoundedAging(t *testing.T) {
+func TestScoreIntentRouteADeterministicPriorityAndDeps(t *testing.T) {
 	now := time.Now()
 	pLow, _ := json.Marshal(map[string]any{"summary": "old recon", "asset_ids": []int64{10}})
-	pFocus, _ := json.Marshal(map[string]any{"summary": "deep admin exploit", "asset_ids": []int64{42}})
+	pHigh, _ := json.Marshal(map[string]any{"summary": "deep admin exploit", "asset_ids": []int64{42}})
+	pRestart, _ := json.Marshal(map[string]any{"summary": "resumed", "resume_after_restart": true})
 
 	oldLow := &Node{ID: 1, Priority: 1, State: "open", CreatedAt: now.Add(-60 * time.Minute), Payload: pLow}
-	focusHigh := &Node{ID: 2, Priority: 8, State: "open", CreatedAt: now, Payload: pFocus}
+	highP8 := &Node{ID: 2, Priority: 8, State: "open", CreatedAt: now, Payload: pHigh}
+	resumed := &Node{ID: 3, Priority: 2, State: "open", CreatedAt: now, Payload: pRestart}
 
-	focus := ExplorationFocus{Mode: ExploreModeDeepen, FocusRoutes: []string{"admin-rce"}, FocusAssetIDs: []int64{42}}
-	signals := IntentDispatchSignals{
-		AncestryBonus:  map[int64]float64{2: 30},
-		RouteMomentum:  map[string]float64{"admin-rce": 15},
-		RunningByRoute: map[string]int{"admin-rce": 1},
-	}
+	scLow := scoreIntentRouteA(oldLow, now, "recon", 3, 5, false)
+	scHigh := scoreIntentRouteA(highP8, now, "admin-rce", 5, 5, false)
+	scDep := scoreIntentRouteA(highP8, now, "admin-rce", 5, 5, true)
+	scRes := scoreIntentRouteA(resumed, now, "recon", 1, 5, false)
 
-	scLow, tierLow := scoreIntentWithSignals(oldLow, now, "recon", 3, 5, false, focus, signals)
-	scFocus, tierFocus := scoreIntentWithSignals(focusHigh, now, "admin-rce", 5, 5, false, focus, signals)
-
-	if scLow.Components.Aging != 40 {
-		t.Fatalf("aging should cap at 40, got %.1f", scLow.Components.Aging)
+	if scLow.Components.Aging != 0 || scHigh.Components.Focus != 0 || scHigh.Components.Congestion != 0 {
+		t.Fatalf("Route A must not apply heuristic aging/focus/congestion: low=%+v high=%+v", scLow.Components, scHigh.Components)
 	}
-	if tierFocus <= tierLow || scFocus.Score <= scLow.Score {
-		t.Fatalf("focused high chain must dominate aged low recon: focus=(tier=%d, score=%.1f) vs low=(tier=%d, score=%.1f)",
-			tierFocus, scFocus.Score, tierLow, scLow.Score)
+	if scHigh.Score <= scLow.Score {
+		t.Fatalf("P8 must outscore P1: %.1f vs %.1f", scHigh.Score, scLow.Score)
 	}
-	if scFocus.Components.Route != 0 {
-		t.Fatalf("deepen mode must not apply breadth Route penalty to focused route, got %.1f", scFocus.Components.Route)
+	if scDep.Components.Dependency != -100 || scDep.Score >= scHigh.Score {
+		t.Fatalf("active advisory dependency must apply -100: dep=%+v", scDep)
 	}
-	if scFocus.Components.Focus != 120 || scFocus.Components.YieldMomentum != 45 || scFocus.Components.Congestion != -25 {
-		t.Fatalf("unexpected focus/yield/congestion components: %+v", scFocus.Components)
+	if scRes.Components.Restart != 100000 || scRes.Score <= scHigh.Score {
+		t.Fatalf("resume_after_restart must outscore normal priority: res=%+v", scRes)
 	}
-	// Verify an explicit +2 priority jump from Planner still outranks a focused
-	// chain (same quantized tier 7, higher total score), while a +3 jump (P9 vs
-	// P6) cleanly wins a full tier above focus.
-	freshP8 := &Node{ID: 3, Priority: 8, State: "open", CreatedAt: now, Payload: pLow}
-	focusP6 := &Node{ID: 2, Priority: 6, State: "open", CreatedAt: now, Payload: pFocus}
-	scFreshP8, tierFreshP8 := scoreIntentWithSignals(freshP8, now, "deserialization", 1, 5, false, focus, signals)
-	scFocusP6, tierFocusP6 := scoreIntentWithSignals(focusP6, now, "admin-rce", 5, 5, false, focus, signals)
-	if tierFreshP8 < tierFocusP6 || scFreshP8.Score <= scFocusP6.Score {
-		t.Fatalf("explicit P8 fresh direction must outrank P6 focused momentum chain: fresh=(tier=%d score=%.1f) vs focus=(tier=%d score=%.1f)",
-			tierFreshP8, scFreshP8.Score, tierFocusP6, scFocusP6.Score)
-	}
-	sum := scFocus.Components.Priority + scFocus.Components.Focus + scFocus.Components.YieldMomentum +
-		scFocus.Components.Dependency + scFocus.Components.Restart + scFocus.Components.Congestion +
-		scFocus.Components.Route + scFocus.Components.Aging + scFocus.Components.Retries
-	if math.Abs(sum-scFocus.Score) > 0.0001 {
-		t.Fatalf("score mismatch sum=%.4f total=%.4f", sum, scFocus.Score)
+	sum := scHigh.Components.Priority + scHigh.Components.Dependency + scHigh.Components.Restart
+	if math.Abs(sum-scHigh.Score) > 0.0001 {
+		t.Fatalf("score mismatch sum=%.4f total=%.4f", sum, scHigh.Score)
 	}
 }
 

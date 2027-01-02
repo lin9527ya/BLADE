@@ -142,30 +142,16 @@ func TestUnlinkedYieldShareMetric(t *testing.T) {
 	}
 }
 
-// TestUnverifiedGoalLinkDoesNotMoveTier: goal_link_verified is a hard-cap
-// eligibility signal now, not a scheduling tier bonus. Both links keep the soft
-// +40 and neither gets a tier shift.
+// TestUnverifiedGoalLinkDoesNotMoveTier verifies Route A scoring does not apply
+// hidden goal-tier or goal-link penalties behind Planner's explicit priority.
 func TestUnverifiedGoalLinkDoesNotMoveTier(t *testing.T) {
 	now := nowForTest()
 	verified := &Node{ID: 1, Priority: 5, State: "open"}
 	unverified := &Node{ID: 2, Priority: 5, State: "open"}
-	sig := IntentDispatchSignals{
-		GoalOpen:           map[int64]bool{1: true, 2: true},
-		GoalDemand:         map[int64]bool{},
-		GoalStale:          map[int64]bool{},
-		DriftedUnlinked:    map[int64]bool{},
-		GoalLinkUnverified: map[int64]bool{2: true},
-		AncestryBonus:      map[int64]float64{},
-		RouteMomentum:      map[string]float64{},
-		RunningByRoute:     map[string]int{},
-	}
-	scV, tierV := scoreIntentWithSignals(verified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	scU, tierU := scoreIntentWithSignals(unverified, now, "r1", 1, 1, false, ExplorationFocus{}, sig)
-	if scV.Components.GoalTier != 0 || scU.Components.GoalTier != 0 || tierV != tierU {
-		t.Fatalf("goal link must not move tier: verified=%d/%d unverified=%d/%d", tierV, scV.Components.GoalTier, tierU, scU.Components.GoalTier)
-	}
-	if scV.Components.Goal != 40 || scU.Components.Goal != 40 {
-		t.Fatalf("soft goal bonus: verified=%v unverified=%v", scV.Components.Goal, scU.Components.Goal)
+	scV := scoreIntentRouteA(verified, now, "r1", 1, 1, false)
+	scU := scoreIntentRouteA(unverified, now, "r1", 1, 1, false)
+	if scV.Score != scU.Score || scV.Components.GoalTier != 0 || scU.Components.GoalTier != 0 {
+		t.Fatalf("equal priority intents must score identically under Route A: verified=%+v unverified=%+v", scV, scU)
 	}
 }
 

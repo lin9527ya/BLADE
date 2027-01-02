@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -76,6 +77,26 @@ type Task struct {
 	AppManifestJSON         json.RawMessage `json:"app_manifest_json,omitempty"`
 	MobileDeviceID          string          `json:"mobile_device_id,omitempty"`
 	MobileProxyMode         string          `json:"mobile_proxy_mode,omitempty"`
+	// Route A: task_mode ("coverage" | "reachability") and immutable top-level
+	// goal_oracles JSON object used by Tier-0 zero-token Verifier.
+	TaskMode    string          `json:"task_mode"`
+	GoalOracles json.RawMessage `json:"goal_oracles,omitempty"`
+}
+
+// Task execution modes (Route A).
+const (
+	TaskModeCoverage     = "coverage"
+	TaskModeReachability = "reachability"
+)
+
+// NormalizeTaskMode normalizes empty or unknown task modes to coverage.
+func NormalizeTaskMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case TaskModeReachability:
+		return TaskModeReachability
+	default:
+		return TaskModeCoverage
+	}
 }
 
 // TaskDeleteCascadeOptions controls optional task-linked database cleanup inside
@@ -227,6 +248,8 @@ type TaskCreateOptions struct {
 	AppManifestJSON         json.RawMessage
 	MobileDeviceID          string
 	MobileProxyMode         string
+	TaskMode                string
+	GoalOracles             json.RawMessage
 }
 
 // MaxTaskWorkerCount 是每任务并发覆盖的硬上限。
@@ -387,6 +410,11 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		manifestRaw = json.RawMessage(`{}`)
 	}
 	mobileDev := strings.TrimPrefix(strings.TrimSpace(opts.MobileDeviceID), "adb:")
+	taskMode := NormalizeTaskMode(opts.TaskMode)
+	oraclesRaw := opts.GoalOracles
+	if len(oraclesRaw) == 0 {
+		oraclesRaw = json.RawMessage(`{}`)
+	}
 
 	t := &Task{
 		Name: opts.Name, CategoryID: opts.CategoryID, CategoryName: categoryName,
@@ -406,11 +434,13 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		AppManifestJSON:         manifestRaw,
 		MobileDeviceID:          mobileDev,
 		MobileProxyMode:         mobileProxyMode,
+		TaskMode:                taskMode,
+		GoalOracles:             oraclesRaw,
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, worker_count, remark, asset_scope_policy, loot_exec_enabled, credential_attempt_budget, app_mode, app_platform, app_package_name, app_sample_paths, app_manifest_json, mobile_device_id, mobile_proxy_mode)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.WorkerCount, opts.Remark, policy, opts.LootExecEnabled, credentialBudget, appMode, t.AppPlatform, t.AppPackageName, string(samplePathsRaw), string(manifestRaw), mobileDev, mobileProxyMode).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, worker_count, remark, asset_scope_policy, loot_exec_enabled, credential_attempt_budget, app_mode, app_platform, app_package_name, app_sample_paths, app_manifest_json, mobile_device_id, mobile_proxy_mode, task_mode, goal_oracles)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23::jsonb)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.WorkerCount, opts.Remark, policy, opts.LootExecEnabled, credentialBudget, appMode, t.AppPlatform, t.AppPackageName, string(samplePathsRaw), string(manifestRaw), mobileDev, mobileProxyMode, taskMode, string(oraclesRaw)).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.WorkerCount, t.Remark = opts.WorkerCount, opts.Remark
@@ -527,12 +557,12 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, COALESCE(pause_reason,''), queued, queued_at, COALESCE(queue_mode,''), COALESCE(egress_group,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, active_run_seconds, run_segment_started_at, COALESCE(worker_count,0), COALESCE(remark,''), COALESCE(asset_scope_policy,'exact'), COALESCE(loot_exec_enabled,false), COALESCE(credential_attempt_budget,-1), COALESCE(app_mode,'standard'), COALESCE(app_platform,''), COALESCE(app_package_name,''), COALESCE(app_sample_paths,'[]'::jsonb), COALESCE(app_manifest_json,'{}'::jsonb), COALESCE(mobile_device_id,''), COALESCE(mobile_proxy_mode,'usb_reverse')`
+description, goal, exploration_id, status, paused, COALESCE(pause_reason,''), queued, queued_at, COALESCE(queue_mode,''), COALESCE(egress_group,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, active_run_seconds, run_segment_started_at, COALESCE(worker_count,0), COALESCE(remark,''), COALESCE(asset_scope_policy,'exact'), COALESCE(loot_exec_enabled,false), COALESCE(credential_attempt_budget,-1), COALESCE(app_mode,'standard'), COALESCE(app_platform,''), COALESCE(app_package_name,''), COALESCE(app_sample_paths,'[]'::jsonb), COALESCE(app_manifest_json,'{}'::jsonb), COALESCE(mobile_device_id,''), COALESCE(mobile_proxy_mode,'usb_reverse'), COALESCE(task_mode,'coverage'), COALESCE(goal_oracles,'{}'::jsonb)`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	var sampleRaw, manRaw []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.PauseReason, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.EgressGroup, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.WorkerCount, &t.Remark, &t.AssetScopePolicy, &t.LootExecEnabled, &t.CredentialAttemptBudget, &t.AppMode, &t.AppPlatform, &t.AppPackageName, &sampleRaw, &manRaw, &t.MobileDeviceID, &t.MobileProxyMode); err != nil {
+	var sampleRaw, manRaw, oraclesRaw []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.PauseReason, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.EgressGroup, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &t.ActiveRunSeconds, &t.RunSegmentStartedAt, &t.WorkerCount, &t.Remark, &t.AssetScopePolicy, &t.LootExecEnabled, &t.CredentialAttemptBudget, &t.AppMode, &t.AppPlatform, &t.AppPackageName, &sampleRaw, &manRaw, &t.MobileDeviceID, &t.MobileProxyMode, &t.TaskMode, &oraclesRaw); err != nil {
 		return nil, err
 	}
 	if len(sampleRaw) > 0 {
@@ -541,8 +571,54 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	if len(manRaw) > 0 {
 		t.AppManifestJSON = json.RawMessage(manRaw)
 	}
+	t.TaskMode = NormalizeTaskMode(t.TaskMode)
+	if len(oraclesRaw) > 0 {
+		t.GoalOracles = json.RawMessage(oraclesRaw)
+	}
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
+}
+
+// GetTaskGoalOracles returns the immutable top-level goal_oracles JSON configured
+// for taskID (empty byte slice when none is set).
+func (d *DB) GetTaskGoalOracles(ctx context.Context, taskID int64) ([]byte, error) {
+	if taskID <= 0 {
+		return nil, nil
+	}
+	var raw []byte
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(goal_oracles, '{}'::jsonb) FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return raw, err
+}
+
+// SetTaskGoalOracles stores task-level immutable goal_oracles JSON (operator-side only).
+func (d *DB) SetTaskGoalOracles(taskID int64, raw json.RawMessage) error {
+	if taskID <= 0 {
+		return fmt.Errorf("invalid task id")
+	}
+	if len(raw) == 0 {
+		raw = json.RawMessage(`{}`)
+	}
+	_, err := d.Exec(`UPDATE tasks SET goal_oracles=$2::jsonb WHERE id=$1 AND deleted_at IS NULL`, taskID, string(raw))
+	return err
+}
+
+// GetTaskMode returns the normalized Route A task_mode ("coverage" | "reachability").
+func (d *DB) GetTaskMode(taskID int64) (string, error) {
+	if taskID <= 0 {
+		return TaskModeCoverage, nil
+	}
+	var mode string
+	err := d.QueryRow(`SELECT COALESCE(task_mode,'coverage') FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&mode)
+	if err == sql.ErrNoRows {
+		return TaskModeCoverage, nil
+	}
+	if err != nil {
+		return TaskModeCoverage, err
+	}
+	return NormalizeTaskMode(mode), nil
 }
 
 // SetParentRef records a task's parent task id (编排 agent spawn_task 关联).

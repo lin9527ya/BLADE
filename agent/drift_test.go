@@ -55,21 +55,14 @@ func TestOverviewDriftSignalsExposeGoalAndFindingSkew(t *testing.T) {
 	}
 
 	view := tools.graphOverviewData()
-	drift, _ := view["drift"].(map[string]any)
-	if drift == nil {
-		t.Fatalf("overview missing drift: %+v", view)
+	if _, hasDrift := view["drift"]; hasDrift {
+		t.Fatalf("Route A overview must omit noisy drift section: %+v", view["drift"])
 	}
-	if got := drift["intents_without_goal"]; got != 1 {
-		t.Fatalf("intents_without_goal=%v want 1", got)
+	if _, hasFocus := view["exploration_focus"]; hasFocus {
+		t.Fatalf("Route A overview must omit exploration_focus: %+v", view["exploration_focus"])
 	}
-	if got := drift["open_goals_without_live_intent"]; got != 1 {
-		t.Fatalf("open_goals_without_live_intent=%v want 1", got)
-	}
-	if drift["focus_mode"] != db.ExploreModeDeepen || drift["focus_age_min"] != 20 {
-		t.Fatalf("focus drift=%+v", drift)
-	}
-	if drift["findings_candidate_total"] != 1 || drift["findings_confirmed_total"] != 1 || drift["candidate_confirmed_ratio"] != float64(1) {
-		t.Fatalf("finding drift=%+v", drift)
+	if got := view["findings_confirmed_total"]; got != 1 {
+		t.Fatalf("findings_confirmed_total=%v want 1", got)
 	}
 
 	worker := tools.graphOverviewDataForWorker()

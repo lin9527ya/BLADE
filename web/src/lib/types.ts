@@ -58,6 +58,7 @@ export interface Task {
   loot_exec_enabled?: boolean; // 任务级后渗透执行 opt-in；默认关
   credential_attempt_budget?: number; // 任务级凭据尝试预算/30分钟：-1=继承全局，0=不限
   app_mode?: "standard" | "mobile";
+  task_mode?: "coverage" | "reachability";
   app_platform?: string;
   app_package_name?: string;
   mobile_sample_results?: AppUploadItem[];
@@ -1763,6 +1764,10 @@ export interface Finding {
   retract_reason?: string; // retracted 的撤回原因
   counterevidence?: string; // ruled_out 的反证（点名控制点）
   proof_gap?: string; // open_proof_gap 的缺口说明
+  verify_status?: "pending_verify" | "proven" | "refuted" | "needs_human_confirm" | string;
+  verified_by?: string;
+  verify_reason?: string;
+  is_non_replayable?: boolean;
   intent_id?: string;
   param_id?: string;
   task_id?: string;
@@ -3132,6 +3137,8 @@ export interface LLMProfile {
   cache_ttl?: string;
   // OpenAI Prompt Cache 保留策略（仅 openai / openai-responses）：
   prompt_cache_retention?: string;
+  // Route A 能力档位护栏：flagship | verify | fast
+  model_tier?: "flagship" | "verify" | "fast" | string;
   // 本配置对重试的覆盖（建连/空响应/同 provider 安全窗口）。留空/全 0 = 跟随全局策略。
   retry?: LLMRetryOverride;
 }

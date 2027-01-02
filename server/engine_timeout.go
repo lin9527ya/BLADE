@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -330,18 +329,10 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 				}
 			}
 		}
-		// 目标断粮与偏航巡检默认关闭（对齐 ARTEX 极简事件节律，避免高频碎片唤醒打断规划节奏）；
-		// 确需启用时设 BLADE_ENABLE_DRIFT_SWEEPS=1。安全/活性巡检（租约回收、依赖解锁、死锁恢复、deadline）始终启用。
-		if os.Getenv("BLADE_ENABLE_DRIFT_SWEEPS") == "1" {
-			if time.Since(lastGoalGapSweep) >= goalGapSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
-				lastGoalGapSweep = time.Now()
-				e.sweepStarvingGoals(t)
-			}
-			if time.Since(lastDriftSweep) >= driftSweepInterval && !e.isSettling(t.ID) && !e.IsPaused(t.ID) {
-				lastDriftSweep = time.Now()
-				e.sweepGoalDrift(t)
-			}
-		}
+		// Route A: drift/goal-gap background sweeps removed; Planner wakes strictly on
+		// real graph/verifier/lifecycle events and evaluates branch_token_costs itself.
+		_ = lastGoalGapSweep
+		_ = lastDriftSweep
 		// token 预算护栏：70/85/95% 各投递一次收敛提示；达到 100% **暂停任务**，
 		// 不终止、不出终局报告——由人决定是否继续。用户继续后同一档预算不再重复打断；
 		// 预算值被改过则重新生效（budgetAck 存的是当时的预算值）。

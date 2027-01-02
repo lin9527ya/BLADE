@@ -324,6 +324,16 @@ ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS cold_since_round BIGINT;
 -- 防止卡死/僵死的 Worker 让意图永久占位。owner 记当前领取者(work#N / chat)。
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS heartbeat_at     TIMESTAMPTZ;
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;
+-- Route A (CLARK slim blackboard): negative knowledge / deterministic folding / branch attribution / stale tail notice.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS is_refuted     BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS unlock_hint    TEXT    NOT NULL DEFAULT '';
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS folded_summary TEXT    NOT NULL DEFAULT '';
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS branch_root_id BIGINT;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS is_stale       BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS stale_reason   TEXT    NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_en_exp_refuted ON exploration_nodes(exploration_id, id) WHERE is_refuted = true;
+CREATE INDEX IF NOT EXISTS idx_en_exp_branch  ON exploration_nodes(exploration_id, branch_root_id) WHERE branch_root_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_en_exp_stale   ON exploration_nodes(exploration_id, id) WHERE is_stale = true;
 -- ck_node_kind: existing installs predate the 'digest' / 战果 / 检测 / AD kinds — recreate to allow them.
 DO $$
 BEGIN
@@ -793,6 +803,8 @@ ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_reasoning_effort_check
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_thinking_budget_tokens_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_thinking_budget_tokens_check
     CHECK (thinking_budget_tokens >= 0);
+-- Route A: model tier guard ('flagship' | 'fast' | 'verify') so Planner never downgrades to a fast model on failover.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS model_tier TEXT NOT NULL DEFAULT 'flagship';
 
 -- LLM 轮询熔断状态：某个配置连续失败(余额不足/key 失效/限流)后进入冷却，冷却期内
 -- 轮询直接跳过它。内存态为准，这里落库只为重启后不丢冷却窗口——加载时只取尚未
@@ -909,6 +921,9 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS app_sample_paths JSONB NOT NULL DEFAU
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS app_manifest_json JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mobile_device_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mobile_proxy_mode TEXT NOT NULL DEFAULT 'usb_reverse';
+-- Route A: task_mode ('coverage' | 'reachability') and immutable top-level goal_oracles for Tier-0 deterministic verification.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode    TEXT  NOT NULL DEFAULT 'coverage';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS goal_oracles JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS mobile_devices (
     id               TEXT PRIMARY KEY,
@@ -1642,6 +1657,12 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS due_at      TIMESTAMPTZ;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_score  DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS cve_ids     JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS remediation TEXT NOT NULL DEFAULT '';
+-- Route A: independent 3-stage Verifier state ('' = legacy row, 'pending_verify' | 'proven' | 'refuted' | 'needs_human_confirm').
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verify_status     TEXT    NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verified_by       TEXT    NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS verify_reason     TEXT    NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS is_non_replayable BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_findings_verify_pending ON findings(task_id, id) WHERE verify_status = 'pending_verify';
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_node_id ON findings(node_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);

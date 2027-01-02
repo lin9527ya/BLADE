@@ -6,9 +6,33 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"sync"
 
 	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/blade/toolwrap"
 )
+
+var (
+	toolMiddlewareMu sync.RWMutex
+	toolMiddleware   *toolwrap.Middleware
+)
+
+// SetToolMiddleware installs the process-wide physical-layer tool middleware
+// (nonce exfiltration block, per-root-domain rate limit, per-host RWMutex,
+// 3-domain fault classification).
+func SetToolMiddleware(mw *toolwrap.Middleware) {
+	toolMiddlewareMu.Lock()
+	toolMiddleware = mw
+	toolMiddlewareMu.Unlock()
+}
+
+// GetToolMiddleware returns the active tool middleware (nil when unset).
+func GetToolMiddleware() *toolwrap.Middleware {
+	toolMiddlewareMu.RLock()
+	mw := toolMiddleware
+	toolMiddlewareMu.RUnlock()
+	return mw
+}
 
 // DeferredInfo carries the deferred-tools wiring an agent needs to build its
 // Options: the MCP tool names whose schemas are withheld, the subset listed in the
@@ -73,8 +97,14 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		out = ToolResolve(ctx, agentKey, out)
 	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
+	ri := RunInfoFrom(ctx)
+	mw := GetToolMiddleware()
 	for i, t := range out {
-		out[i] = wrapUntrustedOutput(guardPanic(t))
+		wrapped := wrapUntrustedOutput(guardPanic(t))
+		if mw != nil && ri.TaskID > 0 {
+			wrapped = mw.Wrap(ri.TaskID, wrapped)
+		}
+		out[i] = wrapped
 	}
 	return out, def, cleanup
 }

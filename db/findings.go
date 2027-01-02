@@ -41,9 +41,25 @@ type DBFinding struct {
 	Counterevidence string // ruled_out 的反证(点名控制点)
 	ProofGap        string // open_proof_gap 的缺口说明
 	Report          string // 详细报告(Markdown);仅 GetFinding 填充,列表查询不带
+	VerifyStatus    string // Route A: '' (legacy) | pending_verify | proven | refuted | needs_human_confirm
+	VerifiedBy      string // Route A: oracle | verifier_llm | artifact_audit | human
+	VerifyReason    string // Route A: concise verifier conclusion
+	IsNonReplayable bool   // Route A: true when finding cannot be replayed over HTTP
 	CreatedAt       time.Time
 	TaskDescription string // populated via LEFT JOIN on tasks
 }
+
+// Finding verification states (Route A independent 3-stage Verifier).
+const (
+	VerifyStatusPending           = "pending_verify"
+	VerifyStatusProven            = "proven"
+	VerifyStatusRefuted           = "refuted"
+	VerifyStatusNeedsHumanConfirm = "needs_human_confirm"
+
+	VerifiedByTier0 = "verifier_tier0"
+	VerifiedByTier1 = "verifier_tier1"
+	VerifiedByHuman = "human"
+)
 
 // Finding triage states (findings.status).
 const (
@@ -231,7 +247,8 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id),
-	       COALESCE(f.confidence, ''), COALESCE(f.counterevidence, ''), COALESCE(f.proof_gap, ''), COALESCE(f.retract_reason, '')`
+	       COALESCE(f.confidence, ''), COALESCE(f.counterevidence, ''), COALESCE(f.proof_gap, ''), COALESCE(f.retract_reason, ''),
+	       COALESCE(f.verify_status, ''), COALESCE(f.verified_by, ''), COALESCE(f.verify_reason, ''), COALESCE(f.is_non_replayable, false)`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -245,7 +262,8 @@ func scanFindings(rows interface {
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount,
-			&f.Confidence, &f.Counterevidence, &f.ProofGap, &f.RetractReason); err != nil {
+			&f.Confidence, &f.Counterevidence, &f.ProofGap, &f.RetractReason,
+			&f.VerifyStatus, &f.VerifiedBy, &f.VerifyReason, &f.IsNonReplayable); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -658,7 +676,8 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount,
-			&f.Confidence, &f.Counterevidence, &f.ProofGap, &f.RetractReason, &f.Report); err != nil {
+			&f.Confidence, &f.Counterevidence, &f.ProofGap, &f.RetractReason,
+			&f.VerifyStatus, &f.VerifiedBy, &f.VerifyReason, &f.IsNonReplayable, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -813,7 +832,8 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount,
-		&f.Confidence, &f.Counterevidence, &f.ProofGap, &f.RetractReason, &f.Report)
+		&f.Confidence, &f.Counterevidence, &f.ProofGap, &f.RetractReason,
+		&f.VerifyStatus, &f.VerifiedBy, &f.VerifyReason, &f.IsNonReplayable, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -822,6 +842,157 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 	return f, nil
+}
+
+// GetFindingByNodeID looks up the latest standalone finding row bound to exploration
+// nodeID (or nil if none exists).
+func (d *DB) GetFindingByNodeID(nodeID int64) (*DBFinding, error) {
+	if nodeID <= 0 {
+		return nil, nil
+	}
+	f := &DBFinding{}
+	var aidsJSON string
+	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
+		FROM findings f
+		LEFT JOIN tasks t ON f.task_id = t.id
+		WHERE f.node_id = $1
+		ORDER BY f.id DESC LIMIT 1`, nodeID).Scan(
+		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount,
+		&f.Confidence, &f.Counterevidence, &f.ProofGap, &f.RetractReason,
+		&f.VerifyStatus, &f.VerifiedBy, &f.VerifyReason, &f.IsNonReplayable, &f.Report)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+	return f, nil
+}
+
+// SetFindingVerifyPending stamps a newly recorded finding as pending independent
+// verification and records whether it is marked non-replayable.
+func (d *DB) SetFindingVerifyPending(findingID int64, nonReplayable bool) error {
+	if findingID <= 0 {
+		return nil
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var nodeID sql.NullInt64
+	if err := tx.QueryRow(`UPDATE findings SET verify_status=$2, is_non_replayable=$3 WHERE id=$1 RETURNING node_id`,
+		findingID, VerifyStatusPending, nonReplayable).Scan(&nodeID); err != nil {
+		return err
+	}
+	if nodeID.Valid && nodeID.Int64 > 0 {
+		patch, _ := json.Marshal(map[string]any{
+			"verify_status":     VerifyStatusPending,
+			"is_non_replayable": nonReplayable,
+		})
+		if _, err := tx.Exec(`UPDATE exploration_nodes SET payload = COALESCE(payload,'{}'::jsonb) || $2::jsonb WHERE id=$1`,
+			nodeID.Int64, string(jsonbClean(patch))); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetFindingVerifyPending delegates to the underlying DB.
+func (s *ExplorationStore) SetFindingVerifyPending(findingID int64, nonReplayable bool) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.SetFindingVerifyPending(findingID, nonReplayable)
+}
+
+// UpdateFindingVerification persists the Verifier (or human) verdict on both the
+// findings table and its linked exploration_nodes payload, and synchronizes
+// findings.status so existing UI views stay consistent.
+func (d *DB) UpdateFindingVerification(findingID int64, verifyStatus, verifiedBy, reason string) error {
+	if findingID <= 0 {
+		return fmt.Errorf("invalid finding id")
+	}
+	verifyStatus = strings.TrimSpace(verifyStatus)
+	verifiedBy = strings.TrimSpace(verifiedBy)
+	reason = utf8Clean(strings.TrimSpace(reason))
+	triageStatus := ""
+	switch verifyStatus {
+	case VerifyStatusProven:
+		triageStatus = FindingConfirmed
+	case VerifyStatusRefuted:
+		triageStatus = FindingRuledOut
+	case VerifyStatusNeedsHumanConfirm:
+		triageStatus = FindingPending
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	var nodeID sql.NullInt64
+	err = tx.QueryRow(`
+UPDATE findings
+SET verify_status = $2,
+    verified_by = $3,
+    verify_reason = $4,
+    status = CASE
+        WHEN $5 <> '' AND status IN ('pending','in_progress','confirmed','ruled_out','open_proof_gap') THEN $5
+        ELSE status
+    END,
+    counterevidence = CASE
+        WHEN $2 = 'refuted' AND $4 <> '' AND COALESCE(counterevidence,'') = '' THEN $4
+        ELSE counterevidence
+    END
+WHERE id = $1
+RETURNING node_id`, findingID, verifyStatus, verifiedBy, reason, triageStatus).Scan(&nodeID)
+	if err != nil {
+		return err
+	}
+	if nodeID.Valid && nodeID.Int64 > 0 {
+		patch, _ := json.Marshal(map[string]any{
+			"verify_status": verifyStatus,
+			"verified_by":   verifiedBy,
+			"verify_reason": reason,
+		})
+		isRefuted := verifyStatus == VerifyStatusRefuted
+		if _, err := tx.Exec(`
+UPDATE exploration_nodes
+SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb,
+    is_refuted = CASE WHEN $3 THEN true ELSE is_refuted END,
+    content_version = content_version + 1
+WHERE id = $1`, nodeID.Int64, string(jsonbClean(patch)), isRefuted); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListPendingVerifyFindingIDs returns finding IDs for taskID that still await
+// independent verification (used on task resume/recovery).
+func (d *DB) ListPendingVerifyFindingIDs(taskID int64) ([]int64, error) {
+	if taskID <= 0 {
+		return nil, nil
+	}
+	rows, err := d.Query(`SELECT id FROM findings WHERE task_id=$1 AND verify_status=$2 ORDER BY id ASC`,
+		taskID, VerifyStatusPending)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // DeleteFinding removes a finding entirely: the standalone findings row and its
@@ -1042,7 +1213,11 @@ type FindingMeta struct {
 	Counterevidence string
 	// ProofGap is set when Status == FindingOpenProofGap: what is missing to
 	// close the candidate ("没找到控制点 ≠ 安全").
-	ProofGap string
+	ProofGap        string
+	VerifyStatus    string
+	VerifiedBy      string
+	VerifyReason    string
+	IsNonReplayable bool
 }
 
 // FindingMetaByNodeID maps a task's finding node ids to their standalone-row
@@ -1061,7 +1236,8 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		return out, nil
 	}
 	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, COALESCE(retract_reason,''), (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id),
-			COALESCE(confidence,''), COALESCE(counterevidence,''), COALESCE(proof_gap,'') FROM findings
+			COALESCE(confidence,''), COALESCE(counterevidence,''), COALESCE(proof_gap,''),
+			COALESCE(verify_status,''), COALESCE(verified_by,''), COALESCE(verify_reason,''), COALESCE(is_non_replayable,false) FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
 		return out, err
@@ -1072,7 +1248,8 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var m FindingMeta
 		var aidsJSON string
 		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.RetractReason, &m.TrafficCount,
-			&m.Confidence, &m.Counterevidence, &m.ProofGap); err != nil {
+			&m.Confidence, &m.Counterevidence, &m.ProofGap,
+			&m.VerifyStatus, &m.VerifiedBy, &m.VerifyReason, &m.IsNonReplayable); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)

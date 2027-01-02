@@ -25,6 +25,12 @@ import (
 // KindText/KindThinking arrive as streaming deltas (one event per fragment); a
 // contiguous run is coalesced into a single record so the trace shows whole
 // messages, not dozens of fragments.
+// CaptureRun drives one agent turn-to-completion over Session.Prompt and emits
+// coalesced Activity records. Exported for the independent Verifier package.
+func CaptureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	return captureRun(ctx, opts, input, emit)
+}
+
 func captureRun(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	s := agentcore.NewSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)

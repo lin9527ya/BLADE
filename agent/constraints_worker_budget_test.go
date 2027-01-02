@@ -45,9 +45,6 @@ func TestAddIntentIgnoresPlannerFixedBudgetByDefault(t *testing.T) {
 	if !strings.HasPrefix(out, "intent created:") {
 		t.Fatalf("add_intent failed: %s", out)
 	}
-	if !strings.Contains(out, "已忽略 Planner 设置的固定预算") || !strings.Contains(out, "max_turns=30") {
-		t.Fatalf("应明确告知预算字段被忽略：%s", out)
-	}
 	node, err := ts.GetNode(lootNodeID(t, out))
 	if err != nil || node == nil {
 		t.Fatalf("load stripped intent: %v %+v", err, node)
@@ -186,9 +183,5 @@ func TestNaturalCompletionConstraintAndWorkerOverride(t *testing.T) {
 	out := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"匿名候选 ≤12 次 live（出口 127.0.0.1:17890、≤2 req/s）","stop_condition":"③ 有候选才 ≤12 次 live，全 404 同形 negative 收口"}`)
 	if !strings.HasPrefix(out, "intent created:") {
 		t.Fatalf("add_intent failed: %s", out)
-	}
-	if !strings.Contains(out, "检测到 summary 含 Planner 自设的固定次数/轮次/时长上限") ||
-		!strings.Contains(out, "检测到 stop_condition 含 Planner 自设的固定次数/轮次/时长上限") {
-		t.Fatalf("应警告 Planner 的自由文本次数上限：%s", out)
 	}
 }

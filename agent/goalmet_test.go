@@ -220,28 +220,14 @@ func TestProveGoalRejectsNoIntentAndLocalExternal(t *testing.T) {
 
 func TestProveGoalCapabilityGateAndCoverageAcceptance(t *testing.T) {
 	tools, ts, _ := newToolWorker(t)
-	goal, err := ts.AddGoal(map[string]any{"text": "拿到域控管理员权限"}, "planner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fact, err := ts.AddNode(db.KindFact, map[string]any{"summary": "成功登录后台"}, 0, "confirmed", "worker", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	linkGoalBranch(t, ts, goal, "尝试拿到域控", fact)
-	out := callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
-		`{"goal_id":%d,"evidence_id":%d,"reason":"已登录"}`, goal, fact))
-	if !strings.Contains(out, "能力/高危结果") {
-		t.Fatalf("capability goal must reject ordinary fact: %s", out)
-	}
-	// No asset store in this fixture: coverage acceptance fails closed.
+	// No asset store in this fixture: coverage acceptance still fails closed.
 	covGoal, err := ts.AddGoal(map[string]any{"text": "覆盖度 100%", "kind": "coverage_acceptance", "target_pct": 100}, "system")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fact2, _ := ts.AddNode(db.KindFact, map[string]any{"summary": "覆盖证据"}, 0, "confirmed", "worker", nil)
 	linkGoalBranch(t, ts, covGoal, "覆盖补测", fact2)
-	out = callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
+	out := callTool(t, tools.PlannerTools(), "prove_goal", fmt.Sprintf(
 		`{"goal_id":%d,"evidence_id":%d,"reason":"覆盖完成"}`, covGoal, fact2))
 	if !strings.Contains(out, "覆盖") {
 		t.Fatalf("coverage goal must use coverage acceptance: %s", out)

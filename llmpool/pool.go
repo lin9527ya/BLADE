@@ -39,6 +39,9 @@ type Member struct {
 	// WindowTokens is the profile's context window in tokens. A member whose
 	// window can't hold the request is skipped rather than made to fail on it.
 	WindowTokens int
+	// Tier is the capability tier ("flagship" | "verify" | "fast"). Empty
+	// defaults to flagship for backward compatibility.
+	Tier string
 	// ProfileConfigured indicates runtime option fields below came from a real
 	// profile config (zero-valued test Members leave request options untouched).
 	ProfileConfigured    bool
@@ -51,12 +54,62 @@ type Member struct {
 	Prov                 llm.Provider
 }
 
+// Model capability tiers for failover tier protection.
+const (
+	TierFlagship = "flagship"
+	TierVerify   = "verify"
+	TierFast     = "fast"
+)
+
+type minTierCtxKey struct{}
+
+// WithMinTier attaches a minimum capability tier guardrail to ctx.
+// When set (e.g. TierFlagship for Planner), Pool refuses to silently degrade to
+// weaker tiers and returns ErrTierExhausted instead.
+func WithMinTier(ctx context.Context, tier string) context.Context {
+	return context.WithValue(ctx, minTierCtxKey{}, strings.TrimSpace(strings.ToLower(tier)))
+}
+
+// MinTierFrom extracts the minimum capability tier requested on ctx (empty = none).
+func MinTierFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(minTierCtxKey{}).(string)
+	return v
+}
+
+func tierRank(tier string) int {
+	switch strings.TrimSpace(strings.ToLower(tier)) {
+	case "", TierFlagship:
+		return 3
+	case TierVerify:
+		return 2
+	case TierFast:
+		return 1
+	default:
+		return 3
+	}
+}
+
+// TierSatisfies reports whether memberTier meets or exceeds minTier.
+func TierSatisfies(memberTier, minTier string) bool {
+	if minTier == "" {
+		return true
+	}
+	return tierRank(memberTier) >= tierRank(minTier)
+}
+
 // RankActive is the Rank the caller gives the chain head (the active profile, or
 // an explicitly bound one) so it always outranks any configured priority.
 const RankActive = int(^uint(0)>>1) - 1
 
 // ErrExhausted is returned when every member of the chain failed.
 var ErrExhausted = errors.New("LLM 轮询：所有配置均不可用")
+
+// ErrTierExhausted is returned when no healthy member meets the caller's
+// required minimum capability tier (preventing silent downgrade to a weak model).
+var ErrTierExhausted = errors.New("LLM 能力档位护栏：所要求档位暂无可用配置（禁止静默降级至弱模型）")
 
 // ErrContextWindowExceeded marks requests rejected locally because the calibrated
 // token estimate exceeds every configured member's context window.
@@ -283,8 +336,12 @@ func hasOtherFormat(rest []*Member, minWindow int, curFmt string) bool {
 func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	ctx, _ = WithRetryHint(ctx)
 	sid := sessionKey(ctx, req)
-	order, rawEst, est, maxWindow := p.orderFor(sid, req)
+	order, rawEst, est, maxWindow, tierErr := p.orderFor(ctx, sid, req)
 	return func(yield func(llm.StreamEvent, error) bool) {
+		if tierErr != nil {
+			yield(llm.StreamEvent{}, tierErr)
+			return
+		}
 		if len(order) == 0 {
 			yield(llm.StreamEvent{}, &ContextOverflowError{Estimated: est, MaxWindow: maxWindow})
 			return
@@ -419,7 +476,10 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	ctx, _ = WithRetryHint(ctx)
 	sid := sessionKey(ctx, req)
-	order, rawEst, est, maxWindow := p.orderFor(sid, req)
+	order, rawEst, est, maxWindow, tierErr := p.orderFor(ctx, sid, req)
+	if tierErr != nil {
+		return llm.Message{}, "", llm.Usage{}, tierErr
+	}
 	if len(order) == 0 {
 		return llm.Message{}, "", llm.Usage{}, &ContextOverflowError{Estimated: est, MaxWindow: maxWindow}
 	}
@@ -513,13 +573,19 @@ func nextEligible(rest []*Member, minWindow int) *Member {
 // groups with sticky affinity, and keep same-format profiles ahead of cross-format
 // ones so prompt KV cache stays hot. If every fitting member is tripped, probes
 // ordered by earliest cooldown recovery; never forces a guaranteed-400 over-window request.
-func (p *Pool) orderFor(sid string, req llm.CompletionRequest) ([]*Member, int, int, int) {
+func (p *Pool) orderFor(ctx context.Context, sid string, req llm.CompletionRequest) ([]*Member, int, int, int, error) {
 	rawEst := estimateTokens(req)
+	minTier := MinTierFrom(ctx)
 	var open, fitting []*Member
 	maxWindow := 0
 	reportedEst := rawEst
 	reportedSet := false
+	tierEligible := 0
 	for _, m := range p.members {
+		if !TierSatisfies(m.Tier, minTier) {
+			continue
+		}
+		tierEligible++
 		if m.WindowTokens > maxWindow {
 			maxWindow = m.WindowTokens
 		}
@@ -538,10 +604,13 @@ func (p *Pool) orderFor(sid string, req llm.CompletionRequest) ([]*Member, int, 
 		open = append(open, m)
 	}
 	if len(open) == 0 {
-		if len(fitting) == 0 {
-			return nil, rawEst, reportedEst, maxWindow
+		if minTier != "" && (tierEligible == 0 || len(fitting) > 0) {
+			return nil, rawEst, reportedEst, maxWindow, fmt.Errorf("%w: required_tier=%s eligible=%d", ErrTierExhausted, minTier, tierEligible)
 		}
-		return p.allTrippedOrder(fitting), rawEst, rawEst, maxWindow
+		if len(fitting) == 0 {
+			return nil, rawEst, reportedEst, maxWindow, nil
+		}
+		return p.allTrippedOrder(fitting), rawEst, rawEst, maxWindow, nil
 	}
 	var rotated []*Member
 	if sid == "" {
@@ -549,7 +618,7 @@ func (p *Pool) orderFor(sid string, req llm.CompletionRequest) ([]*Member, int, 
 	} else {
 		rotated = rotateGroupsSticky(open, sessionHash(sid), p.pinnedMember(sid))
 	}
-	return preferSameFormat(rotated, p.preferredFormat(sid, open)), rawEst, rawEst, maxWindow
+	return preferSameFormat(rotated, p.preferredFormat(sid, open)), rawEst, rawEst, maxWindow, nil
 }
 
 func (p *Pool) allTrippedOrder(fitting []*Member) []*Member {

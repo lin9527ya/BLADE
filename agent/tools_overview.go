@@ -250,6 +250,7 @@ const recentFactsCap = 20
 func (t *ToolSet) graphOverviewData() map[string]any {
 	return t.snapshotProjection(func(view *ToolSet) map[string]any {
 		out := view.graphOverviewDataInternal()
+		view.populateRouteAProjection(out)
 		view.projectionContract(out)
 		if version, err := view.ts.BlackboardVersion(context.Background()); err == nil {
 			out["revision"] = version.RevisionString()
@@ -452,6 +453,7 @@ func (t *ToolSet) blackboardViewInternal(limit int, deltaOnly bool, cursor ...st
 	out["change_cursor"] = changes.Cursor
 	out["changes_status"] = changes.Status
 	out["resync_required"] = changes.Resync
+	t.populateRouteAProjection(out)
 	t.projectionContract(out)
 	applyProjectionBudget(out)
 	markTruncatedSections(out)
@@ -904,6 +906,15 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 		if n.FindingStatus != "" {
 			m["finding_status"] = n.FindingStatus
 		}
+		if vs, ok := fp["verify_status"].(string); ok && strings.TrimSpace(vs) != "" {
+			m["verify_status"] = vs
+		}
+		if vb, ok := fp["verified_by"].(string); ok && strings.TrimSpace(vb) != "" {
+			m["verified_by"] = vb
+		}
+		if vr, ok := fp["verify_reason"].(string); ok && strings.TrimSpace(vr) != "" {
+			m["verify_reason"] = clipLine(vr, 160)
+		}
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本漏洞由哪个意图产生
 		}
@@ -924,6 +935,17 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 		m := compactNode(n)
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本事实由哪个意图产生
+		}
+		if n.IsRefuted {
+			m["is_refuted"] = true
+			if n.FoldedSummary != "" {
+				m["folded_summary"] = n.FoldedSummary
+			}
+			if n.UnlockHint != "" {
+				m["unlock_hint"] = n.UnlockHint
+			}
+			recentFacts = append(recentFacts, m)
+			continue
 		}
 		// confidence 带进概览：让规划者一眼看出哪条结论只是 inferred（尤其否定结论
 		// 别当铁案）；evidence 较长，留给 node_detail(id)。
@@ -1012,7 +1034,6 @@ func (t *ToolSet) graphOverviewDataInternalWithAttention(attention bool) map[str
 	}
 	if attention {
 		t.attentionWindows(out, tracking)
-		t.populateDriftSignals(out)
 	}
 	t.populateStrategicFrontier(out, tracking)
 	if capCounts, err := t.ts.CapabilitiesTotals(); err == nil && len(capCounts) > 0 {

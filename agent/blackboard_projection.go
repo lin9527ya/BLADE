@@ -1355,7 +1355,6 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	}
 
 	out["totals"] = totals
-	t.populateDriftSignals(out)
 	// The revision change feed is the only incremental cursor; the old node-id
 	// cursor could not see updates to existing nodes and is gone.
 	bbMeta := map[string]any{
@@ -1409,6 +1408,7 @@ func (t *ToolSet) blackboardDeltaCore(limit int, changes db.BlackboardChanges) m
 	// Static background sections already live in the hot session's baseline
 	// snapshot; only their changes belong in a delta round.
 	delete(out, "coverage")
+	t.populateRouteAProjection(out)
 	t.projectionContractDelta(out)
 	return out
 }

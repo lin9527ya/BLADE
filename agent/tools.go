@@ -143,6 +143,9 @@ type ToolSet struct {
 	// notifyPeerTechnique, if set, broadcasts a proven in-task bypass technique
 	// or newly populated shared HTTP session to all other running sibling workers.
 	notifyPeerTechnique func(ev PeerTechniqueEvent)
+	// onFindingRecorded, if set, enqueues a newly recorded finding into the
+	// independent 3-stage Verifier pipeline (Route A).
+	onFindingRecorded func(findingID int64)
 }
 
 // PeerTechniqueEvent carries a verified in-task discovery (bypass technique,
@@ -221,6 +224,12 @@ func (t *ToolSet) SetNotifyPremiseInvalidated(fn func(impactedIntentIDs []int64,
 // verified bypass techniques and shared HTTP sessions.
 func (t *ToolSet) SetNotifyPeerTechnique(fn func(ev PeerTechniqueEvent)) {
 	t.notifyPeerTechnique = fn
+}
+
+// SetOnFindingRecorded wires the asynchronous independent Verifier callback
+// triggered whenever report_finding persists a new finding.
+func (t *ToolSet) SetOnFindingRecorded(fn func(findingID int64)) {
+	t.onFindingRecorded = fn
 }
 
 // SetNotifyAsset wires a wakeup after insert_assets registers new assets.
@@ -762,8 +771,9 @@ func jsonResult(v any) (actool.Result, error) {
 // state-machine tools remain available on WorkerTools / MainAgentTools / catalog.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	tools := []actool.CoreTool{
-		// 核心黑板读取（ARTEX 原生 5 件套）
+		// 核心黑板读取（ARTEX 原生 5 件套 + Route A 实体检索/失效标记）
 		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.expandDigest(),
+		t.queryEntities(), t.markFactStale(),
 		// 经规划者只读复现的漏洞上报 + 范围管理
 		t.addFinding(), t.addTaskScope(), t.addCompanyScope(),
 		// Worker 轨迹回看与就地纠偏/止损

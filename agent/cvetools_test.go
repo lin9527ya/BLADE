@@ -365,26 +365,8 @@ func TestDriftDetectsCVETunnelingAndZeroEndpointWebGap(t *testing.T) {
 	if _, ok := overview["attack_surface"]; !ok {
 		t.Fatalf("graph overview missing attack_surface: %+v", overview)
 	}
-	drift, _ := overview["drift"].(map[string]any)
-	if drift == nil {
-		t.Fatalf("expected drift map in overview")
-	}
-	if drift["cve_intents_total"] != 2 {
-		t.Fatalf("expected cve_intents_total=2, got %+v", drift["cve_intents_total"])
-	}
-	reviews, _ := drift["review_suggested"].([]string)
-	joined := strings.Join(reviews, "\n")
-	if !strings.Contains(joined, "已知 CVE") || !strings.Contains(joined, "结合当前未达成目标自主判断") {
-		t.Fatalf("expected goal-neutral CVE-tunnel observation in drift.review_suggested, got %+v", reviews)
-	}
-	if strings.Contains(joined, "越权、业务逻辑") {
-		t.Fatalf("drift.review_suggested must not hard-push IDOR/business-logic over the task goal, got %+v", reviews)
-	}
-	if strings.Contains(joined, "endpoints=0") {
-		t.Fatalf("drift.review_suggested must not nag endpoints=0 mapping; objective attack_surface metric is already exposed, got %+v", reviews)
-	}
-	if drift["http_services_without_endpoints"] != 1 {
-		t.Fatalf("expected objective http_services_without_endpoints=1 metric in drift, got %+v", drift["http_services_without_endpoints"])
+	if _, hasDrift := overview["drift"]; hasDrift {
+		t.Fatalf("Route A overview must omit noisy drift map: %+v", overview["drift"])
 	}
 }
 
@@ -434,22 +416,6 @@ func TestAddIntentSoftWarnsOnCVESkewAndBannerHighlightsImbalance(t *testing.T) {
 	out2 := callTool(t, tools.PlannerTools(), "add_intent", `{"summary":"验证 WordPress 6.4.2 CVE-2024-22222","route":"cve-2024-22222"}`)
 	if !strings.HasPrefix(out2, "intent created:") {
 		t.Fatalf("expected 2nd CVE intent to succeed cleanly, got: %s", out2)
-	}
-
-	// Budget banner reports objective worker state without prescriptive CVE scolding.
-	banner := renderFrontierBudgetBanner(map[string]any{
-		"frontier_budget": map[string]any{
-			"workers":        5,
-			"idle_workers":   2,
-			"running":        2,
-			"claimable":      1,
-			"standby_target": 4,
-			"cve_live":       3,
-			"non_cve_live":   0,
-		},
-	})
-	if !strings.Contains(banner, "空闲 Worker=2 / 总=5") || strings.Contains(banner, "CVE 占比失衡提醒") {
-		t.Fatalf("expected concise objective banner without CVE scolding, got:\n%s", banner)
 	}
 	_ = ts
 }

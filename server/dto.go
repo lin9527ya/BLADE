@@ -464,6 +464,10 @@ type FindingDTO struct {
 	RetractReason   string `json:"retract_reason"`
 	Counterevidence string `json:"counterevidence"`
 	ProofGap        string `json:"proof_gap"`
+	VerifyStatus    string `json:"verify_status,omitempty"`
+	VerifiedBy      string `json:"verified_by,omitempty"`
+	VerifyReason    string `json:"verify_reason,omitempty"`
+	IsNonReplayable bool   `json:"is_non_replayable,omitempty"`
 	Report          string `json:"report,omitempty"` // 详细报告(Markdown);仅详情接口返回,列表为空
 	// 发现协作：详情接口返回；列表不携带，避免列表 payload 膨胀。
 	Assignee    string              `json:"assignee,omitempty"`
@@ -579,6 +583,10 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.TrafficCount = m.TrafficCount
 			d.Counterevidence = m.Counterevidence
 			d.ProofGap = m.ProofGap
+			d.VerifyStatus = m.VerifyStatus
+			d.VerifiedBy = m.VerifiedBy
+			d.VerifyReason = m.VerifyReason
+			d.IsNonReplayable = m.IsNonReplayable
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
 		}
 		out = append(out, d)
@@ -620,6 +628,10 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		RetractReason:   f.RetractReason,
 		Counterevidence: f.Counterevidence,
 		ProofGap:        f.ProofGap,
+		VerifyStatus:    f.VerifyStatus,
+		VerifiedBy:      f.VerifiedBy,
+		VerifyReason:    f.VerifyReason,
+		IsNonReplayable: f.IsNonReplayable,
 		Report:          f.Report,
 		TS:              rfc3339(f.CreatedAt),
 	}

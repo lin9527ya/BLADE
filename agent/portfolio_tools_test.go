@@ -162,14 +162,8 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 	if budgetMap["idle_workers"] != 2 || budgetMap["paused_deferred"] != 1 {
 		t.Fatalf("expected objective idle/paused metrics in frontier_budget, got %+v", budgetMap)
 	}
-	banner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": budgetMap})
-	for _, want := range []string{"空闲 Worker=2 / 总=3", "running=1"} {
-		if !strings.Contains(banner, want) {
-			t.Fatalf("banner missing %q:\n%s", want, banner)
-		}
-	}
 
-	// Overloaded queue (claimable >= softCap) suppresses idle/standby nudges; objective fields carry the state without scolding banners.
+	// Overloaded queue (claimable >= softCap) suppresses idle/standby nudges.
 	for i := 0; i < 16; i++ {
 		if _, err := ts.AddIntent(map[string]any{"summary": fmt.Sprintf("queue %d", i)}, 5, nil, "planner"); err != nil {
 			t.Fatal(err)
@@ -181,10 +175,6 @@ func TestFrontierBudgetAndBannerIdleWorkerSignals(t *testing.T) {
 	}
 	if overBudget.IdleWorkers != 0 || !overBudget.Overloaded || overBudget.StandbyDeficit != 0 {
 		t.Fatalf("expected overloaded with 0 idle/standby deficit, got %+v", overBudget)
-	}
-	overBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": overBudget.toMap()})
-	if strings.Contains(overBanner, "CVE 占比失衡提醒") || strings.Contains(overBanner, "队列背压警示") {
-		t.Fatalf("expected objective state without prescriptive scolding banner, got %q", overBanner)
 	}
 }
 
@@ -270,21 +260,6 @@ func TestFrontierBudgetStandbyTargetPure(t *testing.T) {
 	if _, hasRec := healthyInfo.toMap()["recommendation"]; hasRec {
 		t.Fatalf("expected no recommendation when standby is satisfied, got %+v", healthyInfo.toMap())
 	}
-	if got := renderFrontierBudgetBanner(map[string]any{"frontier_budget": healthyInfo.toMap()}); got != "" {
-		t.Fatalf("expected empty banner when standby is healthy, got %q", got)
-	}
-
-	idleInfo := frontierBudgetInfo{
-		Workers: 3, Running: 1, Claimable: 0, IdleWorkers: 2, PausedDeferred: 1,
-		FocusMode: db.ExploreModeExplore, StandbyTarget: 3, StandbyDeficit: 3,
-		SoftCap: 6, HardCap: 12,
-	}
-	idleBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": idleInfo.toMap()})
-	for _, want := range []string{"空闲 Worker=2 / 总=3", "running=1"} {
-		if !strings.Contains(idleBanner, want) {
-			t.Fatalf("idle banner missing %q:\n%s", want, idleBanner)
-		}
-	}
 }
 
 func TestFrontierBudgetStandbyTargetIntegration(t *testing.T) {
@@ -331,9 +306,6 @@ func TestFrontierBudgetStandbyTargetIntegration(t *testing.T) {
 	}
 	if fullBudget.StandbyDeficit != 0 || fullBudget.Overloaded {
 		t.Fatalf("expected satisfied non-overloaded standby, got %+v", fullBudget)
-	}
-	if got := renderFrontierBudgetBanner(map[string]any{"frontier_budget": fullBudget.toMap()}); got != "" {
-		t.Fatalf("expected empty banner when standby is healthy, got %q", got)
 	}
 }
 

@@ -26,44 +26,12 @@ func TestTopicAffineRoutingRespectsBreadthReserveAndGoalGap(t *testing.T) {
 		}
 	}
 
-	// 1. Promotes same-route candidate within <= 25 score gap.
-	a := makeNode(1, "route-a", 600, "score_then_id", false, 0, []int64{10})
-	b := makeNode(2, "route-b", 585, "score_then_id", false, 0, []int64{20})
+	// Under Route A, ApplyTopicAffinity is a pure passthrough preserving priority DESC, id ASC.
+	a := makeNode(1, "route-a", 600, "priority_then_id", false, 0, []int64{10})
+	b := makeNode(2, "route-b", 585, "priority_then_id", false, 0, []int64{20})
 	got := ApplyTopicAffinity([]*Node{a, b}, TopicAffinityHint{Route: "route-b"}, 25)
-	if got[0].ID != 2 || got[0].Schedule.SelectionReason != "topic_affine_routing" {
-		t.Fatalf("expected route-b (#2) promoted via topic_affine_routing, got #%d (%s)", got[0].ID, got[0].Schedule.SelectionReason)
-	}
-
-	// 2. Does NOT promote when score gap exceeds 25.
-	a2 := makeNode(1, "route-a", 600, "score_then_id", false, 0, []int64{10})
-	b2 := makeNode(2, "route-b", 550, "score_then_id", false, 0, []int64{20})
-	got2 := ApplyTopicAffinity([]*Node{a2, b2}, TopicAffinityHint{Route: "route-b"}, 25)
-	if got2[0].ID != 1 {
-		t.Fatalf("expected #1 kept when gap > 25, got #%d", got2[0].ID)
-	}
-
-	// 3. Strictly respects BreadthReserveSlots head.
-	a3 := makeNode(1, "route-a", 600, "breadth_slot_reserve", false, 0, []int64{10})
-	b3 := makeNode(2, "route-b", 595, "score_then_id", false, 0, []int64{20})
-	got3 := ApplyTopicAffinity([]*Node{a3, b3}, TopicAffinityHint{Route: "route-b"}, 25)
-	if got3[0].ID != 1 {
-		t.Fatalf("must not override breadth_slot_reserve, got #%d", got3[0].ID)
-	}
-
-	// 4. Strictly respects GoalGap head.
-	a4 := makeNode(1, "route-a", 600, "goal_gap", false, 100, []int64{10})
-	b4 := makeNode(2, "route-b", 595, "score_then_id", false, 0, []int64{20})
-	got4 := ApplyTopicAffinity([]*Node{a4, b4}, TopicAffinityHint{Route: "route-b"}, 25)
-	if got4[0].ID != 1 {
-		t.Fatalf("must not override GoalGap head, got #%d", got4[0].ID)
-	}
-
-	// 5. Asset overlap matches even when route differs.
-	a5 := makeNode(1, "route-a", 600, "score_then_id", false, 0, []int64{10})
-	b5 := makeNode(2, "route-c", 590, "score_then_id", false, 0, []int64{99})
-	got5 := ApplyTopicAffinity([]*Node{a5, b5}, TopicAffinityHint{AssetIDs: []int64{99}}, 25)
-	if got5[0].ID != 2 {
-		t.Fatalf("expected asset-overlapping #2 promoted, got #%d", got5[0].ID)
+	if got[0].ID != 1 {
+		t.Fatalf("Route A must preserve priority order without topic swap, got #%d", got[0].ID)
 	}
 }
 

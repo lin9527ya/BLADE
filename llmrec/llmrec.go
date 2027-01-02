@@ -174,6 +174,14 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		// runtime always supplies the registry id explicitly.
 		taskID = parsedID
 	}
+	intentID := IntentIDFrom(ctx)
+	if intentID <= 0 {
+		intentID = parseIntentFromSession(session)
+	}
+	branchRootID := BranchRootIDFrom(ctx)
+	if branchRootID <= 0 && intentID > 0 {
+		branchRootID = intentID
+	}
 
 	// Serialize the request only when storing bodies (this is the expensive part).
 	// Alongside it, attach a Capture so the HTTP transport can hand back the
@@ -209,7 +217,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(taskID, expID, worker, session, usage, int(time.Since(start).Milliseconds()), status, surface.Snapshot())
+			r.recordUsage(ctx, taskID, expID, intentID, branchRootID, worker, session, usage, int(time.Since(start).Milliseconds()), status, surface.Snapshot())
 			// Heavy trace row — only when body recording is on.
 			if mode == "full" || (mode == "errors" && err != nil) {
 				r.record(mode, req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
@@ -281,6 +289,14 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	if taskID == "" {
 		taskID = parsedID
 	}
+	intentID := IntentIDFrom(ctx)
+	if intentID <= 0 {
+		intentID = parseIntentFromSession(session)
+	}
+	branchRootID := BranchRootIDFrom(ctx)
+	if branchRootID <= 0 && intentID > 0 {
+		branchRootID = intentID
+	}
 
 	reqBody := ""
 	var capt *Capture
@@ -294,7 +310,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	if err != nil {
 		status = "error"
 	}
-	r.recordUsage(taskID, expID, worker, session, usage, int(time.Since(start).Milliseconds()), status, surface.Snapshot())
+	r.recordUsage(ctx, taskID, expID, intentID, branchRootID, worker, session, usage, int(time.Since(start).Milliseconds()), status, surface.Snapshot())
 	if mode == "full" || (mode == "errors" && err != nil) {
 		r.record(mode, req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
@@ -323,9 +339,12 @@ func (r *Recorder) PreservesThinking() bool {
 	return false
 }
 
-// recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
-// zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(taskID string, expID int64, worker, session string, usage llm.Usage, latencyMs int, status string, surface *db.RequestSurface) {
+// recordUsage appends one lightweight metering row to llm_usage (no bodies) and
+// feeds GlobalBudgetGuard for zero-latency optional hard-cap enforcement.
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID, intentID, branchRootID int64, worker, session string, usage llm.Usage, latencyMs int, status string, surface *db.RequestSurface) {
+	if delta := int64(usage.InputTokens + usage.OutputTokens); delta > 0 {
+		GlobalBudgetGuard().Record(ctx, taskID, intentID, branchRootID, delta)
+	}
 	if r.pg == nil {
 		return
 	}
@@ -337,6 +356,8 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker, session strin
 		TaskID:        taskID,
 		Surface:       surface,
 		ExplorationID: expID,
+		IntentID:      intentID,
+		BranchRootID:  branchRootID,
 		Worker:        worker,
 		SessionID:     session,
 		Model:         r.model,

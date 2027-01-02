@@ -1455,6 +1455,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	})
 	wk.SetNotifyAsset(t.NotifyAsset)
 	wk.SetNotifyWorkers(t.NotifyWorkers)
+	wk.SetOnFindingRecorded(func(findingID int64) {
+		s.engine.ScheduleFindingVerify(t.ID, findingID)
+	})
 	wk.SetProxyFunc(func() (string, string) { return s.m.ProxySnapshotForTask(t.ID) })
 	wk.SetCompactionLLM(compactorRuntime.compactionLLM)
 	wk.SetWebSearch(s.webSearchFor("worker"))
@@ -1484,7 +1487,10 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetAutoContextResetEnabled(s.plannerAutoContextResetEnabled)                 // 持续偏航/长期零产出自动清空热上下文（可配置，默认关）
 	pl.SetWorkerConcurrency(func() int { return s.engine.taskConcurrencyLimit(t) }) // 队列背压与预算跟随任务并发槽
 	pl.SetNotifyWorkers(t.NotifyWorkers)                                            // add_intent 落库后立即唤醒独立 worker 调度
-	pl.SetExecService(s.m.Executions().ForTask(t.ID))                               // P13 长任务托管执行(planner 也能起/查/停)
+	pl.SetOnFindingRecorded(func(findingID int64) {
+		s.engine.ScheduleFindingVerify(t.ID, findingID)
+	})
+	pl.SetExecService(s.m.Executions().ForTask(t.ID)) // P13 长任务托管执行(planner 也能起/查/停)
 	// 穷尽复核反馈：上一轮声明穷尽被复核员否掉时，把结论下发到下一轮规划输入。
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
 	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent

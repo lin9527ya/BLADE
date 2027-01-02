@@ -21,6 +21,9 @@ import (
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/intercept"
 	"github.com/lin9527ya/blade/llmpool"
+	"github.com/lin9527ya/blade/llmrec"
+	"github.com/lin9527ya/blade/toolwrap"
+	"github.com/lin9527ya/blade/verifier"
 )
 
 // isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE
@@ -293,6 +296,118 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+
+	// Route A physical-layer tool middleware (released per task on stop/delete).
+	toolMW *toolwrap.Middleware
+
+	// Route A independent 3-stage Verifier (dedicated per-task context immune to AbortGoalMet).
+	verifier         *verifier.Engine
+	verifySem        chan struct{}
+	verifyInFlight   sync.Map // findingID -> bool
+	verifyExecMu     sync.Mutex
+	verifyExecCtx    map[string]context.Context
+	verifyExecCancel map[string]context.CancelFunc
+}
+
+// SetToolMiddleware wires the process-wide tool middleware so Engine cleans up
+// per-task host locks, root-domain rate limiters, and nonces on task teardown.
+func (e *Engine) SetToolMiddleware(mw *toolwrap.Middleware) {
+	if e != nil {
+		e.toolMW = mw
+	}
+}
+
+// SetVerifier installs the Route A independent 3-stage Verifier engine.
+func (e *Engine) SetVerifier(v *verifier.Engine) {
+	if e == nil {
+		return
+	}
+	e.verifier = v
+	if e.verifySem == nil {
+		e.verifySem = make(chan struct{}, 2)
+	}
+}
+
+func (e *Engine) verifyContextFor(taskID string) context.Context {
+	e.verifyExecMu.Lock()
+	defer e.verifyExecMu.Unlock()
+	if e.verifyExecCtx == nil {
+		e.verifyExecCtx = map[string]context.Context{}
+		e.verifyExecCancel = map[string]context.CancelFunc{}
+	}
+	if ctx := e.verifyExecCtx[taskID]; ctx != nil && ctx.Err() == nil {
+		return ctx
+	}
+	parent := e.baseCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	e.verifyExecCtx[taskID] = ctx
+	e.verifyExecCancel[taskID] = cancel
+	return ctx
+}
+
+func (e *Engine) cancelVerifyFor(taskID string) {
+	if e == nil || taskID == "" {
+		return
+	}
+	e.verifyExecMu.Lock()
+	cancel := e.verifyExecCancel[taskID]
+	delete(e.verifyExecCancel, taskID)
+	delete(e.verifyExecCtx, taskID)
+	e.verifyExecMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// ScheduleFindingVerify enqueues one finding into the asynchronous Route A
+// independent 3-stage Verifier with concurrency bounding and 3-attempt retry
+// on transient verifier.ErrRetryableVerify errors.
+func (e *Engine) ScheduleFindingVerify(taskID string, findingID int64) {
+	if e == nil || e.verifier == nil || taskID == "" || findingID <= 0 {
+		return
+	}
+	if _, loaded := e.verifyInFlight.LoadOrStore(findingID, true); loaded {
+		return
+	}
+	vctx := e.verifyContextFor(taskID)
+	sem := e.verifySem
+	if sem == nil {
+		sem = make(chan struct{}, 2)
+	}
+	v := e.verifier
+	go func() {
+		defer e.verifyInFlight.Delete(findingID)
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-vctx.Done():
+			return
+		}
+		backoffs := []time.Duration{0, 3 * time.Second, 8 * time.Second}
+		for attempt, wait := range backoffs {
+			if wait > 0 {
+				t := time.NewTimer(wait)
+				select {
+				case <-t.C:
+				case <-vctx.Done():
+					t.Stop()
+					return
+				}
+			}
+			_, err := v.VerifyFinding(vctx, findingID)
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, verifier.ErrRetryableVerify) || vctx.Err() != nil {
+				log.Printf("[verifier] task=%s finding=%d terminal error: %v", taskID, findingID, err)
+				return
+			}
+			log.Printf("[verifier] task=%s finding=%d retryable error (attempt %d/3): %v", taskID, findingID, attempt+1, err)
+		}
+	}()
 }
 
 type taskRuntime struct {
@@ -616,6 +731,13 @@ func (e *Engine) cleanupTaskRuntimeState(taskID string) {
 	forgetHostileAlertDedupForTask(taskID)
 	if e.m != nil && strings.TrimSpace(e.m.dir) != "" {
 		agent.ForgetJarLocksForDir(filepath.Join(e.m.dir, "tasks", taskID))
+	}
+	llmrec.GlobalBudgetGuard().ForgetTask(taskID)
+	e.cancelVerifyFor(taskID)
+	if e.toolMW != nil {
+		if tid, err := strconv.ParseInt(taskID, 10, 64); err == nil && tid > 0 {
+			e.toolMW.ClearTask(tid)
+		}
 	}
 }
 
@@ -1840,6 +1962,16 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	e.touch(t.ID)
 	if !e.IsPaused(t.ID) && e.onTaskStart != nil {
 		e.onTaskStart(t)
+	}
+	// Recover any findings awaiting independent 3-stage verification across restart/resume.
+	if e.verifier != nil && e.m != nil && e.m.pg != nil {
+		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
+			if pendingIDs, err := e.m.pg.ListPendingVerifyFindingIDs(tid); err == nil {
+				for _, fid := range pendingIDs {
+					e.ScheduleFindingVerify(t.ID, fid)
+				}
+			}
+		}
 	}
 	// Snapshot dispatch capacity BEFORE launching workerDispatcher so a fast claim
 	// cannot race ahead of IntentDispatchSnapshot and hide startup capacity shortfall.
@@ -3345,15 +3477,6 @@ func (e *Engine) claimNextIntent(t *Task) *db.Node {
 	} else {
 		fr, _ = t.Store.FrontierForConcurrency(db.DispatchBatchSize, limit)
 		t.UpdateQueueWatermark(len(fr), limit)
-	}
-	// Soft topic-affine routing: prefer a same-route/same-asset candidate within
-	// a small score gap (<=25) without ever overriding breadth_slot_reserve,
-	// GoalGap, or FairWait.
-	if len(fr) > 1 {
-		e.lastTopicMu.Lock()
-		hint := e.lastTopic[t.ID]
-		e.lastTopicMu.Unlock()
-		fr = db.ApplyTopicAffinity(fr, hint, 25)
 	}
 	claimOne := func(in *db.Node) *db.Node {
 		workerName := fmt.Sprintf("worker#%d", in.ID)

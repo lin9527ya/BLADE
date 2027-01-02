@@ -3872,6 +3872,19 @@ func (t *Task) NotifyFocusReview(detail string) {
 	t.notifyMidPriorityTrigger(agent.TriggerEvent{Kind: "focus_review", Detail: detail})
 }
 
+// NotifyFindingVerified wakes the planner immediately when the independent
+// 3-stage Verifier reaches a terminal verdict (finding_proven, finding_refuted,
+// or finding_needs_human_confirm).
+func (t *Task) NotifyFindingVerified(kind, detail string) {
+	if t == nil {
+		return
+	}
+	t.notifyImmediateTrigger(agent.TriggerEvent{
+		Kind:   strings.TrimSpace(kind),
+		Detail: strings.TrimSpace(detail),
+	})
+}
+
 // NotifyMidRunCheck wakes the event-driven planner with a low-noise advisory
 // when a long-running worker has executed many tool calls with zero yielded
 // facts/findings/loot and no active background scan. It never interrupts or

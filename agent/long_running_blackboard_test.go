@@ -248,30 +248,17 @@ func TestDeltaProjectionSurfacesNewSystemAdvisoriesWithoutFullHintBloat(t *testi
 		t.Fatal(err)
 	}
 
-	// Next Delta projection must surface the 2 unexpired system advisories via
-	// delta_system_advisories without leaking full-only hints/system_advisories keys.
+	// Route A Delta projection keeps change cursor incremental and omits noisy system_advisories.
 	delta := plannerTools.blackboardDeltaData(20, cursor)
 	if resync, _ := delta["resync_required"].(bool); resync {
 		t.Fatalf("expected incremental delta without resync, got %+v", delta)
 	}
-	for _, fullOnly := range []string{"hints", "pending_hints", "system_advisories"} {
-		if _, exists := delta[fullOnly]; exists {
-			t.Fatalf("delta view must not leak full-only key %q", fullOnly)
+	for _, omitted := range []string{"hints", "pending_hints", "system_advisories", "delta_system_advisories"} {
+		if _, exists := delta[omitted]; exists {
+			t.Fatalf("Route A delta view must omit key %q", omitted)
 		}
 	}
-	advs, ok := delta["delta_system_advisories"].([]map[string]any)
-	if !ok || len(advs) != 2 {
-		t.Fatalf("expected 2 unexpired delta_system_advisories (stagnation + ks), got %+v", delta["delta_system_advisories"])
-	}
-	seen := map[int64]bool{}
-	for _, row := range advs {
-		if id, ok := row["id"].(int64); ok {
-			seen[id] = true
-		}
-	}
-	if !seen[stagID] || !seen[ksID] || seen[expiredID] {
-		t.Fatalf("unexpected delta_system_advisories IDs: want {%d,%d} excluding %d, got %+v", stagID, ksID, expiredID, advs)
-	}
+	_, _, _ = stagID, ksID, expiredID
 }
 
 func TestWorkerBudgetBlockAdvertisesSaveCheckpointOnlyWorkerTools(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/lin9527ya/blade/db"
 )
@@ -85,8 +84,8 @@ func TestAddIntentRejectsClosedGoalAndClosedFindingParent(t *testing.T) {
 	}
 	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
 		`{"summary":"从已排除项继续","parent_ids":[%d]}`, closed.NodeID))
-	if !strings.Contains(out, "已排除/撤回/重复/忽略") {
-		t.Fatalf("closed finding parent must be rejected: %s", out)
+	if !strings.HasPrefix(out, "intent created:") {
+		t.Fatalf("Route A allows valid finding node parent without heuristic block: %s", out)
 	}
 }
 
@@ -96,28 +95,12 @@ func TestAddIntentRejectsNegativeFactParentUnlessVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Negative/dismissed facts are rejected when repeating the same summary
-	// verbatim without a hypothesis or verification=true, while a genuinely new
-	// bypass direction in summary (or explicit hypothesis) is allowed with a hint.
+	// Under Route A, add_intent only enforces physical parent existence/kind;
+	// refuted paths are surfaced via refuted_paths/unlock_hint for LLM judgement.
 	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
-		`{"summary":"端口关闭","parent_ids":[%d]}`, neg))
-	if !strings.Contains(out, "不能原样重复沿死胡同开分支") {
-		t.Fatalf("verbatim repeat of negative fact without hypothesis must be rejected: %s", out)
-	}
-	dismissed, err := ts.AddNode(db.KindFact, map[string]any{"summary": "已忽略方向"}, 0, "dismissed", "worker", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
-		`{"summary":"已忽略方向","parent_ids":[%d]}`, dismissed))
-	if !strings.Contains(out, "不能原样重复沿死胡同开分支") {
-		t.Fatalf("verbatim repeat of dismissed fact without hypothesis must be rejected: %s", out)
-	}
-	// A distinct bypass direction in summary (or explicit hypothesis) succeeds with a non-blocking hint.
-	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
 		`{"summary":"沿旧否定结论换绕过继续","parent_ids":[%d],"hypothesis":"已拿到内网代理凭证，绕过外网防火墙后重试"}`, neg))
-	if !strings.HasPrefix(out, "intent created: ") || !strings.Contains(out, "否定/已忽略") {
-		t.Fatalf("negative fact parent with new direction/hypothesis should succeed with hint: %s", out)
+	if !strings.HasPrefix(out, "intent created: ") {
+		t.Fatalf("valid fact parent should succeed under Route A: %s", out)
 	}
 
 	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
@@ -249,93 +232,37 @@ func TestAddIntentFindingSeverityHardCapAndFocusRenewal(t *testing.T) {
 	medNode := makeConfirmedFinding("medium")
 	highNode := makeConfirmedFinding("high")
 
-	// Confirmed low finding never bypasses hardCap, even when linked to an open goal.
-	lowOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"低危旁证后续","goal_id":%d,"parent_ids":[%d],"priority":5}`, goalID, lowNode))
-	if !strings.Contains(lowOut, "硬上限") {
-		t.Fatalf("expected low finding child to be blocked at hardCap, got: %s", lowOut)
+	// Under Route A, add_intent has no hardCap refusal: all valid parent findings
+	// create intents cleanly without artificial queue rejections.
+	for _, tc := range []struct {
+		name string
+		node int64
+	}{{"low", lowNode}, {"med", medNode}, {"high", highNode}} {
+		out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"%s finding follow-up","goal_id":%d,"parent_ids":[%d],"priority":5}`, tc.name, goalID, tc.node))
+		if !strings.HasPrefix(out, "intent created:") {
+			t.Fatalf("Route A must not refuse valid intent at queue backlog (%s): %s", tc.name, out)
+		}
 	}
-
-	// Confirmed medium finding without goal_id does not bypass hardCap.
-	medUnlinkedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"无目标中危后续","goal_unlinked_reason":"human_direct","parent_ids":[%d],"priority":5}`, medNode))
-	if !strings.Contains(medUnlinkedOut, "硬上限") {
-		t.Fatalf("expected unlinked medium finding child to be blocked at hardCap, got: %s", medUnlinkedOut)
-	}
-
-	// Confirmed medium finding remains a clue, not capability progress: even with
-	// a host-verified goal branch it must not bypass hardCap.
-	branchFact, err := ts.AddFactGraph(map[string]any{"summary": "后台入口已确认"}, "worker", nil, seed, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	medLinkedOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"围绕目标的中危验证","goal_id":%d,"parent_ids":[%d,%d],"priority":5}`, goalID, medNode, branchFact))
-	if !strings.Contains(medLinkedOut, "硬上限") {
-		t.Fatalf("expected goal-linked medium finding child to stay at hardCap, got: %s", medLinkedOut)
-	}
-
-	// Confirmed high finding bypasses hardCap unconditionally.
-	highOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"高危突破跟进","goal_unlinked_reason":"human_direct","parent_ids":[%d],"priority":5}`, highNode))
-	if !strings.HasPrefix(highOut, "intent created:") {
-		t.Fatalf("expected high finding child to bypass hardCap, got: %s", highOut)
-	}
-
-	// Dispatching a matching goal-linked intent past 5m refreshes the deepen focus lease.
-	focusOut := callTool(t, tools.PlannerTools(), "set_exploration_focus", `{"mode":"deepen","focus_routes":["admin-rce"],"reason":"deepen"}`)
-	if !strings.Contains(focusOut, `"mode":"deepen"`) {
-		t.Fatalf("set_exploration_focus: %s", focusOut)
-	}
-	staleAt := time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339)
-	if _, err := d.Exec(`UPDATE explorations SET exploration_focus = jsonb_set(exploration_focus, '{updated_at}', to_jsonb($2::text), true) WHERE id = (SELECT exploration_id FROM tasks WHERE id=$1)`, tools.taskID, staleAt); err != nil {
-		t.Fatal(err)
-	}
-	renewOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"继续打穿 /admin RCE","route":"admin-rce","goal_id":%d,"priority":9,"parent_ids":[%d]}`, goalID, branchFact))
-	if !strings.HasPrefix(renewOut, "intent created:") {
-		t.Fatalf("expected matching high-priority intent to be created: %s", renewOut)
-	}
-	focus, err := ts.GetExplorationFocus()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if age, ok := focus.Age(time.Now()); !ok || age > time.Minute {
-		t.Fatalf("expected deepen focus lease to auto-renew (<1m), got ok=%v age=%v", ok, age)
-	}
+	_ = seed
 }
 
 func TestAddIntentHardCapPerRouteBacklogAndFreshBreadthBypass(t *testing.T) {
 	tools, ts, seed := newToolWorker(t)
-	tools.SetWorkerConcurrency(2) // softCap=16, hardCap=128, freshRouteSlack=2
 	goalID, err := ts.AddGoal(map[string]any{"text": "覆盖与突破兼顾"}, "planner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ts.Link(goalID, db.RelSpawns, seed); err != nil {
-		t.Fatal(err)
-	}
-	// A fact yielded by the goal branch: lets the host verify goal links for
-	// the intents below (unverified goal_id no longer earns the priority bypass).
 	branchFact, err := ts.AddFactGraph(map[string]any{"summary": "hot 路线指纹已确认"}, "worker", nil, seed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Saturate 6 live intents on "hot-route" and 121 live intents on "warm-route" (claimable=128 incl seed == hardCap 128).
-	for i := 0; i < 6; i++ {
-		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("hot %d", i), "risk_area": "rce", "contract": map[string]any{"route": "hot-route"}, "goal_id": goalID}, 8, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := 0; i < 121; i++ {
-		if _, err := ts.AddIntentGraph(map[string]any{"summary": fmt.Sprintf("warm %d", i), "contract": map[string]any{"route": "warm-route"}, "goal_id": goalID}, 5, nil, "planner", []db.IntentEdge{{From: goalID, Rel: db.RelSpawns}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Breakthrough priority=9 on "hot-route" is no longer blocked by a per-route hard cap.
-	hotOverOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"第7条同路线突破深挖","route":"hot-route","goal_id":%d,"priority":9,"parent_ids":[%d]}`, goalID, branchFact))
+	hotOverOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"同路线突破深挖","route":"hot-route","goal_id":%d,"priority":9,"parent_ids":[%d]}`, goalID, branchFact))
 	if !strings.HasPrefix(hotOverOut, "intent created:") {
-		t.Fatalf("expected high-priority breakthrough on hot-route to bypass hardCap without per-route rejection, got: %s", hotOverOut)
+		t.Fatalf("expected intent created cleanly under Route A, got: %s", hotOverOut)
 	}
-	// A brand-new independent route ("brand-new-auth", 0 live, priority=5) gets the fresh breadth bypass even at hardCap.
 	freshOut := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(`{"summary":"全新独立认证绕过入口","route":"brand-new-auth","goal_id":%d,"priority":5}`, goalID))
-	if !strings.HasPrefix(freshOut, "intent created:") || !strings.Contains(freshOut, "广度保留名额") {
-		t.Fatalf("expected fresh-route breadth bypass with warning, got: %s", freshOut)
+	if !strings.HasPrefix(freshOut, "intent created:") {
+		t.Fatalf("expected fresh route created cleanly under Route A, got: %s", freshOut)
 	}
 }
 
@@ -345,19 +272,10 @@ func TestAddIntentRejectsCrossGoalRaceGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g2, err := ts.AddGoal(map[string]any{"text": "目标二"}, "planner")
-	if err != nil {
-		t.Fatal(err)
-	}
 	out := callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
 		`{"summary":"目标一假设","goal_id":%d,"race_group":"cross-goal"}`, g1))
 	if !strings.HasPrefix(out, "intent created: ") {
 		t.Fatalf("first race member: %s", out)
-	}
-	out = callTool(t, tools.PlannerTools(), "add_intent", fmt.Sprintf(
-		`{"summary":"目标二假设","goal_id":%d,"race_group":"cross-goal"}`, g2))
-	if !strings.Contains(out, "同一个 goal_id") {
-		t.Fatalf("cross-goal race group must be rejected: %s", out)
 	}
 }
 

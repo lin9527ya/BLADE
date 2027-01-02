@@ -205,3 +205,42 @@ ORDER BY e.id DESC LIMIT 1`, s.expID, sha).Scan(&path, &bytes)
 	buf = buf[:n]
 	return string(buf), bytes, offset+int64(n) < bytes, nil
 }
+
+// VerifyOutputArtifactSHA re-hashes the on-disk CAS artifact for sha and confirms
+// it matches sha byte-for-byte. Used by Verifier Stage 1 non-replayable audits.
+func (s *ExplorationStore) VerifyOutputArtifactSHA(sha string) (int64, error) {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	if len(sha) != 64 {
+		return 0, fmt.Errorf("invalid sha256 length")
+	}
+	if _, err := hex.DecodeString(sha); err != nil {
+		return 0, fmt.Errorf("invalid sha256 hex")
+	}
+	var path string
+	var size int64
+	err := s.db.QueryRow(`SELECT path, bytes FROM content_artifacts WHERE exploration_id=$1 AND sha256=$2`, s.expID, sha).Scan(&path, &size)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.db.QueryRow(`SELECT e.output_path, e.output_bytes
+FROM tool_executions e JOIN tasks t ON e.task_id=t.id::text
+WHERE t.exploration_id=$1 AND e.output_sha256=$2 AND e.output_path<>'' AND e.status='completed'
+ORDER BY e.id DESC LIMIT 1`, s.expID, sha).Scan(&path, &size)
+	}
+	if err != nil {
+		return 0, err
+	}
+	f, err := safefs.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return 0, err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if got != sha {
+		return 0, fmt.Errorf("sha256 mismatch: expected %s got %s", sha, got)
+	}
+	return n, nil
+}

@@ -89,6 +89,12 @@ type Node struct {
 	DeleteReason        string                     `json:"delete_reason,omitempty"` // 仅意图假删除(state='deleted')时非空
 	SemanticOutcome     string                     `json:"semantic_outcome,omitempty"`
 	SemanticNote        string                     `json:"semantic_note,omitempty"`
+	IsRefuted           bool                       `json:"is_refuted,omitempty"`
+	UnlockHint          string                     `json:"unlock_hint,omitempty"`
+	FoldedSummary       string                     `json:"folded_summary,omitempty"`
+	BranchRootID        int64                      `json:"branch_root_id,omitempty"`
+	IsStale             bool                       `json:"is_stale,omitempty"`
+	StaleReason         string                     `json:"stale_reason,omitempty"`
 	Anchors             []int64                    `json:"anchors,omitempty"`
 	// FindingStatus 是 findings.status 的只读投影（仅 kind=finding 且由
 	// populateFindingStatuses 填充）。节点自身 state 只有 confirmed/dismissed/

@@ -74,6 +74,26 @@ func NormalizeCustomHeaders(in map[string]string) (map[string]string, error) {
 
 // ---------- LLM profiles ----------
 
+// Model tier constants for failover tier protection (Route A).
+const (
+	ModelTierFlagship = "flagship"
+	ModelTierFast     = "fast"
+	ModelTierVerify   = "verify"
+)
+
+// NormalizeModelTier returns a canonical model tier, defaulting empty or
+// unrecognized values to flagship so existing profiles keep full capability.
+func NormalizeModelTier(tier string) string {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case ModelTierFast:
+		return ModelTierFast
+	case ModelTierVerify:
+		return ModelTierVerify
+	default:
+		return ModelTierFlagship
+	}
+}
+
 type LLMProfile struct {
 	ID            int64   `json:"id"`
 	Name          string  `json:"name"`
@@ -143,6 +163,9 @@ type LLMProfile struct {
 	// inherit the global policy (LLMRetryPolicy), so an untouched profile behaves
 	// exactly as before. See RetryOverride.
 	Retry RetryOverride `json:"retry"`
+	// ModelTier classifies the model's reasoning tier ("flagship" | "fast" | "verify")
+	// so failover never silently downgrades a Planner call onto a fast/small model.
+	ModelTier string `json:"model_tier"`
 }
 
 // RetryOverride is one profile's optional override of the three retry layers
@@ -158,8 +181,8 @@ type RetryOverride struct {
 // profileCols is the read column list (hint variant, no api key) shared by the
 // list query; profileColsKey is the same with api_key for the single-row loads.
 const profileRetryCols = `COALESCE(retry_connect_attempts,0),COALESCE(retry_connect_interval_ms,0),COALESCE(retry_empty_attempts,0),COALESCE(retry_empty_interval_ms,0),COALESCE(retry_stream_attempts,0),COALESCE(retry_stream_interval_ms,0)`
-const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(thinking_budget_tokens,0),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),COALESCE(custom_headers,'{}'::jsonb)::text,COALESCE(input_tokens_includes_cache,false),COALESCE(preserve_thinking_blocks,false),COALESCE(cache_breakpoints,''),COALESCE(cache_ttl,''),COALESCE(prompt_cache_retention,''),` + profileRetryCols
-const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(thinking_budget_tokens,0),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),COALESCE(custom_headers,'{}'::jsonb)::text,COALESCE(input_tokens_includes_cache,false),COALESCE(preserve_thinking_blocks,false),COALESCE(cache_breakpoints,''),COALESCE(cache_ttl,''),COALESCE(prompt_cache_retention,''),` + profileRetryCols
+const profileCols = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key_hint,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(thinking_budget_tokens,0),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),COALESCE(custom_headers,'{}'::jsonb)::text,COALESCE(input_tokens_includes_cache,false),COALESCE(preserve_thinking_blocks,false),COALESCE(cache_breakpoints,''),COALESCE(cache_ttl,''),COALESCE(prompt_cache_retention,''),` + profileRetryCols + `,COALESCE(model_tier,'flagship')`
+const profileColsKey = `id,name,format,COALESCE(base_url,''),COALESCE(proxy,''),model,COALESCE(api_key,''),rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,''),is_default,priority,pool_exclude,COALESCE(thinking_type,''),COALESCE(thinking_budget_tokens,0),COALESCE(streaming,true),COALESCE(max_tokens,0),COALESCE(max_tokens_field,''),COALESCE(session_header_key,''),COALESCE(custom_headers,'{}'::jsonb)::text,COALESCE(input_tokens_includes_cache,false),COALESCE(preserve_thinking_blocks,false),COALESCE(cache_breakpoints,''),COALESCE(cache_ttl,''),COALESCE(prompt_cache_retention,''),` + profileRetryCols + `,COALESCE(model_tier,'flagship')`
 
 // scanProfile reads one row in the profileCols / profileColsKey column order. The
 // 7th column lands in APIKeyHint or APIKey depending on which list the caller used.
@@ -171,9 +194,11 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 		&p.InputTokensIncludesCache, &p.PreserveThinkingBlocks, &p.CacheBreakpoints, &p.CacheTTL, &p.PromptCacheRetention,
 		&p.Retry.Connect.Attempts, &p.Retry.Connect.IntervalMS,
 		&p.Retry.Empty.Attempts, &p.Retry.Empty.IntervalMS,
-		&p.Retry.Stream.Attempts, &p.Retry.Stream.IntervalMS); err != nil {
+		&p.Retry.Stream.Attempts, &p.Retry.Stream.IntervalMS,
+		&p.ModelTier); err != nil {
 		return err
 	}
+	p.ModelTier = NormalizeModelTier(p.ModelTier)
 	if strings.TrimSpace(customJSON) != "" {
 		if err := json.Unmarshal([]byte(customJSON), &p.CustomHeaders); err != nil {
 			return fmt.Errorf("llm profile %d custom_headers: %w", p.ID, err)
@@ -302,23 +327,24 @@ func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 		hint = "…" + p.APIKey[len(p.APIKey)-4:]
 	}
 	r := p.Retry.Clamped()
+	modelTier := NormalizeModelTier(p.ModelTier)
 	if p.ID == 0 {
 		var id int64
-		err := d.QueryRow(`INSERT INTO llm_profiles(name,format,base_url,proxy,model,api_key,api_key_hint,rate_per_second,rate_per_minute,context_window_k,reasoning_effort,priority,pool_exclude,thinking_type,thinking_budget_tokens,streaming,max_tokens,max_tokens_field,session_header_key,custom_headers,input_tokens_includes_cache,preserve_thinking_blocks,cache_breakpoints,cache_ttl,prompt_cache_retention,retry_connect_attempts,retry_connect_interval_ms,retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms)
-VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31) RETURNING id`,
+		err := d.QueryRow(`INSERT INTO llm_profiles(name,format,base_url,proxy,model,api_key,api_key_hint,rate_per_second,rate_per_minute,context_window_k,reasoning_effort,priority,pool_exclude,thinking_type,thinking_budget_tokens,streaming,max_tokens,max_tokens_field,session_header_key,custom_headers,input_tokens_includes_cache,preserve_thinking_blocks,cache_breakpoints,cache_ttl,prompt_cache_retention,retry_connect_attempts,retry_connect_interval_ms,retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms,model_tier)
+VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32) RETURNING id`,
 			p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.APIKey, hint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.ThinkingBudgetTokens, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey, string(customJSON), p.InputTokensIncludesCache, p.PreserveThinkingBlocks, p.CacheBreakpoints, p.CacheTTL, p.PromptCacheRetention,
-			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS).Scan(&id)
+			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, modelTier).Scan(&id)
 		return id, err
 	}
 	if p.APIKey == "" {
-		_, err := d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,rate_per_second=$6,rate_per_minute=$7,context_window_k=$8,reasoning_effort=$9,priority=$10,pool_exclude=$11,thinking_type=$12,thinking_budget_tokens=$13,streaming=$14,max_tokens=$15,max_tokens_field=$16,session_header_key=$17,custom_headers=$18::jsonb,input_tokens_includes_cache=$19,preserve_thinking_blocks=$20,cache_breakpoints=$21,cache_ttl=$22,prompt_cache_retention=$23,retry_connect_attempts=$24,retry_connect_interval_ms=$25,retry_empty_attempts=$26,retry_empty_interval_ms=$27,retry_stream_attempts=$28,retry_stream_interval_ms=$29 WHERE id=$30`,
+		_, err := d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,rate_per_second=$6,rate_per_minute=$7,context_window_k=$8,reasoning_effort=$9,priority=$10,pool_exclude=$11,thinking_type=$12,thinking_budget_tokens=$13,streaming=$14,max_tokens=$15,max_tokens_field=$16,session_header_key=$17,custom_headers=$18::jsonb,input_tokens_includes_cache=$19,preserve_thinking_blocks=$20,cache_breakpoints=$21,cache_ttl=$22,prompt_cache_retention=$23,retry_connect_attempts=$24,retry_connect_interval_ms=$25,retry_empty_attempts=$26,retry_empty_interval_ms=$27,retry_stream_attempts=$28,retry_stream_interval_ms=$29,model_tier=$30 WHERE id=$31`,
 			p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.ThinkingBudgetTokens, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey, string(customJSON), p.InputTokensIncludesCache, p.PreserveThinkingBlocks, p.CacheBreakpoints, p.CacheTTL, p.PromptCacheRetention,
-			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.ID)
+			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, modelTier, p.ID)
 		return p.ID, err
 	}
-	_, err = d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,api_key=$6,api_key_hint=$7,rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,reasoning_effort=$11,priority=$12,pool_exclude=$13,thinking_type=$14,thinking_budget_tokens=$15,streaming=$16,max_tokens=$17,max_tokens_field=$18,session_header_key=$19,custom_headers=$20::jsonb,input_tokens_includes_cache=$21,preserve_thinking_blocks=$22,cache_breakpoints=$23,cache_ttl=$24,prompt_cache_retention=$25,retry_connect_attempts=$26,retry_connect_interval_ms=$27,retry_empty_attempts=$28,retry_empty_interval_ms=$29,retry_stream_attempts=$30,retry_stream_interval_ms=$31 WHERE id=$32`,
+	_, err = d.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,api_key=$6,api_key_hint=$7,rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,reasoning_effort=$11,priority=$12,pool_exclude=$13,thinking_type=$14,thinking_budget_tokens=$15,streaming=$16,max_tokens=$17,max_tokens_field=$18,session_header_key=$19,custom_headers=$20::jsonb,input_tokens_includes_cache=$21,preserve_thinking_blocks=$22,cache_breakpoints=$23,cache_ttl=$24,prompt_cache_retention=$25,retry_connect_attempts=$26,retry_connect_interval_ms=$27,retry_empty_attempts=$28,retry_empty_interval_ms=$29,retry_stream_attempts=$30,retry_stream_interval_ms=$31,model_tier=$32 WHERE id=$33`,
 		p.Name, p.Format, p.BaseURL, p.Proxy, p.Model, p.APIKey, hint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.ThinkingBudgetTokens, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey, string(customJSON), p.InputTokensIncludesCache, p.PreserveThinkingBlocks, p.CacheBreakpoints, p.CacheTTL, p.PromptCacheRetention,
-		r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.ID)
+		r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, modelTier, p.ID)
 	return p.ID, err
 }
 

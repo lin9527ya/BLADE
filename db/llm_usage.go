@@ -20,7 +20,9 @@ type LLMUsage struct {
 	Surface       *RequestSurface `json:"request_surface,omitempty"`
 	TaskID        string          `json:"task_id"`        // task registry id (matches llm_records.task_id)
 	ExplorationID int64           `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
-	Worker        string          `json:"worker"`         // agent lane: worker / planner / mainagent / goals
+	IntentID      int64           `json:"intent_id,omitempty"`
+	BranchRootID  int64           `json:"branch_root_id,omitempty"`
+	Worker        string          `json:"worker"` // agent lane: worker / planner / mainagent / goals
 	// SessionID 是这次调用所属的会话（transcript session id）。用于把「首调零命中」
 	// 与「会话中途掉命中」分开——只看 worker 聚合会把两种完全不同的原因混在一起。
 	SessionID    string `json:"session_id"`
@@ -54,11 +56,14 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 -- 旧库补列：EnsureLLMUsageTable 在每次启动时执行，ALTER 必须是幂等的。
 ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS session_id TEXT;
 ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS request_surface JSONB;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS intent_id BIGINT;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS branch_root_id BIGINT;
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_exp   ON llm_usage(exploration_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_session ON llm_usage(worker, session_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_session_id ON llm_usage(session_id);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_task_branch ON llm_usage(task_id, branch_root_id) WHERE branch_root_id IS NOT NULL;
 -- 数据保留按 ts 清理。上面三个索引前导列都不是时间，全表扫；本表是 always-on
 -- 写的（每次 LLM 调用一行），是无限增长的主力，必须能按时间走索引。
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts    ON llm_usage(ts);
@@ -103,6 +108,13 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 	if u.ExplorationID > 0 {
 		expID = u.ExplorationID
 	}
+	var intentID, branchRootID any
+	if u.IntentID > 0 {
+		intentID = u.IntentID
+	}
+	if u.BranchRootID > 0 {
+		branchRootID = u.BranchRootID
+	}
 	var surface any
 	if u.Surface != nil {
 		raw, err := json.Marshal(u.Surface)
@@ -112,11 +124,41 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		surface = string(raw)
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, session_id, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, request_surface)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,$8,$9,$10,$11,$12,$13::jsonb)`,
-		u.TaskID, expID, u.Worker, u.SessionID, u.Model, u.ProfileName,
+INSERT INTO llm_usage(task_id, exploration_id, intent_id, branch_root_id, worker, session_id, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, request_surface)
+VALUES (NULLIF($1,''),$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),NULLIF($8,''),$9,$10,$11,$12,$13,$14,$15::jsonb)`,
+		u.TaskID, expID, intentID, branchRootID, u.Worker, u.SessionID, u.Model, u.ProfileName,
 		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, surface)
 	return err
+}
+
+// BranchTokenSpend aggregates total input+output tokens spent per branch_root_id
+// for one task so Planner has economic visibility across competing attack branches
+// without rigid hard caps.
+func (d *DB) BranchTokenSpend(taskID string) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return out, nil
+	}
+	rows, err := d.Query(`
+SELECT branch_root_id, COALESCE(SUM(input_tokens + output_tokens), 0)
+FROM llm_usage
+WHERE task_id = $1 AND branch_root_id IS NOT NULL AND branch_root_id > 0
+GROUP BY branch_root_id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var br, tokens int64
+		if err := rows.Scan(&br, &tokens); err != nil {
+			return nil, err
+		}
+		if br > 0 {
+			out[br] = tokens
+		}
+	}
+	return out, rows.Err()
 }
 
 // TokenByModel aggregates a task's LLM token usage and estimated USD cost grouped

@@ -16,7 +16,10 @@ import (
 
 	"github.com/lin9527ya/Norma/llm"
 	"github.com/lin9527ya/blade/agent"
+	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/llmpool"
+	"github.com/lin9527ya/blade/toolwrap"
+	"github.com/lin9527ya/blade/verifier"
 )
 
 // BuildVersion is the backend application version, injected from cmd/blade at
@@ -75,6 +78,7 @@ type Server struct {
 	liveInit     sync.Once
 	taskLive     *liveHub[TaskLiveEvent]
 	approvalLive *liveHub[ApprovalLiveEvent]
+	toolMW       *toolwrap.Middleware
 }
 
 // restoreState 记录启动恢复是否成功。恢复失败时 readiness 必须如实失败：
@@ -310,6 +314,56 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		archive:      archiveState{wake: make(chan struct{}, 1)},
 		taskLive:     newLiveHubWithContext[TaskLiveEvent](ctx, defaultMaxLiveSubscribers),
 		approvalLive: newLiveHubWithContext[ApprovalLiveEvent](ctx, defaultMaxLiveSubscribers),
+		toolMW:       toolwrap.NewMiddleware(),
+	}
+	s.toolMW.SetAuditHook(func(taskID int64, kind, summary, detail string) {
+		tid := strconv.FormatInt(taskID, 10)
+		if t := s.m.TaskByID(tid); t != nil && t.Store != nil {
+			_, _ = t.Store.AppendActivity(db.Activity{
+				Worker:  "toolwrap",
+				Kind:    kind,
+				Tool:    "toolwrap",
+				Summary: summary,
+				Detail:  detail,
+			})
+		}
+	})
+	agent.SetToolMiddleware(s.toolMW)
+	s.engine.SetToolMiddleware(s.toolMW)
+	if m.pg != nil {
+		s.engine.SetVerifier(verifier.New(verifier.Options{
+			PG:      m.pg,
+			Traffic: m.Traffic(),
+			WorkDir: m.dir,
+			ResolveTier1Prov: func(taskID int64) llm.Provider {
+				tid := strconv.FormatInt(taskID, 10)
+				t := s.m.TaskByID(tid)
+				if t == nil || !s.taskRuntimeAvailable(t, "worker") {
+					return nil
+				}
+				return &taskLLMRuntime{s: s, taskID: tid, agentKey: "worker"}
+			},
+			ProxySnapshot: func(taskID int64) (string, string) {
+				return s.m.ProxySnapshotForTask(strconv.FormatInt(taskID, 10))
+			},
+			OnResult: func(res verifier.VerifyResult) {
+				if res.TaskID <= 0 {
+					return
+				}
+				t := s.m.TaskByID(strconv.FormatInt(res.TaskID, 10))
+				if t == nil {
+					return
+				}
+				detail := fmt.Sprintf("finding #%d (%s): %s", res.FindingID, res.VerifiedBy, res.Reason)
+				t.NotifyFindingVerified("finding_"+res.VerifyStatus, detail)
+			},
+			EmitActivity: func(taskID int64, act db.Activity) {
+				t := s.m.TaskByID(strconv.FormatInt(taskID, 10))
+				if t != nil && t.Store != nil {
+					_, _ = t.Store.AppendActivity(act)
+				}
+			},
+		}))
 	}
 	s.protectOldMobileExports()
 	s.imSvc = newIMService(s)

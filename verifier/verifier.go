@@ -1,0 +1,735 @@
+package verifier
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lin9527ya/Norma/agentcore"
+	"github.com/lin9527ya/Norma/harness"
+	"github.com/lin9527ya/Norma/llm"
+	"github.com/lin9527ya/Norma/permission"
+	actool "github.com/lin9527ya/Norma/tool"
+	"github.com/lin9527ya/Norma/transcript"
+	"github.com/lin9527ya/blade/agent"
+	"github.com/lin9527ya/blade/db"
+	"github.com/lin9527ya/blade/llmpool"
+	"github.com/lin9527ya/blade/llmrec"
+	"github.com/lin9527ya/blade/traffic"
+)
+
+// ErrRetryableVerify indicates an infrastructure / transient LLM failure during
+// verification (never business refutation of the finding).
+var ErrRetryableVerify = errors.New("verifier: retryable verification failure")
+
+// VerifyResult summarizes the independent verifier's outcome for one finding.
+type VerifyResult struct {
+	FindingID    int64
+	TaskID       int64
+	NodeID       int64
+	VerifyStatus string // proven | refuted | needs_human_confirm
+	VerifiedBy   string // verifier_tier0 | verifier_tier1
+	Reason       string
+	UnlockHint   string
+	ArtifactSHA  string
+}
+
+// Options configures the Route A independent 3-stage Verifier.
+type Options struct {
+	PG               *db.DB
+	Traffic          *traffic.Traffic
+	WorkDir          string
+	ResolveTier1Prov func(taskID int64) llm.Provider
+	ProxySnapshot    func(taskID int64) (addr, caCert string)
+	OnResult         func(VerifyResult)
+	EmitActivity     func(taskID int64, act db.Activity)
+}
+
+// Engine executes independent three-stage finding verification directly against
+// native findings, 8788 proxy recordings, BLADE's CAS output artifacts, and
+// immutable top-level tasks.goal_oracles.
+type Engine struct {
+	pg               *db.DB
+	traffic          *traffic.Traffic
+	workDir          string
+	resolveTier1Prov func(taskID int64) llm.Provider
+	proxySnapshot    func(taskID int64) (addr, caCert string)
+	onResult         func(VerifyResult)
+	emitActivity     func(taskID int64, act db.Activity)
+}
+
+func New(opts Options) *Engine {
+	return &Engine{
+		pg:               opts.PG,
+		traffic:          opts.Traffic,
+		workDir:          opts.WorkDir,
+		resolveTier1Prov: opts.ResolveTier1Prov,
+		proxySnapshot:    opts.ProxySnapshot,
+		onResult:         opts.OnResult,
+		emitActivity:     opts.EmitActivity,
+	}
+}
+
+func (e *Engine) emit(taskID int64, act db.Activity) {
+	if e == nil || e.emitActivity == nil || taskID <= 0 {
+		return
+	}
+	act.Worker = "verifier"
+	e.emitActivity(taskID, act)
+}
+
+type freshReplay struct {
+	Method      string
+	URL         string
+	Status      int
+	Headers     http.Header
+	Body        []byte
+	ArtifactSHA string
+	Preview     string
+	SummaryLog  string
+}
+
+var reArtifactSHA256 = regexp.MustCompile(`(?i)\b[0-9a-f]{64}\b`)
+
+// VerifyFinding verifies one finding through the 3-stage Route A pipeline:
+//  1. Non-replayable / one-shot fast lane -> deterministic CAS SHA-256 + 8788 traffic audit -> needs_human_confirm
+//  2. Tier-0 zero-token HTTP replay of bound 8788 proxy traffic against tasks.goal_oracles
+//  3. Tier-1 zero-history blind LLM verifier with mandatory Settlement + non-empty verdict reason
+func (e *Engine) VerifyFinding(ctx context.Context, findingID int64) (*VerifyResult, error) {
+	if e == nil || e.pg == nil {
+		return nil, errors.New("verifier: db not configured")
+	}
+	finding, err := e.pg.GetFinding(findingID)
+	if err != nil {
+		return nil, err
+	}
+	if finding == nil {
+		return nil, db.ErrFindingNotFound
+	}
+	if finding.VerifyStatus == db.VerifyStatusProven || finding.VerifyStatus == db.VerifyStatusRefuted {
+		return &VerifyResult{
+			FindingID:    finding.ID,
+			TaskID:       derefInt64(finding.TaskID),
+			NodeID:       derefInt64(finding.NodeID),
+			VerifyStatus: finding.VerifyStatus,
+			VerifiedBy:   finding.VerifiedBy,
+			Reason:       finding.VerifyReason,
+		}, nil
+	}
+
+	taskID := derefInt64(finding.TaskID)
+	var expID int64
+	if taskID > 0 {
+		if tk, terr := e.pg.GetTask(taskID); terr == nil && tk != nil {
+			expID = tk.ExplorationID
+		}
+	}
+	e.emit(taskID, db.Activity{
+		Kind:    "round",
+		Summary: fmt.Sprintf("独立核验 Finding #%d · %s (%s)", finding.ID, firstNonEmpty(finding.Name, finding.VulnClass), finding.Severity),
+		Detail:  fmt.Sprintf("Finding #%d (%s / %s)\n摘要：%s", finding.ID, finding.VulnClass, finding.Severity, finding.Summary),
+	})
+	var oracles map[string]GoalOracle
+	if taskID > 0 {
+		if raw, oerr := e.pg.GetTaskGoalOracles(ctx, taskID); oerr == nil {
+			oracles, _ = ParseGoalOracles(raw)
+		}
+	}
+	ft, _ := e.pg.GetFindingTraffic(ctx, finding.ID)
+
+	// Stage 1: Non-replayable / one-shot / race fast lane.
+	if finding.IsNonReplayable {
+		return e.auditNonReplayable(ctx, finding, expID, ft)
+	}
+
+	jar, _ := cookiejar.New(nil)
+
+	// Stage 2: Tier-0 zero-token deterministic replay from 8788 recorded traffic.
+	var preReplays []freshReplay
+	if ft != nil && len(ft.Bindings) > 0 {
+		preReplays = e.replayBoundTraffic(ctx, taskID, expID, jar, ft.Bindings)
+		for i, rep := range preReplays {
+			e.emit(taskID, db.Activity{
+				Kind:    "tool_result",
+				Tool:    "tier0_replay",
+				Summary: fmt.Sprintf("Tier-0 流量重放 #%d: %s %s -> HTTP %d", i+1, rep.Method, rep.URL, rep.Status),
+				Detail:  rep.SummaryLog,
+			})
+		}
+		for _, rep := range preReplays {
+			for _, o := range oracles {
+				if o.HasMachineRules() {
+					if ok, reason := EvaluateOracle(o, rep.Status, rep.Headers, rep.Body); ok {
+						return e.finalize(ctx, finding, db.VerifyStatusProven, db.VerifiedByTier0,
+							"Tier-0 确定性重放命中顶层判据: "+reason, "", rep.ArtifactSHA, rep.Preview)
+					}
+				}
+			}
+		}
+	}
+
+	// Stage 3: Tier-1 zero-history blind LLM verifier.
+	var prov llm.Provider
+	if e.resolveTier1Prov != nil {
+		prov = e.resolveTier1Prov(taskID)
+	}
+	if prov == nil {
+		return e.finalize(ctx, finding, db.VerifyStatusNeedsHumanConfirm, db.VerifiedByTier0,
+			"当前未配置可用的 Tier-1 验证模型，已转交人工确认", "", "", "")
+	}
+	return e.runTier1Blind(ctx, prov, finding, taskID, expID, jar, oracles, ft, preReplays)
+}
+
+func (e *Engine) auditNonReplayable(ctx context.Context, finding *db.DBFinding, expID int64, ft *db.FindingTraffic) (*VerifyResult, error) {
+	verifiedArtifacts := 0
+	var firstSHA string
+	if expID > 0 {
+		es := e.pg.Exploration(expID)
+		shas := extractArtifactSHAs(finding.Evidence)
+		for _, sha := range shas {
+			if _, err := es.VerifyOutputArtifactSHA(sha); err != nil {
+				if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no rows") {
+					continue
+				}
+				return e.finalize(ctx, finding, db.VerifyStatusRefuted, db.VerifiedByTier0,
+					fmt.Sprintf("引用的不可变产物 %s SHA-256 完整性校验失败: %v", sha[:12], err),
+					"重新采集并保存完整原始证据后再上报", "", "")
+			}
+			if firstSHA == "" {
+				firstSHA = sha
+			}
+			verifiedArtifacts++
+		}
+	}
+	trafficCount := 0
+	if ft != nil {
+		trafficCount = len(ft.Bindings)
+	}
+	reason := fmt.Sprintf("一次性/不可重放突破：已通过确定性证据完整性审计（cas_artifacts=%d, 8788流量=%d），等待人工最终确认", verifiedArtifacts, trafficCount)
+	return e.finalize(ctx, finding, db.VerifyStatusNeedsHumanConfirm, db.VerifiedByTier0, reason, "", firstSHA, "")
+}
+
+func extractArtifactSHAs(text string) []string {
+	matches := reArtifactSHA256.FindAllString(text, 8)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		low := strings.ToLower(m)
+		if !seen[low] {
+			seen[low] = true
+			out = append(out, low)
+		}
+	}
+	return out
+}
+
+func (e *Engine) replayBoundTraffic(ctx context.Context, taskID, expID int64, jar http.CookieJar, bindings []db.FindingTrafficBinding) []freshReplay {
+	var out []freshReplay
+	for _, b := range bindings {
+		if b.Role == "baseline" {
+			continue
+		}
+		snap := b.Snapshot
+		if strings.TrimSpace(snap.URL) == "" || strings.TrimSpace(snap.Method) == "" {
+			continue
+		}
+		headers := parseRawHTTPHeaders(snap.ReqHead)
+		var reqBody []byte
+		if e.traffic != nil && snap.SourceTrafficID != "" {
+			_ = e.traffic.ReadEvidence(ctx, []string{snap.SourceTrafficID}, func(ex traffic.EvidenceExchange) error {
+				if ex.Request != nil {
+					reqBody, _ = io.ReadAll(io.LimitReader(ex.Request, 1<<20))
+				}
+				return nil
+			})
+		}
+		noRedirect := snap.Status >= 300 && snap.Status < 400
+		rep, err := e.doReplayHTTP(ctx, taskID, expID, jar, snap.Method, snap.URL, headers, string(reqBody), noRedirect)
+		if err != nil {
+			continue
+		}
+		out = append(out, *rep)
+		if len(out) >= 3 {
+			break
+		}
+	}
+	return out
+}
+
+func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *db.DBFinding, taskID, expID int64, jar http.CookieJar, oracles map[string]GoalOracle, ft *db.FindingTraffic, preReplays []freshReplay) (*VerifyResult, error) {
+	var (
+		mu               sync.Mutex
+		freshList        = append([]freshReplay(nil), preReplays...)
+		verdictCommitted bool
+		verdictProven    bool
+		verdictReason    string
+		verdictUnlock    string
+	)
+
+	httpTool := actool.Build(actool.Spec{
+		Name:        "verify_http",
+		Description: "发出独立新鲜 HTTP 请求验证结果（自动维护 CookieJar 并支持并发校验；测试 3xx 跳转请设 no_redirect=true）。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"method":      map[string]any{"type": "string", "description": "HTTP 方法，默认 GET"},
+				"url":         map[string]any{"type": "string", "description": "完整目标 URL"},
+				"headers":     map[string]any{"type": "object", "description": "可选请求头键值"},
+				"body":        map[string]any{"type": "string", "description": "可选请求体"},
+				"no_redirect": map[string]any{"type": "boolean", "description": "是否禁止自动跟随 3xx 重定向"},
+				"concurrency": map[string]any{"type": "integer", "description": "可选：并发请求数（默认 1，上限 20）"},
+			},
+			"required": []string{"url"},
+		},
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(rctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var a struct {
+				Method      string            `json:"method"`
+				URL         string            `json:"url"`
+				Headers     map[string]string `json:"headers"`
+				Body        string            `json:"body"`
+				NoRedirect  bool              `json:"no_redirect"`
+				Concurrency int               `json:"concurrency"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if strings.TrimSpace(a.Method) == "" {
+				a.Method = http.MethodGet
+			}
+			if a.Concurrency <= 1 {
+				rep, err := e.doReplayHTTP(rctx, taskID, expID, jar, a.Method, a.URL, a.Headers, a.Body, a.NoRedirect)
+				if err != nil {
+					return actool.Errorf(fmt.Sprintf("HTTP 重放失败: %v", err)), nil
+				}
+				mu.Lock()
+				freshList = append(freshList, *rep)
+				idx := len(freshList)
+				mu.Unlock()
+				return actool.Text(fmt.Sprintf("fresh_replay#%d: %s", idx, rep.SummaryLog)), nil
+			}
+			n := a.Concurrency
+			if n > 20 {
+				n = 20
+			}
+			reps := make([]*freshReplay, n)
+			errs := make([]error, n)
+			startGate := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := 0; i < n; i++ {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					<-startGate
+					reps[idx], errs[idx] = e.doReplayHTTP(rctx, taskID, expID, jar, a.Method, a.URL, a.Headers, a.Body, a.NoRedirect)
+				}(i)
+			}
+			close(startGate)
+			wg.Wait()
+			var summary strings.Builder
+			fmt.Fprintf(&summary, "concurrent_replay(n=%d) %s %s:\n", n, strings.ToUpper(a.Method), a.URL)
+			statusCounts := map[int]int{}
+			errCount := 0
+			var firstSample string
+			for i := 0; i < n; i++ {
+				if errs[i] != nil {
+					errCount++
+					continue
+				}
+				if reps[i] != nil {
+					statusCounts[reps[i].Status]++
+					mu.Lock()
+					freshList = append(freshList, *reps[i])
+					mu.Unlock()
+					if firstSample == "" {
+						firstSample = reps[i].SummaryLog
+					}
+				}
+			}
+			fmt.Fprintf(&summary, "status_counts=%v errors=%d\nfirst_sample: %s", statusCounts, errCount, firstSample)
+			return actool.Text(summary.String()), nil
+		},
+	})
+
+	commitTool := actool.Build(actool.Spec{
+		Name:        "commit_verdict",
+		Description: "提交独立双盲终审裁决。无论通过(proven=true)还是驳回(proven=false)都必须调用本工具并写明非空 reason；严禁仅靠纯文本结束。",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"proven":      map[string]any{"type": "boolean", "description": "true=新鲜验证确证漏洞存在；false=经独立验证未复现或证据不成立"},
+				"reason":      map[string]any{"type": "string", "description": "必填：具体响应状态码、关键回显或未触发依据"},
+				"unlock_hint": map[string]any{"type": "string", "description": "可选：若 proven=false，指出未来什么前置条件变化可重新解锁该方向"},
+			},
+			"required": []string{"proven", "reason"},
+		},
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var a struct {
+				Proven     bool   `json:"proven"`
+				Reason     string `json:"reason"`
+				UnlockHint string `json:"unlock_hint"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			reason := strings.TrimSpace(a.Reason)
+			if reason == "" {
+				return actool.Errorf("reason 不能为空，请写明具体核验依据与观察到的响应"), nil
+			}
+			mu.Lock()
+			hasFresh := len(freshList) > 0
+			if a.Proven && !hasFresh {
+				mu.Unlock()
+				return actool.Errorf("proven=true 必须先通过 verify_http 产生至少一条新鲜独立观测，不能仅凭 Worker 文本通过"), nil
+			}
+			verdictCommitted = true
+			verdictProven = a.Proven
+			verdictReason = reason
+			verdictUnlock = strings.TrimSpace(a.UnlockHint)
+			mu.Unlock()
+			return actool.Text("verdict committed"), nil
+		},
+	})
+
+	tools := []actool.CoreTool{commitTool, httpTool}
+	if expID > 0 {
+		es := e.pg.Exploration(expID)
+		tools = append(tools, actool.Build(actool.Spec{
+			Name:        "read_artifact",
+			Description: "按 SHA-256 分片读取本任务落盘的不可变原始输出证据。",
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"sha256": map[string]any{"type": "string", "description": "64 位 SHA-256"},
+					"offset": map[string]any{"type": "integer", "description": "起始字节偏移，默认 0"},
+					"limit":  map[string]any{"type": "integer", "description": "读取字节数，默认 4096"},
+				},
+				"required": []string{"sha256"},
+			},
+			ReadOnly:   func(json.RawMessage) bool { return true },
+			Concurrent: func(json.RawMessage) bool { return true },
+			Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+				return permission.Allowed()
+			},
+			Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+				var a struct {
+					SHA256 string `json:"sha256"`
+					Offset int64  `json:"offset"`
+					Limit  int    `json:"limit"`
+				}
+				if err := json.Unmarshal(in, &a); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				txt, size, trunc, err := es.ReadOutputBySHA(a.SHA256, a.Offset, a.Limit)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return actool.Text(fmt.Sprintf("[artifact sha256=%s bytes=%d truncated=%v]\n%s", a.SHA256, size, trunc, txt)), nil
+			},
+		}))
+	}
+
+	var prompt strings.Builder
+	prompt.WriteString("你是独立双盲漏洞验收器（Verifier）。你完全看不到 Worker 的探索对话，严禁轻信 Worker 叙事，必须依据新鲜重放响应独立裁决。\n\n")
+	if taskID > 0 {
+		if tk, terr := e.pg.GetTask(taskID); terr == nil && tk != nil {
+			fmt.Fprintf(&prompt, "【任务背景与授权测试凭据（来自任务原始定义，非 Worker 历史）】\n- 任务描述: %s\n- 任务目标: %s\n\n",
+				clipText(tk.Description, 1500), clipText(tk.Goal, 800))
+		}
+	}
+	if len(oracles) > 0 {
+		ob, _ := json.Marshal(oracles)
+		fmt.Fprintf(&prompt, "【顶层权威 Goal Oracles（不可篡改）】\n%s\n\n", string(ob))
+	}
+	fmt.Fprintf(&prompt, "【待核验漏洞】\n- ID: %d\n- 名称: %s\n- 类别: %s\n- 严重度: %s\n- 摘要: %s\n- Worker 复现说明/证据:\n%s\n",
+		finding.ID, finding.Name, finding.VulnClass, finding.Severity, finding.Summary, clipText(finding.Evidence, 3000))
+	if ft != nil && len(ft.Bindings) > 0 {
+		prompt.WriteString("\n【已绑定的 8788 录制流量索引】\n")
+		for _, b := range ft.Bindings {
+			fmt.Fprintf(&prompt, "- [%s] %s %s -> HTTP %d (%s)\n", b.Role, b.Snapshot.Method, b.Snapshot.URL, b.Snapshot.Status, b.Note)
+		}
+	}
+	if len(preReplays) > 0 {
+		prompt.WriteString("\n【Tier-0 刚完成的新鲜独立重放结果（可直接作为新鲜观测依据）】\n")
+		for i, rep := range preReplays {
+			fmt.Fprintf(&prompt, "- fresh_replay#%d: %s\n", i+1, rep.SummaryLog)
+		}
+	}
+	prompt.WriteString("\n【裁决要求】\n1. 若上方已有新鲜重放且直接证实漏洞机制，可直接调用 commit_verdict(proven=true, reason=...)。\n2. 否则用 verify_http 做最小必要的新鲜独立复现（多步/认证/边界对照）。若接口返回未登录跳转（302 /login 或 401）且上方任务背景提供了测试凭据，先通过 verify_http 登录获取会话 Cookie 后再复现，严禁因未登录拦截直接驳回。\n3. 无论通过还是驳回，结束前必须调用 commit_verdict(proven=true|false, reason=\"...\")。")
+
+	vctx := llmpool.WithMinTier(ctx, llmpool.TierVerify)
+	vctx = llmrec.WithTaskID(vctx, strconv.FormatInt(taskID, 10))
+	vctx = llmrec.WithWorker(vctx, "verifier")
+	if expID > 0 {
+		vctx = llmrec.WithExplorationID(vctx, expID)
+	}
+	sid := fmt.Sprintf("verify-f%d", finding.ID)
+	vctx = transcript.WithSessionID(vctx, sid)
+	vctx = llmpool.WithCacheAffinity(vctx, sid)
+
+	sys := []string{"你是 BLADE 独立双盲漏洞验收器（Verifier）。只信新鲜独立观测与顶层判据，不信 Worker 叙事。结束前必须调用 commit_verdict 提交结构化结论。"}
+	_, _, runErr := agent.CaptureRun(vctx, agentcore.Options{
+		Provider:                prov,
+		SystemPrompt:            sys,
+		DynamicBoundary:         len(sys),
+		Tools:                   tools,
+		PermissionMode:          permission.ModeBypass,
+		OmitCurrentDateReminder: true,
+		PromptCacheKey:          sid,
+		MaxTurns:                20,
+		Settlement: &harness.Settlement{
+			Prompt:        "验收轮次即将结束，请立即停止额外请求，基于当前已获得的新鲜观测调用 commit_verdict(proven=true|false, reason=...) 提交最终结论。",
+			MaxTurns:      2,
+			DisabledTools: []string{"verify_http"},
+		},
+	}, prompt.String(), func(r db.Activity) {
+		e.emit(taskID, r)
+	})
+	if runErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: tier-1 run failed: %v", ErrRetryableVerify, runErr)
+	}
+	mu.Lock()
+	committed := verdictCommitted
+	proven := verdictProven
+	reason := verdictReason
+	unlock := verdictUnlock
+	var lastSHA, lastPreview string
+	if len(freshList) > 0 {
+		last := freshList[len(freshList)-1]
+		lastSHA = last.ArtifactSHA
+		lastPreview = last.Preview
+	}
+	mu.Unlock()
+
+	if !committed {
+		return nil, fmt.Errorf("%w: tier-1 verifier finished without calling commit_verdict", ErrRetryableVerify)
+	}
+	if proven {
+		return e.finalize(ctx, finding, db.VerifyStatusProven, db.VerifiedByTier1, reason, "", lastSHA, lastPreview)
+	}
+	return e.finalize(ctx, finding, db.VerifyStatusRefuted, db.VerifiedByTier1, reason, unlock, "", "")
+}
+
+func (e *Engine) finalize(ctx context.Context, finding *db.DBFinding, status, verifiedBy, reason, unlockHint, artifactSHA, preview string) (*VerifyResult, error) {
+	if err := e.pg.UpdateFindingVerification(finding.ID, status, verifiedBy, reason); err != nil {
+		return nil, err
+	}
+	taskID := derefInt64(finding.TaskID)
+	nodeID := derefInt64(finding.NodeID)
+	if status == db.VerifyStatusProven && nodeID > 0 {
+		note := RenderVerificationNote(finding, verifiedBy, reason, artifactSHA, preview)
+		if strings.TrimSpace(finding.Report) == "" {
+			_, _ = e.pg.SetFindingReportByNodeID(nodeID, note)
+		} else if !strings.Contains(finding.Report, "独立核验存证（PROVEN）") {
+			_, _ = e.pg.SetFindingReportByNodeID(nodeID, strings.TrimSpace(finding.Report)+"\n\n"+note)
+		}
+	}
+	if status == db.VerifyStatusRefuted && taskID > 0 {
+		if task, err := e.pg.GetTask(taskID); err == nil && task != nil && task.ExplorationID > 0 {
+			es := e.pg.Exploration(task.ExplorationID)
+			intentID := int64(0)
+			if nodeID > 0 {
+				if intentMap, err := es.FindingIntentsWithSources(); err == nil {
+					intentID = intentMap[nodeID]
+				}
+			}
+			summary := fmt.Sprintf("Verifier 证伪漏洞「%s」：%s", firstNonEmpty(finding.Name, finding.VulnClass), clipText(reason, 180))
+			_, _ = es.AddRefutedFact(intentID, summary, reason, unlockHint, "verifier", finding.AssetIDs)
+		}
+	}
+	res := &VerifyResult{
+		FindingID:    finding.ID,
+		TaskID:       taskID,
+		NodeID:       nodeID,
+		VerifyStatus: status,
+		VerifiedBy:   verifiedBy,
+		Reason:       reason,
+		UnlockHint:   unlockHint,
+		ArtifactSHA:  artifactSHA,
+	}
+	verdictSummary := fmt.Sprintf("Finding #%d 终审结论 [%s | %s]：%s", finding.ID, strings.ToUpper(status), verifiedBy, clipText(reason, 220))
+	verdictDetail := fmt.Sprintf("Finding #%d（%s）\n裁决：%s（%s）\n依据：%s", finding.ID, firstNonEmpty(finding.Name, finding.VulnClass), strings.ToUpper(status), verifiedBy, reason)
+	if unlockHint != "" {
+		verdictDetail += "\n解锁条件：" + unlockHint
+	}
+	e.emit(taskID, db.Activity{
+		Kind:    "text",
+		IsError: status == db.VerifyStatusRefuted,
+		Summary: verdictSummary,
+		Detail:  verdictDetail,
+	})
+	if e.onResult != nil {
+		e.onResult(*res)
+	}
+	return res, nil
+}
+
+func (e *Engine) doReplayHTTP(ctx context.Context, taskID, expID int64, jar http.CookieJar, method, rawURL string, headers map[string]string, body string, noRedirect bool) (*freshReplay, error) {
+	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(strings.TrimSpace(method)), strings.TrimSpace(rawURL), strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	// Inherit saved task default session headers when not overridden explicitly.
+	if e.workDir != "" && taskID > 0 && req.URL != nil {
+		taskRoot := filepath.Join(e.workDir, "tasks", strconv.FormatInt(taskID, 10))
+		for hk, hv := range agent.LoadSessionHeadersForHost(taskRoot, "default", req.URL.Hostname()) {
+			if _, exists := headers[hk]; !exists {
+				req.Header.Set(hk, hv)
+			}
+		}
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	client := e.buildHTTPClient(taskID, jar, noRedirect)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	var artifactSHA string
+	preview := clipText(string(respBytes), 800)
+	if e.workDir != "" && taskID > 0 && expID > 0 && len(respBytes) > 0 {
+		taskRoot := filepath.Join(e.workDir, "tasks", strconv.FormatInt(taskID, 10))
+		if sha, _, prev, perr := e.pg.Exploration(expID).StoreOutputArtifact(taskRoot, "verifier_http", 0, respBytes); perr == nil && sha != "" {
+			artifactSHA = sha
+			if prev != "" {
+				preview = prev
+			}
+		}
+	}
+	loc := resp.Header.Get("Location")
+	var sum strings.Builder
+	fmt.Fprintf(&sum, "%s %s -> HTTP %d (%d bytes)", req.Method, req.URL.String(), resp.StatusCode, len(respBytes))
+	if loc != "" {
+		fmt.Fprintf(&sum, " Location=%q", loc)
+	}
+	if artifactSHA != "" {
+		fmt.Fprintf(&sum, " [artifact_sha256=%s]", artifactSHA)
+	}
+	if preview != "" {
+		fmt.Fprintf(&sum, "\npreview: %s", preview)
+	}
+	return &freshReplay{
+		Method:      req.Method,
+		URL:         req.URL.String(),
+		Status:      resp.StatusCode,
+		Headers:     resp.Header.Clone(),
+		Body:        respBytes,
+		ArtifactSHA: artifactSHA,
+		Preview:     preview,
+		SummaryLog:  sum.String(),
+	}, nil
+}
+
+func (e *Engine) buildHTTPClient(taskID int64, jar http.CookieJar, noRedirect bool) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tlsCfg := &tls.Config{InsecureSkipVerify: true} //nolint:gosec // authorized pentest replay
+	proxyAddr, caPath := "", ""
+	if e.proxySnapshot != nil {
+		proxyAddr, caPath = e.proxySnapshot(taskID)
+	}
+	if caPath = strings.TrimSpace(caPath); caPath != "" {
+		if pemBytes, err := os.ReadFile(caPath); err == nil {
+			pool, _ := x509.SystemCertPool()
+			if pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if pool.AppendCertsFromPEM(pemBytes) {
+				tlsCfg = &tls.Config{RootCAs: pool}
+			}
+		}
+	}
+	tr.TLSClientConfig = tlsCfg
+	if proxyAddr = strings.TrimSpace(proxyAddr); proxyAddr != "" {
+		if u, err := url.Parse(proxyAddr); err == nil {
+			tr.Proxy = http.ProxyURL(u)
+		}
+	}
+	client := &http.Client{
+		Transport: tr,
+		Jar:       jar,
+		Timeout:   25 * time.Second,
+	}
+	if noRedirect {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return client
+}
+
+func parseRawHTTPHeaders(reqHead string) map[string]string {
+	out := map[string]string{}
+	sc := bufio.NewScanner(strings.NewReader(reqHead))
+	first := true
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r\n")
+		if first {
+			first = false
+			continue
+		}
+		if line == "" {
+			break
+		}
+		if k, v, ok := strings.Cut(line, ":"); ok {
+			out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return out
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
+}
+
+func clipText(s string, maxRunes int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= maxRunes {
+		return string(r)
+	}
+	return string(r[:maxRunes]) + "…"
+}

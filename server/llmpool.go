@@ -74,6 +74,7 @@ func newPoolMember(p *db.LLMProfile, cfg agent.Config, prov llm.Provider, rank i
 		ID: p.ID, Name: p.Name, Model: p.Model, Format: p.Format,
 		Priority: p.Priority, Active: p.IsDefault, Rank: rank,
 		WindowTokens:         cfg.CompactionWindow(),
+		Tier:                 db.NormalizeModelTier(p.ModelTier),
 		ProfileConfigured:    true,
 		NonStreaming:         !cfg.Stream,
 		MaxTokens:            cfg.MaxTokens,

@@ -510,6 +510,33 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
 		return from, true, false, false, err
 	}
+	// Sync Route A verify_status on human confirmation or rejection so human
+	// triage immediately unlocks prove_goal or marks the finding refuted.
+	var humanVerifyStatus string
+	if FindingConfirmedForDisplay(status) {
+		humanVerifyStatus = VerifyStatusProven
+	} else if status == FindingFalsePositive || status == FindingRuledOut || status == FindingRetracted {
+		humanVerifyStatus = VerifyStatusRefuted
+	}
+	if humanVerifyStatus != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET verify_status=$2, verified_by=$3 WHERE id=$1`,
+			id, humanVerifyStatus, VerifiedByHuman); err != nil {
+			return from, true, false, false, err
+		}
+		if nodeID.Valid && nodeID.Int64 > 0 {
+			patch, _ := json.Marshal(map[string]any{
+				"verify_status": humanVerifyStatus,
+				"verified_by":   VerifiedByHuman,
+			})
+			isRefuted := humanVerifyStatus == VerifyStatusRefuted
+			if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+SET payload = COALESCE(payload,'{}'::jsonb) || $2::jsonb,
+    is_refuted = CASE WHEN $3 THEN true ELSE is_refuted END
+WHERE id=$1`, nodeID.Int64, string(jsonbClean(patch)), isRefuted); err != nil {
+				return from, true, false, false, err
+			}
+		}
+	}
 	// 失去“可确认”状态后，原本靠这条漏洞支撑的 met 目标必须同事务重算：
 	// 撤回/忽略/误报/存疑的候选都不能继续把目标留在已达成。
 	if nodeID.Valid && !FindingConfirmedForDisplay(status) {

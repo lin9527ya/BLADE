@@ -45,15 +45,14 @@ func TestProjectionSeparatesHumanHintsAndSystemAdvisories(t *testing.T) {
 
 	view := tools.graphOverviewData()
 	hints, _ := view["hints"].([]map[string]any)
-	advisories, _ := view["system_advisories"].([]map[string]any)
 	if pending, _ := view["pending_hints"].(int); pending != 1 {
 		t.Fatalf("pending_hints=%v want 1 (human only)", view["pending_hints"])
 	}
 	if len(hints) != 1 || hints[0]["id"] != humanID {
 		t.Fatalf("hints must contain only human hint #%d, got %+v", humanID, hints)
 	}
-	if len(advisories) != 1 || advisories[0]["id"] != sysID || advisories[0]["source"] != db.HintSourceKnowledge {
-		t.Fatalf("system_advisories must contain system hint #%d, got %+v", sysID, advisories)
+	if _, hasSys := view["system_advisories"]; hasSys {
+		t.Fatalf("Route A overview must omit noisy system_advisories (sysID=%d)", sysID)
 	}
 }
 

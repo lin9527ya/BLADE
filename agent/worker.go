@@ -23,6 +23,7 @@ import (
 	"github.com/lin9527ya/blade/db"
 	"github.com/lin9527ya/blade/intercept"
 	"github.com/lin9527ya/blade/llmpool"
+	"github.com/lin9527ya/blade/llmrec"
 	"github.com/lin9527ya/blade/safefs"
 )
 
@@ -107,6 +108,7 @@ type Worker struct {
 	notifyPeerTechnique      func(ev PeerTechniqueEvent)
 	notifyAsset              func(summary string)
 	notifyWorkers            func()
+	onFindingRecorded        func(findingID int64)
 	// injectConstraints resolves whether this task's operation constraints get
 	// injected into the worker system prompt. Read per run so the settings toggle
 	// takes effect without rebuilding the agent. nil = inject (default).
@@ -277,6 +279,9 @@ func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 // model path (true = non-streaming). nil/unset = streaming (default). Read per
 // run so a profile or task-chain toggle takes effect without rebuilding.
 func (w *Worker) SetNonStreaming(fn func() bool) { w.nonStreamingFn = fn }
+
+// SetOnFindingRecorded wires the asynchronous Route A Verifier trigger.
+func (w *Worker) SetOnFindingRecorded(fn func(findingID int64)) { w.onFindingRecorded = fn }
 
 // SetExecService 注入长任务执行服务（P13）；nil = 未接线（工具返回可读拒绝）。
 func (w *Worker) SetExecService(svc ExecService) { w.execService = svc }
@@ -1025,6 +1030,9 @@ func renderWorkerGraphOverview(data map[string]any) string {
 	// 「只做领到的那条意图、别追未覆盖的点」的职责边界相悖 → 从 worker 视图里剔除。
 	// data 是本次 worker 专属的新 map，删键不影响 planner。
 	delete(data, "coverage")
+	delete(data, "asset_clusters")
+	delete(data, "asset_clusters_total")
+	delete(data, "branch_token_costs")
 	b, err := json.Marshal(SanitizeJSONStrings(data))
 	if err != nil {
 		return "" // fall back silently: the worker just won't have the global context
@@ -1142,6 +1150,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetNotifyPeerTechnique(w.notifyPeerTechnique)           // 绕过技巧/共享会话 → 实时广播给同任务并发同伴
 	tsx.SetNotifyAsset(w.notifyAsset)                           // 新资产登记 → 语义触发
 	tsx.SetNotifyWorkers(w.notifyWorkers)                       // 自动打法验证意图落库 → 立即唤醒调度
+	tsx.SetOnFindingRecorded(w.onFindingRecorded)               // Route A 独立 3 阶段 Verifier 触发
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
@@ -1215,6 +1224,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// workers, slot-scoped for legacy fixed slots), while the transcript stays
 	// isolated per intent.
 	ctx = llmpool.WithCacheAffinity(ctx, workerCacheAffinity(ts.ID(), slot))
+	ctx = llmrec.WithIntentID(ctx, intent.ID)
+	ctx = llmrec.WithBranchRootID(ctx, ts.GetBranchRootID(intent.ID))
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -1350,6 +1361,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		if block := renderWorkerScopedContext(scoped); block != "" {
 			intentTurn += block
 		}
+	}
+	if refutedBlock := renderWorkerRefutedAndStale(ts, intentAssetIDs(intent)); refutedBlock != "" {
+		intentTurn += refutedBlock
 	}
 	if sessBlock := renderWorkerSharedSessions(filepath.Join(w.workDir, "tasks", strconv.FormatInt(taskID, 10))); sessBlock != "" {
 		intentTurn += sessBlock

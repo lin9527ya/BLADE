@@ -62,63 +62,14 @@ func (s *ExplorationStore) frontierForConcurrency(limit, workers int, excludeVal
 	if limit <= 0 {
 		limit = DispatchBatchSize
 	}
-	ranked, routes, signals, err := s.rankedFrontierWithSignalsFiltered(limit, time.Now(), excludeValidation)
+	ranked, _, _, err := s.rankedFrontierWithSignalsFiltered(limit, time.Now(), excludeValidation)
 	if err != nil {
 		return nil, err
 	}
-	ranked = applyBreadthSlotReservation(ranked, routes, signals, workers)
 	if len(ranked) > limit {
 		ranked = ranked[:limit]
 	}
 	return ranked, nil
-}
-
-// frontierDivergentTail fetches up to limit claimable intents not already present
-// in existing, prioritizing at least one earliest high-priority item per uncovered
-// route so high-volume queues on one chain cannot hide unrelated exploration routes.
-func (s *ExplorationStore) frontierDivergentTail(existing []*Node, limit int, excludeValidation bool) ([]*Node, error) {
-	if limit <= 0 {
-		return nil, nil
-	}
-	exclude := make([]int64, 0, len(existing))
-	for _, n := range existing {
-		if n != nil {
-			exclude = append(exclude, n.ID)
-		}
-	}
-	excludeSQL := ""
-	if excludeValidation {
-		excludeSQL = " AND COALESCE(n.payload->>'intent_kind','') <> '" + IntentKindPlaybookValidation + "'"
-	}
-	rows, err := s.db.Query(`WITH parents AS (
-  SELECT dst_id, MIN(src_id) AS parent_id FROM exploration_edges
-  WHERE exploration_id=$1 AND rel='derived_from'
-  GROUP BY dst_id
-),
-tail AS (
-  SELECT n.id, n.kind, n.payload, n.priority, n.state,
-         COALESCE(n.origin,'') AS origin,
-         COALESCE(n.owner,'') AS owner,
-         COALESCE(n.blocked_reason,'') AS blocked_reason,
-         COALESCE(n.delete_reason,'') AS delete_reason,
-         COALESCE(n.semantic_outcome,'') AS semantic_outcome,
-         COALESCE(n.semantic_note,'') AS semantic_note,
-         n.created_at, n.logical_session_id, n.execution_generation, n.content_version,
-         ROW_NUMBER() OVER (PARTITION BY LOWER(`+intentRouteSQL+`) ORDER BY n.priority DESC, n.id ASC) AS route_rn
-  FROM exploration_nodes n
-  LEFT JOIN parents p ON p.dst_id=n.id
-  WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open'
-    AND `+intentClaimableSQL+excludeSQL+`
-    AND NOT (n.id = ANY($2::bigint[]))
-)
-SELECT id, kind, payload, priority, state, origin, owner, blocked_reason, delete_reason, semantic_outcome, semantic_note, created_at, logical_session_id, execution_generation, content_version
-FROM tail
-ORDER BY (route_rn = 1) DESC, priority DESC, id ASC LIMIT $3`, s.expID, exclude, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanNodes(rows)
 }
 
 // ActiveSlotIntents returns the newest non-terminal intent per slot owner in pool

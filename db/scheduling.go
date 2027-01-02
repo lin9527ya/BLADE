@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -78,45 +77,6 @@ type SchedulingReport struct {
 	Status         ReadStatus                  `json:"read_status"`
 }
 
-// goalGapCandidateExtension returns claimable open intents linked to a finished
-// goal gap that did not make it into the priority-ordered candidate window.
-// Without this, GoalGap +100 can only ever land on candidates that already
-// outranked everything else — i.e. never on the branch that a starving goal
-// actually needs.
-func (s *ExplorationStore) goalGapCandidateExtension(existing []*Node) ([]*Node, error) {
-	have := make(map[int64]bool, len(existing))
-	for _, n := range existing {
-		if n != nil {
-			have[n.ID] = true
-		}
-	}
-	gapIDs, err := s.OpenGoalGapIDs(16)
-	if err != nil || len(gapIDs) == 0 {
-		return nil, err
-	}
-	// nodeCols 无表别名：JOIN 时必须显式前缀，否则 created_at 等列歧义。
-	const aliasedCols = `n.id, n.kind, n.payload, n.priority, n.state, COALESCE(n.origin,''), COALESCE(n.owner,''), COALESCE(n.blocked_reason,''), COALESCE(n.delete_reason,''), COALESCE(n.semantic_outcome,''), COALESCE(n.semantic_note,''), n.created_at, n.logical_session_id, n.execution_generation, n.content_version`
-	rows, err := s.db.Query(`SELECT `+aliasedCols+` FROM exploration_nodes n
-JOIN exploration_edges e ON e.exploration_id=n.exploration_id AND e.dst_id=n.id AND e.rel='spawns' AND e.src_id=ANY($2::bigint[])
-WHERE n.exploration_id=$1 AND n.kind='intent' AND n.state='open' AND `+intentClaimableSQL+`
-ORDER BY n.priority DESC, n.id ASC LIMIT 64`, s.expID, gapIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	nodes, err := scanNodes(rows)
-	if err != nil {
-		return nil, err
-	}
-	out := nodes[:0]
-	for _, n := range nodes {
-		if n != nil && !have[n.ID] {
-			out = append(out, n)
-		}
-	}
-	return out, nil
-}
-
 func (s *ExplorationStore) rankedFrontier(limit int, now time.Time) ([]*Node, error) {
 	candidates, _, _, err := s.rankedFrontierWithSignals(limit, now)
 	return candidates, err
@@ -126,6 +86,9 @@ func (s *ExplorationStore) rankedFrontierWithSignals(limit int, now time.Time) (
 	return s.rankedFrontierWithSignalsFiltered(limit, now, false)
 }
 
+// rankedFrontierWithSignalsFiltered implements Route A deterministic scheduling:
+// resume_after_restart > advisory dependency ordering > priority DESC > id ASC.
+// No heuristic aging, focus penalties, route momentum cooling, or keyword classifiers.
 func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time.Time, excludeValidation bool) ([]*Node, map[int64]string, IntentDispatchSignals, error) {
 	if !s.InReadSnapshot() {
 		var (
@@ -140,9 +103,9 @@ func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time
 		})
 		return candidates, routes, signals, err
 	}
-	candidateLimit := limit * 6
-	if candidateLimit < 120 {
-		candidateLimit = 120
+	candidateLimit := limit * 4
+	if candidateLimit < 64 {
+		candidateLimit = 64
 	}
 	if candidateLimit > 500 {
 		candidateLimit = 500
@@ -151,42 +114,18 @@ func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time
 	if err != nil {
 		return nil, nil, IntentDispatchSignals{}, err
 	}
-	// A goal whose branches all sit below the priority window is still starving.
-	// Pull its linked intents into the candidate set explicitly instead of
-	// letting the +100 gap bonus land on nobody.
-	if extras, gerr := s.goalGapCandidateExtension(candidates); gerr == nil && len(extras) > 0 {
-		if excludeValidation {
-			filtered := extras[:0]
-			for _, n := range extras {
-				if n != nil && !IntentIsPlaybookValidation(n) {
-					filtered = append(filtered, n)
-				}
-			}
-			extras = filtered
-		}
-		candidates = append(candidates, extras...)
-	}
-	if len(candidates) >= candidateLimit {
-		extra, err := s.frontierDivergentTail(candidates, limit, excludeValidation)
-		if err != nil {
-			return nil, nil, IntentDispatchSignals{}, err
-		}
-		candidates = append(candidates, extra...)
-	}
 	ids := make([]int64, 0, len(candidates))
 	for _, n := range candidates {
 		ids = append(ids, n.ID)
 	}
 	routes, err := s.IntentRoutes(ids)
 	if err != nil {
-		return nil, nil, IntentDispatchSignals{}, err
+		routes = map[int64]string{}
 	}
 	active, err := s.DependencyActiveSources(ids)
 	if err != nil {
 		return nil, nil, IntentDispatchSignals{}, err
 	}
-	focus, _ := s.GetExplorationFocus()
-	signals, _ := s.IntentDispatchSignals(ids, routes)
 	counts := map[string]int{}
 	largest := 0
 	for _, route := range routes {
@@ -195,35 +134,24 @@ func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time
 			largest = counts[route]
 		}
 	}
-	tiers := make(map[int64]int, len(candidates))
 	for _, n := range candidates {
 		r := routes[n.ID]
-		sc, tier := scoreIntentWithSignals(n, now, r, counts[r], largest, active[n.ID], focus, signals)
-		n.Schedule = sc
-		tiers[n.ID] = tier
+		n.Schedule = scoreIntentRouteA(n, now, r, counts[r], largest, active[n.ID])
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
-		ta, tb := tiers[a.ID], tiers[b.ID]
-		if ta != tb {
-			return ta > tb
+		ra := a.Schedule.Components.Restart > 0
+		rb := b.Schedule.Components.Restart > 0
+		if ra != rb {
+			return ra
 		}
-		// Goal-gap, deepen-focused, and high-yield breakthrough intents are
-		// protected from being preempted by stale same-tier FairWait branches,
-		// without overriding higher-scoring non-FairWait intents in the same tier.
-		if a.Schedule.FairWait != b.Schedule.FairWait {
-			aProtected := a.Schedule.Components.GoalGap > 0 || a.Schedule.Components.Focus >= 100 || a.Schedule.Components.YieldMomentum >= 60
-			bProtected := b.Schedule.Components.GoalGap > 0 || b.Schedule.Components.Focus >= 100 || b.Schedule.Components.YieldMomentum >= 60
-			if aProtected != bProtected {
-				return aProtected
-			}
-			return a.Schedule.FairWait
+		da := a.Schedule.Components.Dependency < 0
+		dbDep := b.Schedule.Components.Dependency < 0
+		if da != dbDep {
+			return !da
 		}
-		if a.Schedule.FairWait && !intentActiveSince(a).Equal(intentActiveSince(b)) {
-			return intentActiveSince(a).Before(intentActiveSince(b))
-		}
-		if a.Schedule.Score != b.Schedule.Score {
-			return a.Schedule.Score > b.Schedule.Score
+		if a.Priority != b.Priority {
+			return a.Priority > b.Priority
 		}
 		return a.ID < b.ID
 	})
@@ -236,218 +164,25 @@ func (s *ExplorationStore) rankedFrontierWithSignalsFiltered(limit int, now time
 			n.Schedule.WaitReasons = append(n.Schedule.WaitReasons, "advisory_dependency")
 		}
 	}
-	return candidates, routes, signals, nil
+	return candidates, routes, IntentDispatchSignals{}, nil
 }
 
-// BreadthReserveSlots returns the number of concurrent worker slots forcibly
-// reserved for independent non-dominant routes when multi-worker capacity exists.
-func BreadthReserveSlots(workers int) int {
-	if workers < 3 {
-		return 0
-	}
-	reserve := workers / 4
-	if reserve < 1 {
-		reserve = 1
-	}
-	if reserve > 2 {
-		reserve = 2
-	}
-	return reserve
-}
+// BreadthReserveSlots is retained as 0 under Route A pure priority scheduling
+// so explicit Planner priority is never overridden by hardcoded slot heuristics.
+func BreadthReserveSlots(_ int) int { return 0 }
 
-// applyBreadthSlotReservation prevents one dominant route from occupying every
-// concurrent worker when qualifying alternative routes (Priority >= 4, not
-// cooled by 5 consecutive empty runs, no active dependency wait) are queued.
-// Falls back cleanly to the unmodified ranked slice if no alternative qualifies.
-func applyBreadthSlotReservation(ranked []*Node, routes map[int64]string, signals IntentDispatchSignals, workers int) []*Node {
-	reserve := BreadthReserveSlots(workers)
-	if reserve <= 0 || len(ranked) <= 1 || ranked[0] == nil {
-		return ranked
-	}
-	// Under active deepen focus with multi-worker concurrency, keep at most 1
-	// independent breadth slot so the LLM's explicit deepen decision truly
-	// concentrates the remaining workers on its chosen main line.
-	if ranked[0].Schedule != nil && ranked[0].Schedule.Components.Focus >= 100 && reserve > 1 {
-		reserve = 1
-	}
-	maxPerRoute := workers - reserve
-	if maxPerRoute < 1 {
-		maxPerRoute = 1
-	}
-	headRoute := routes[ranked[0].ID]
-	if signals.RunningByRoute[headRoute] < maxPerRoute {
-		return ranked
-	}
-	bestIdleIdx := -1
-	bestActiveIdx := -1
-	for i := 1; i < len(ranked); i++ {
-		cand := ranked[i]
-		if cand == nil || cand.Priority < 4 {
-			continue
-		}
-		if cand.Schedule != nil && cand.Schedule.Components.Dependency < 0 {
-			continue
-		}
-		if signals.ActionableGoalGap && signals.DriftedUnlinked[cand.ID] {
-			continue
-		}
-		r := routes[cand.ID]
-		if r == headRoute || signals.RouteMomentum[r] <= routeMomentumCooled {
-			continue
-		}
-		rc := signals.RunningByRoute[r]
-		if rc >= maxPerRoute {
-			continue
-		}
-		if rc == 0 {
-			bestIdleIdx = i
-			break
-		}
-		if bestActiveIdx < 0 || rc < signals.RunningByRoute[routes[ranked[bestActiveIdx].ID]] {
-			bestActiveIdx = i
-		}
-	}
-	pick := bestIdleIdx
-	if pick < 0 {
-		pick = bestActiveIdx
-	}
-	if pick < 0 {
-		return ranked
-	}
-	out := make([]*Node, 0, len(ranked))
-	picked := ranked[pick]
-	if picked.Schedule != nil {
-		picked.Schedule.SelectionReason = "breadth_slot_reserve"
-	}
-	out = append(out, picked)
-	for i, n := range ranked {
-		if i != pick {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-// TopicAffinityHint describes the route and target assets of the intent most
-// recently finished in a task, used for soft topic-affine routing (KV cache &
-// run-dir warmth) without ever overriding BreadthReserveSlots, GoalGap, or FairWait.
+// TopicAffinityHint is retained for API compatibility.
 type TopicAffinityHint struct {
 	Route    string
 	AssetIDs []int64
 }
 
-func topicAffinityMatches(cand *Node, hint TopicAffinityHint) bool {
-	if cand == nil {
-		return false
-	}
-	if hint.Route != "" && cand.Schedule != nil && strings.EqualFold(cand.Schedule.Route, hint.Route) {
-		return true
-	}
-	if len(hint.AssetIDs) == 0 {
-		return false
-	}
-	var p map[string]any
-	if json.Unmarshal(cand.Payload, &p) != nil {
-		return false
-	}
-	candAssets := payloadAssetIDs(p)
-	if len(candAssets) == 0 {
-		return false
-	}
-	want := make(map[int64]bool, len(hint.AssetIDs))
-	for _, id := range hint.AssetIDs {
-		if id > 0 {
-			want[id] = true
-		}
-	}
-	for _, id := range candAssets {
-		if want[id] {
-			return true
-		}
-	}
-	return false
+// ApplyTopicAffinity is a Route A passthrough: pure priority DESC, id ASC order
+// is preserved without heuristic candidate swaps.
+func ApplyTopicAffinity(ranked []*Node, _ TopicAffinityHint, _ float64) []*Node {
+	return ranked
 }
 
-// ApplyTopicAffinity softly promotes the highest-ranked candidate matching hint
-// (same route or overlapping asset_ids) when its score is within maxScoreGap of
-// ranked[0]. It strictly yields to breadth_slot_reserve, GoalGap, and FairWait.
-func ApplyTopicAffinity(ranked []*Node, hint TopicAffinityHint, maxScoreGap float64) []*Node {
-	if len(ranked) <= 1 || ranked[0] == nil || ranked[0].Schedule == nil {
-		return ranked
-	}
-	if hint.Route == "" && len(hint.AssetIDs) == 0 {
-		return ranked
-	}
-	if maxScoreGap <= 0 {
-		maxScoreGap = 25
-	}
-	head := ranked[0]
-	// Never override explicit breadth slot reservation, starving goal gaps, or fair wait.
-	if head.Schedule.SelectionReason == "breadth_slot_reserve" ||
-		head.Schedule.FairWait ||
-		head.Schedule.Components.GoalGap > 0 {
-		return ranked
-	}
-	// Head already matches the warm topic — keep it.
-	if topicAffinityMatches(head, hint) {
-		return ranked
-	}
-	pick := -1
-	for i := 1; i < len(ranked); i++ {
-		cand := ranked[i]
-		if cand == nil || cand.Schedule == nil {
-			continue
-		}
-		if cand.Schedule.Components.Dependency < 0 {
-			continue
-		}
-		if head.Schedule.Score-cand.Schedule.Score > maxScoreGap {
-			continue
-		}
-		if topicAffinityMatches(cand, hint) {
-			pick = i
-			break
-		}
-	}
-	if pick < 0 {
-		return ranked
-	}
-	out := make([]*Node, 0, len(ranked))
-	picked := ranked[pick]
-	picked.Schedule.SelectionReason = "topic_affine_routing"
-	out = append(out, picked)
-	for i, n := range ranked {
-		if i != pick {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-func payloadAssetIDs(p map[string]any) []int64 {
-	raw, ok := p["asset_ids"].([]any)
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make([]int64, 0, len(raw))
-	for _, item := range raw {
-		switch v := item.(type) {
-		case float64:
-			if int64(v) > 0 {
-				out = append(out, int64(v))
-			}
-		case int64:
-			if v > 0 {
-				out = append(out, v)
-			}
-		}
-	}
-	return out
-}
-
-// intentActiveSince is the timestamp used for fairness/aging. A parked branch
-// that was just resumed must not inherit its original age (and the fair-wait
-// promotion that comes with it); resumed_at restarts the clock.
 func intentActiveSince(n *Node) time.Time {
 	if n == nil {
 		return time.Time{}
@@ -464,76 +199,16 @@ func intentActiveSince(n *Node) time.Time {
 	return at
 }
 
-func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest int, activeDependency bool, focus ExplorationFocus, signals IntentDispatchSignals) (*IntentScheduleExplanation, int) {
+func scoreIntentRouteA(n *Node, now time.Time, route string, count, largest int, activeDependency bool) *IntentScheduleExplanation {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
 	activeSince := intentActiveSince(n)
-	age := now.Sub(activeSince).Minutes()
-	if activeSince.IsZero() || age < 0 {
-		age = 0
-	}
-	// Bounded aging caps at +40 so old peripheral intents never outscore
-	// Goal/GoalGap/Focus/Breakthrough branches in the same tier, while still
-	// breaking equal-value ties gracefully.
-	aging := age * 1.5
-	if aging > 40 {
-		aging = 40
+	waitSec := int64(0)
+	if !activeSince.IsZero() && now.After(activeSince) {
+		waitSec = int64(now.Sub(activeSince).Seconds())
 	}
 	c := ScheduleComponents{
 		Priority: float64(n.Priority) * 100,
-		Aging:    aging,
-	}
-	assetIDs := payloadAssetIDs(p)
-	if signals.GoalOpen[n.ID] {
-		// Soft goal-relevance signal: enough to break same-tier ties, deliberately
-		// smaller than focus/momentum so it cannot override a real deep chain.
-		c.Goal = 40
-	}
-	if signals.GoalStale[n.ID] {
-		c.Goal += 40
-	}
-	if signals.GoalDemand[n.ID] {
-		// A starving goal with an actionable candidate earns +1 tier (+100) so
-		// stale side branches cannot starve active objectives.
-		c.GoalGap = 100
-	}
-	if signals.HighImpactPeripheral[n.ID] {
-		// Soft same-tier alignment gravity: equal-priority privilege/RCE/upload/
-		// auth-bypass branches run ahead of generic horizontal IDOR/low-impact
-		// probes, while an explicit +1 Planner priority bump (+100) still wins.
-		c.GoalAlignment = -50
-	}
-	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] {
-		// Silent drift without goal_id or goal_unlinked_reason loses one tier
-		// while a starving goal has actionable work waiting.
-		c.GoalTier = -1
-	}
-	if focus.HasTargets() {
-		if focus.Matches(route, assetIDs) {
-			if focus.Mode == ExploreModeDeepen {
-				c.Focus = 120
-			} else {
-				c.Focus = 40
-			}
-		} else if focus.Mode == ExploreModeDeepen {
-			c.Focus = -40
-		}
-	}
-	c.YieldMomentum = signals.AncestryBonus[n.ID] + signals.RouteMomentum[route]
-	// While a goal is starving, halve (not zero) the lineage/momentum pull of
-	// drifted unlinked branches: genuine side discoveries keep their upside but
-	// stop outbidding work that serves an open goal.
-	if signals.ActionableGoalGap && signals.DriftedUnlinked[n.ID] && c.YieldMomentum > 0 {
-		c.YieldMomentum *= 0.5
-	}
-	running := signals.RunningByRoute[route]
-	if running > 0 {
-		c.Congestion = -float64(running) * 25
-	}
-	// Only spread unexplored equal routes in pure explore mode; never penalize
-	// depth on a focused or high-momentum chain.
-	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && c.YieldMomentum <= 0 {
-		c.Route = float64(largest-count) * 4
 	}
 	if activeDependency {
 		c.Dependency = -100
@@ -541,48 +216,18 @@ func scoreIntentWithSignals(n *Node, now time.Time, route string, count, largest
 	if resume, _ := p["resume_after_restart"].(bool); resume {
 		c.Restart = 100000
 	}
-	if attempts, ok := p["attempts"].(float64); ok {
-		c.Retries = -attempts * 12
-	}
-	totalScore := c.Priority + c.Focus + c.Goal + c.GoalGap + c.GoalAlignment + c.YieldMomentum + c.Dependency + c.Restart + c.Congestion + c.Route + c.Aging + c.Retries
-	// Keep congestion strictly as a gentle same-tier score signal (c.Congestion = -25*running)
-	// without dropping an entire priority tier when the model intentionally parallels work.
-	fairPromotion := 0.0
-	if focus.Mode != ExploreModeDeepen && c.Focus == 0 && n.Priority >= 4 && signals.RouteMomentum[route] >= 0 && age >= 30 && !signals.ActionableGoalGap {
-		fairPromotion = 100
-	}
-	// Quantize structural value into 100-pt tiers: explicit Priority stays the
-	// anchor, while matching deepen Focus (+100 tier), starving GoalGap (+100),
-	// and silent-drift GoalTier (-100) provide balanced +1/-1 tier gravity.
-	// Non-matching deepen Focus (-40) stays strictly within-tier so math.Floor
-	// never drops a non-focused intent an extra tier (ensuring an explicit +2
-	// priority jump from Planner, e.g. P7 non-focused vs P5 focused, always wins
-	// on tier: 7 > 6).
-	focusTier := 0.0
-	if focus.Mode == ExploreModeDeepen && c.Focus > 0 {
-		focusTier = 100
-	}
-	tier := int(math.Floor((c.Priority + focusTier + c.GoalGap + c.Dependency + c.Restart + fairPromotion + float64(c.GoalTier)*100) / 100.0))
-
-	fair := frontierOverdue(n, now)
-	reason := "score_then_id"
-	switch {
-	case fair:
-		reason = "same_tier_fair_wait"
-	case c.GoalGap > 0:
-		reason = "goal_gap"
-	case c.Focus > 0:
-		reason = "focus_deepen"
-	case c.Goal > 0:
-		reason = "goal_linked"
-	case c.YieldMomentum > 0:
-		reason = "yield_momentum"
+	totalScore := c.Priority + c.Dependency + c.Restart
+	reason := "priority_then_id"
+	if c.Restart > 0 {
+		reason = "resume_after_restart"
+	} else if c.Dependency < 0 {
+		reason = "advisory_dependency"
 	}
 	return &IntentScheduleExplanation{
 		IntentID: n.ID, Summary: payloadSummary(n.Payload), State: n.State, EvaluatedAt: now, Evaluated: true,
 		Claimable: true, Score: totalScore, Components: c, Route: route,
-		RouteCount: count, LargestRouteCount: largest, WaitingSeconds: int64(age * 60), FairWait: fair, SelectionReason: reason,
-	}, tier
+		RouteCount: count, LargestRouteCount: largest, WaitingSeconds: waitSec, SelectionReason: reason,
+	}
 }
 
 func payloadSummary(raw json.RawMessage) string {

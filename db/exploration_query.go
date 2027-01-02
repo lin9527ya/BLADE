@@ -10,12 +10,12 @@ import (
 	"strings"
 )
 
-const nodeCols = `id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''), COALESCE(blocked_reason,''), COALESCE(delete_reason,''), COALESCE(semantic_outcome,''), COALESCE(semantic_note,''), created_at, logical_session_id, execution_generation, content_version`
+const nodeCols = `id, kind, payload, priority, state, COALESCE(origin,''), COALESCE(owner,''), COALESCE(blocked_reason,''), COALESCE(delete_reason,''), COALESCE(semantic_outcome,''), COALESCE(semantic_note,''), COALESCE(is_refuted,false), COALESCE(unlock_hint,''), COALESCE(folded_summary,''), COALESCE(branch_root_id,0), COALESCE(is_stale,false), COALESCE(stale_reason,''), created_at, logical_session_id, execution_generation, content_version`
 
 func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var payload []byte
-	if err := sc.Scan(&n.ID, &n.Kind, &payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason, &n.SemanticOutcome, &n.SemanticNote, &n.CreatedAt, &n.LogicalSessionID, &n.ExecutionGeneration, &n.ContentVersion); err != nil {
+	if err := sc.Scan(&n.ID, &n.Kind, &payload, &n.Priority, &n.State, &n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason, &n.SemanticOutcome, &n.SemanticNote, &n.IsRefuted, &n.UnlockHint, &n.FoldedSummary, &n.BranchRootID, &n.IsStale, &n.StaleReason, &n.CreatedAt, &n.LogicalSessionID, &n.ExecutionGeneration, &n.ContentVersion); err != nil {
 		return nil, err
 	}
 	n.Payload = json.RawMessage(payload)

@@ -21,19 +21,6 @@ func TestCapabilityBottleneckDoesNotSuppressIdleWorkerFanOut(t *testing.T) {
 	if _, hasRec := mapv["recommendation"]; hasRec {
 		t.Fatalf("frontier_budget must not inject prescriptive recommendation, got %+v", mapv["recommendation"])
 	}
-	banner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": mapv})
-	if !strings.Contains(banner, "空闲 Worker=2 / 总=4") || strings.Contains(banner, "本轮 0 新增是允许的") {
-		t.Fatalf("banner must expose concise idle worker state without encouraging idling, got %q", banner)
-	}
-
-	busy := frontierBudgetInfo{
-		Workers: 4, Running: 4, IdleWorkers: 0,
-		GoalGapCount: 1, CapabilityBottleneck: true,
-	}
-	busyBanner := renderFrontierBudgetBanner(map[string]any{"frontier_budget": busy.toMap()})
-	if strings.Contains(busyBanner, "本轮 0 新增是允许的") {
-		t.Fatalf("busy banner must not encourage idling: %q", busyBanner)
-	}
 }
 
 // Under Lean Autonomy Kernel, capability goals do not block or penalize

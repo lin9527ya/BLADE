@@ -41,18 +41,13 @@ func TestPillar3CVEIntentStatsPGParityWithGo(t *testing.T) {
 	}
 }
 
-func TestPillar3BreadthSlotReservationSkipsCooledRoute(t *testing.T) {
+func TestPillar3RouteAPurePriorityNoBreadthOverride(t *testing.T) {
 	n1 := &Node{ID: 1, Priority: 6, Schedule: &IntentScheduleExplanation{Route: "main"}}
 	n2 := &Node{ID: 2, Priority: 6, Schedule: &IntentScheduleExplanation{Route: "cooled"}}
 	n3 := &Node{ID: 3, Priority: 5, Schedule: &IntentScheduleExplanation{Route: "fresh"}}
-	routes := map[int64]string{1: "main", 2: "cooled", 3: "fresh"}
-	signals := IntentDispatchSignals{
-		RunningByRoute: map[string]int{"main": 3},
-		RouteMomentum:  map[string]float64{"cooled": routeMomentumCooled},
-	}
-	ranked := applyBreadthSlotReservation([]*Node{n1, n2, n3}, routes, signals, 4)
-	if ranked[0].ID != 3 {
-		t.Fatalf("expected fresh route (id=3) promoted ahead of cooled route (momentum=%d), got id=%d", routeMomentumCooled, ranked[0].ID)
+	ranked := ApplyTopicAffinity([]*Node{n1, n2, n3}, TopicAffinityHint{Route: "fresh"}, 25)
+	if ranked[0].ID != 1 {
+		t.Fatalf("Route A must preserve priority order without topic/breadth swap, got id=%d", ranked[0].ID)
 	}
 }
 

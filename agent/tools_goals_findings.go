@@ -374,7 +374,7 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 				}
 			}
 			if node.Kind == db.KindFinding {
-				status, severity, ferr := t.ts.FindingTriageByNodeID(node.ID)
+				status, _, ferr := t.ts.FindingTriageByNodeID(node.ID)
 				if ferr != nil {
 					return actool.Errorf("goal_met: 读取漏洞状态失败: " + ferr.Error()), nil
 				}
@@ -387,12 +387,6 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 				}
 				if !db.FindingConfirmedForDisplay(status) {
 					return actool.Errorf(fmt.Sprintf("goal_met: 证据漏洞 #%d 当前状态是 %q：候选/已排除/撤回的漏洞不能证明任务达成", ev, status)), nil
-				}
-				if goalText, gerr := t.ts.TaskGoalText(); gerr == nil && db.GoalRequiresCapabilityEvidence(goalText) {
-					sev := strings.ToLower(strings.TrimSpace(severity))
-					if sev != db.SeverityHigh && sev != db.SeverityCritical {
-						return actool.Errorf(fmt.Sprintf("goal_met: 任务目标要求能力/高危结果，但证据漏洞 #%d 的严重度是 %q：必须用 high/critical confirmed finding 证明", ev, sev)), nil
-					}
 				}
 			}
 			if contradicted, cerr := t.ts.EvidenceContradicted(ev); cerr != nil {
@@ -423,9 +417,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "记录确认的漏洞，用 evidence 提供命令输出、日志等可验证证据。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
 		"vulnclass": str("漏洞类别"), "name": str("漏洞名称"), "severity": str("critical|high|medium|low"), "summary": str("发现摘要"),
 		"intent_id": idp("当前任务的意图 id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响资产 id"},
-		"evidence":         str("证据/PoC 文本。**severity 为 critical/high 时必填**（触发命令/请求 + 关键输出，最好带正常对照）；medium/low 可省略或在其中写清推断依据"),
-		"confidence":       map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "置信度诚实标定（必填）：high=可复现的触发链（有对照请求、可重放）；medium=直接观察到强异常但未构造完整对照/未确证可利用；low=据指纹/版本/现象推断、未直接触发。不要虚标——标不高就用 close_candidate 记存疑。"},
-		"evidence_hint_id": idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
+		"evidence":          str("证据/PoC 文本。**severity 为 critical/high 时必填**（触发命令/请求 + 关键输出，最好带正常对照）；medium/low 可省略或在其中写清推断依据"),
+		"confidence":        map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "置信度诚实标定（必填）：high=可复现的触发链（有对照请求、可重放）；medium=直接观察到强异常但未构造完整对照/未确证可利用；low=据指纹/版本/现象推断、未直接触发。不要虚标——标不高就用 close_candidate 记存疑。"},
+		"is_non_replayable": boolp("可选：true 表示该突破属于一次性/不可重放类（如单次竞态消费、不可逆状态变更）；独立核验器将走确定性证据完整性审计并转交人工确认，不强行重放。"),
+		"evidence_hint_id":  idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
 		"traffic_refs": map[string]any{"type": "array", "description": "可选；HTTP/HTTPS 漏洞先检索并逐条核实请求/响应确实支持漏洞结论，再按复现顺序填写真实 ID。TCP 等非 HTTP 漏洞、未采集或找不到确切记录时省略或传 []，不阻止上报；可在 evidence 说明原因并提供其他可验证证据。不要猜测 ID、按域名/时间推定关联或仅为补包重复探测。用途 baseline 正常对照 / proof 漏洞证明 / verification 补充验证 / supporting 辅助证据。高危/严重漏洞尽量给出【成对证据】：proof（触发漏洞的请求）+ baseline（同接口的正常对照请求）——没有对照时在 note 里说明原因；证据不足的漏洞会在报告里单独列为「待核对」。",
 			"items": obj(map[string]any{"traffic_id": str("traffic_search 返回的真实流量 ID"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("该流量如何支持漏洞结论")}, "traffic_id")},
 	}, "vulnclass", "severity", "summary", "confidence"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -435,6 +430,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			AssetIDs                                                 []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                              []db.TrafficRef   `json:"traffic_refs"`
 			EvidenceHintID                                           json.RawMessage   `json:"evidence_hint_id"`
+			IsNonReplayable                                          bool              `json:"is_non_replayable"`
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
@@ -534,6 +530,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		// Route A: when independent Verifier is wired, stamp verify_status='pending_verify'
+		// and trigger asynchronous 3-stage verification.
+		if recorded.FindingID > 0 && t.onFindingRecorded != nil {
+			_ = t.ts.SetFindingVerifyPending(recorded.FindingID, a.IsNonReplayable)
+			t.onFindingRecorded(recorded.FindingID)
 		}
 		iid := input.IntentID
 		if iid <= 0 {
