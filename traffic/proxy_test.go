@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -126,3 +127,35 @@ func TestProxyRedactionAndUpstreamErrorHook(t *testing.T) {
 type contextError string
 
 func (e contextError) Error() string { return string(e) }
+
+func TestIsLoopbackTargetReq(t *testing.T) {
+	yes := []string{
+		"http://127.0.0.1:18888/login",
+		"http://localhost:8080/",
+		"http://app.localhost:3000/api",
+		"http://[::1]:9000/",
+	}
+	for _, raw := range yes {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !isLoopbackTargetReq(req) {
+			t.Errorf("isLoopbackTargetReq(%q) = false, want true", raw)
+		}
+	}
+	no := []string{
+		"https://example.com/",
+		"http://10.0.0.1:8080/",
+		"http://192.168.1.10/",
+	}
+	for _, raw := range no {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if isLoopbackTargetReq(req) {
+			t.Errorf("isLoopbackTargetReq(%q) = true, want false", raw)
+		}
+	}
+}

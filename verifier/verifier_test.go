@@ -66,3 +66,49 @@ func TestDoReplayHTTPAndHeaders(t *testing.T) {
 		t.Fatalf("tier-0 oracle evaluation failed: %s", reason)
 	}
 }
+
+func TestBuildHTTPClientBypassesExternalProxyForLoopback(t *testing.T) {
+	proxyHits := 0
+	badProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		w.Header().Set("Proxy-Connection", "keep-alive")
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer badProxy.Close()
+
+	localTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("LOCAL_OK"))
+	}))
+	defer localTarget.Close()
+
+	eng := New(Options{
+		ProxySnapshot: func(int64) (string, string) {
+			return badProxy.URL, ""
+		},
+	})
+
+	// Loopback target must bypass external egress proxy and succeed directly.
+	rep, err := eng.doReplayHTTP(context.Background(), 1, 0, nil, "GET", localTarget.URL+"/login", nil, "", false)
+	if err != nil {
+		t.Fatalf("doReplayHTTP loopback failed: %v", err)
+	}
+	if rep.Status != 200 || string(rep.Body) != "LOCAL_OK" {
+		t.Fatalf("expected 200 LOCAL_OK directly, got status=%d body=%q", rep.Status, string(rep.Body))
+	}
+	if proxyHits != 0 {
+		t.Fatalf("expected 0 hits to external proxy for loopback target, got %d", proxyHits)
+	}
+
+	// Non-loopback target must still route through the external egress proxy.
+	repExt, err := eng.doReplayHTTP(context.Background(), 1, 0, nil, "GET", "http://example.com/", nil, "", false)
+	if err != nil {
+		t.Fatalf("doReplayHTTP external failed: %v", err)
+	}
+	if proxyHits != 1 || repExt.Status != http.StatusBadGateway {
+		t.Fatalf("expected external host to hit proxy (hits=%d status=%d)", proxyHits, repExt.Status)
+	}
+	if !isProxyOrGatewayFailure(repExt) {
+		t.Fatalf("expected empty 502 with Proxy-Connection to be classified as proxy/gateway failure")
+	}
+}

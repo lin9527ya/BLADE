@@ -30,7 +30,7 @@ func TestProxyEnvSetsAllProxyForSocks5(t *testing.T) {
 		}
 		return false
 	}
-	for _, want := range []string{"HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=", "all_proxy="} {
+	for _, want := range []string{"HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=", "all_proxy=", "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1"} {
 		if !has(want) {
 			t.Errorf("proxyEnv missing %s: %v", want, env)
 		}
@@ -54,6 +54,9 @@ func TestProxyEnvInjectsCAWhenRecording(t *testing.T) {
 		if !has(want) {
 			t.Errorf("proxyEnv with CA missing %s: %v", want, env)
 		}
+	}
+	if has("NO_PROXY=") || has("no_proxy=") {
+		t.Errorf("proxyEnv with local MITM CA must not set NO_PROXY so loopback traffic is captured: %v", env)
 	}
 }
 
@@ -99,6 +102,17 @@ func TestToolSetDynamicEgressProxyFuncAndFailureHook(t *testing.T) {
 	res2 := ts.doHTTP(context.Background(), httpArgs{Method: "GET", URL: "http://example.com"}, nil)
 	if res2.Err != nil || res2.Status != 200 || proxyHits != 1 {
 		t.Fatalf("expected dynamic proxy switch, err=%v status=%d hits=%d", res2.Err, res2.Status, proxyHits)
+	}
+
+	// Loopback targets must bypass external egress proxy (no MITM CA) instead of 502ing.
+	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("local-direct"))
+	}))
+	defer localSrv.Close()
+	active = "http://127.0.0.1:1"
+	res3 := ts.doHTTP(context.Background(), httpArgs{Method: "GET", URL: localSrv.URL}, nil)
+	if res3.Err != nil || res3.Status != 200 {
+		t.Fatalf("expected loopback target to bypass dead external proxy, err=%v status=%d", res3.Err, res3.Status)
 	}
 }
 

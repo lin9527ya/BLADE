@@ -490,6 +490,13 @@ func proxyEnv(proxyAddr, caCert string) []string {
 			"GIT_SSL_CAINFO="+caCert,
 			"NODE_EXTRA_CA_CERTS="+caCert,
 		)
+	} else {
+		// External egress proxy without local MITM recording: bypass loopback so
+		// local targets (127.0.0.1 / localhost / ::1) do not 502 through a remote node.
+		env = append(env,
+			"NO_PROXY=127.0.0.1,localhost,::1",
+			"no_proxy=127.0.0.1,localhost,::1",
+		)
 	}
 	return env
 }

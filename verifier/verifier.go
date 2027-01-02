@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -276,13 +277,22 @@ func (e *Engine) replayBoundTraffic(ctx context.Context, taskID, expID int64, ja
 
 func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *db.DBFinding, taskID, expID int64, jar http.CookieJar, oracles map[string]GoalOracle, ft *db.FindingTraffic, preReplays []freshReplay) (*VerifyResult, error) {
 	var (
-		mu               sync.Mutex
-		freshList        = append([]freshReplay(nil), preReplays...)
-		verdictCommitted bool
-		verdictProven    bool
-		verdictReason    string
-		verdictUnlock    string
+		mu                sync.Mutex
+		freshList         = append([]freshReplay(nil), preReplays...)
+		appReachableCount int
+		proxyFailCount    int
+		verdictCommitted  bool
+		verdictStatus     string
+		verdictReason     string
+		verdictUnlock     string
 	)
+	for i := range preReplays {
+		if isProxyOrGatewayFailure(&preReplays[i]) {
+			proxyFailCount++
+		} else {
+			appReachableCount++
+		}
+	}
 
 	httpTool := actool.Build(actool.Spec{
 		Name:        "verify_http",
@@ -320,13 +330,26 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 			if a.Concurrency <= 1 {
 				rep, err := e.doReplayHTTP(rctx, taskID, expID, jar, a.Method, a.URL, a.Headers, a.Body, a.NoRedirect)
 				if err != nil {
-					return actool.Errorf(fmt.Sprintf("HTTP 重放失败: %v", err)), nil
+					mu.Lock()
+					proxyFailCount++
+					mu.Unlock()
+					return actool.Errorf(fmt.Sprintf("HTTP 重放失败: %v（请求未触达目标应用；若持续不可达请提交 verdict=\"inconclusive\"，严禁据此证伪漏洞）", err)), nil
 				}
+				proxyFail := isProxyOrGatewayFailure(rep)
 				mu.Lock()
 				freshList = append(freshList, *rep)
 				idx := len(freshList)
+				if proxyFail {
+					proxyFailCount++
+				} else {
+					appReachableCount++
+				}
 				mu.Unlock()
-				return actool.Text(fmt.Sprintf("fresh_replay#%d: %s", idx, rep.SummaryLog)), nil
+				out := fmt.Sprintf("fresh_replay#%d: %s", idx, rep.SummaryLog)
+				if proxyFail {
+					out += "\n[WARN: 检测到代理/网关故障（如 502/503/504 空响应或 407），本次请求未触达目标应用；严禁据此将漏洞判为 refuted（证伪），若目标/代理持续不可达请提交 verdict=\"inconclusive\"]"
+				}
+				return actool.Text(out), nil
 			}
 			n := a.Concurrency
 			if n > 20 {
@@ -350,44 +373,65 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 			fmt.Fprintf(&summary, "concurrent_replay(n=%d) %s %s:\n", n, strings.ToUpper(a.Method), a.URL)
 			statusCounts := map[int]int{}
 			errCount := 0
+			batchProxyFails := 0
+			batchAppReachable := 0
 			var firstSample string
 			for i := 0; i < n; i++ {
 				if errs[i] != nil {
 					errCount++
+					batchProxyFails++
 					continue
 				}
 				if reps[i] != nil {
 					statusCounts[reps[i].Status]++
+					pf := isProxyOrGatewayFailure(reps[i])
 					mu.Lock()
 					freshList = append(freshList, *reps[i])
+					if pf {
+						proxyFailCount++
+						batchProxyFails++
+					} else {
+						appReachableCount++
+						batchAppReachable++
+					}
 					mu.Unlock()
 					if firstSample == "" {
 						firstSample = reps[i].SummaryLog
 					}
 				}
 			}
+			if errCount > 0 {
+				mu.Lock()
+				proxyFailCount += errCount
+				mu.Unlock()
+			}
 			fmt.Fprintf(&summary, "status_counts=%v errors=%d\nfirst_sample: %s", statusCounts, errCount, firstSample)
+			if batchAppReachable == 0 && batchProxyFails > 0 {
+				summary.WriteString("\n[WARN: 本批并发请求全部命中代理/网关故障或网络错误，未触达目标应用；严禁据此将漏洞判为 refuted，请提交 verdict=\"inconclusive\"]")
+			}
 			return actool.Text(summary.String()), nil
 		},
 	})
 
 	commitTool := actool.Build(actool.Spec{
 		Name:        "commit_verdict",
-		Description: "提交独立双盲终审裁决。无论通过(proven=true)还是驳回(proven=false)都必须调用本工具并写明非空 reason；严禁仅靠纯文本结束。",
+		Description: "提交独立双盲终审裁决。支持三态 verdict：proven（新鲜复现确证漏洞）、refuted（目标应用正常响应但证实漏洞不存在/误报）、inconclusive（代理/网关 502/503/504 或网络不可达，未能触达目标应用，转交人工确认而不证伪）。结束前必须调用本工具并写明非空 reason。",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"proven":      map[string]any{"type": "boolean", "description": "true=新鲜验证确证漏洞存在；false=经独立验证未复现或证据不成立"},
-				"reason":      map[string]any{"type": "string", "description": "必填：具体响应状态码、关键回显或未触发依据"},
-				"unlock_hint": map[string]any{"type": "string", "description": "可选：若 proven=false，指出未来什么前置条件变化可重新解锁该方向"},
+				"verdict":     map[string]any{"type": "string", "enum": []string{"proven", "refuted", "inconclusive"}, "description": "推荐必填三态结论：proven=确证漏洞；refuted=应用正常响应下证伪；inconclusive=代理/网关/网络不可达未能触达应用，不得证伪"},
+				"proven":      map[string]any{"type": "boolean", "description": "兼容字段：true 对应 proven，false 对应 refuted（当 verdict=inconclusive 时忽略）"},
+				"reason":      map[string]any{"type": "string", "description": "必填：具体响应状态码、关键回显或未触发/不可达依据"},
+				"unlock_hint": map[string]any{"type": "string", "description": "可选：若 verdict=refuted/inconclusive，指出未来什么前置条件变化可重新解锁该方向"},
 			},
-			"required": []string{"proven", "reason"},
+			"required": []string{"reason"},
 		},
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
 		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
+				Verdict    string `json:"verdict"`
 				Proven     bool   `json:"proven"`
 				Reason     string `json:"reason"`
 				UnlockHint string `json:"unlock_hint"`
@@ -399,18 +443,48 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 			if reason == "" {
 				return actool.Errorf("reason 不能为空，请写明具体核验依据与观察到的响应"), nil
 			}
+			v := strings.ToLower(strings.TrimSpace(a.Verdict))
+			if v == "" {
+				if a.Proven {
+					v = "proven"
+				} else {
+					v = "refuted"
+				}
+			}
 			mu.Lock()
 			hasFresh := len(freshList) > 0
-			if a.Proven && !hasFresh {
+			reachable := appReachableCount
+			pFails := proxyFailCount
+			switch v {
+			case "proven":
+				if !hasFresh || reachable == 0 {
+					mu.Unlock()
+					return actool.Errorf("proven 必须先通过 verify_http 产生至少一条有效的应用层新鲜独立观测，不能仅凭 Worker 文本或代理报错通过"), nil
+				}
+				verdictStatus = db.VerifyStatusProven
+			case "inconclusive", "needs_human_confirm":
+				verdictStatus = db.VerifyStatusNeedsHumanConfirm
+			case "refuted":
+				if reachable == 0 && pFails > 0 {
+					// Physical anti-false-refutation guard: never refute a finding when
+					// every single probe hit proxy/gateway/network failures and never
+					// reached the target application.
+					verdictStatus = db.VerifyStatusNeedsHumanConfirm
+					if !strings.HasPrefix(reason, "[环境/代理不可达，未证伪]") {
+						reason = "[环境/代理不可达，未证伪] " + reason
+					}
+				} else {
+					verdictStatus = db.VerifyStatusRefuted
+				}
+			default:
 				mu.Unlock()
-				return actool.Errorf("proven=true 必须先通过 verify_http 产生至少一条新鲜独立观测，不能仅凭 Worker 文本通过"), nil
+				return actool.Errorf("verdict 必须为 proven、refuted 或 inconclusive"), nil
 			}
 			verdictCommitted = true
-			verdictProven = a.Proven
 			verdictReason = reason
 			verdictUnlock = strings.TrimSpace(a.UnlockHint)
 			mu.Unlock()
-			return actool.Text("verdict committed"), nil
+			return actool.Text("verdict committed: " + verdictStatus), nil
 		},
 	})
 
@@ -478,7 +552,7 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 			fmt.Fprintf(&prompt, "- fresh_replay#%d: %s\n", i+1, rep.SummaryLog)
 		}
 	}
-	prompt.WriteString("\n【裁决要求】\n1. 若上方已有新鲜重放且直接证实漏洞机制，可直接调用 commit_verdict(proven=true, reason=...)。\n2. 否则用 verify_http 做最小必要的新鲜独立复现（多步/认证/边界对照）。若接口返回未登录跳转（302 /login 或 401）且上方任务背景提供了测试凭据，先通过 verify_http 登录获取会话 Cookie 后再复现，严禁因未登录拦截直接驳回。\n3. 无论通过还是驳回，结束前必须调用 commit_verdict(proven=true|false, reason=\"...\")。")
+	prompt.WriteString("\n【裁决要求】\n1. 若上方已有新鲜重放且直接证实漏洞机制，可直接调用 commit_verdict(verdict=\"proven\", proven=true, reason=...)。\n2. 否则用 verify_http 做最小必要的新鲜独立复现（多步/认证/边界对照）。若接口返回未登录跳转（302 /login 或 401）且上方任务背景提供了测试凭据，先通过 verify_http 登录获取会话 Cookie 后再复现，严禁因未登录拦截直接驳回。\n3. 若所有请求均遇到代理/网关故障（如 502/503/504 空响应、407 或网络错误），说明根本未触达目标应用，应立即停止无效重试并调用 commit_verdict(verdict=\"inconclusive\", reason=...) 转交人工确认，严禁将环境/代理不可达误判为 refuted（证伪）。\n4. 仅当目标应用本身正常响应且独立复现证实漏洞不成立时，才调用 commit_verdict(verdict=\"refuted\", proven=false, reason=...)。")
 
 	vctx := llmpool.WithMinTier(ctx, llmpool.TierVerify)
 	vctx = llmrec.WithTaskID(vctx, strconv.FormatInt(taskID, 10))
@@ -501,7 +575,7 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 		PromptCacheKey:          sid,
 		MaxTurns:                20,
 		Settlement: &harness.Settlement{
-			Prompt:        "验收轮次即将结束，请立即停止额外请求，基于当前已获得的新鲜观测调用 commit_verdict(proven=true|false, reason=...) 提交最终结论。",
+			Prompt:        "验收轮次即将结束，请立即停止额外请求，基于当前已获得的新鲜观测调用 commit_verdict(verdict=\"proven\"|\"refuted\"|\"inconclusive\", reason=...) 提交最终结论（若因代理/网关 502/503/504 或网络故障未能触达应用，必须提交 verdict=\"inconclusive\" 而非 refuted）。",
 			MaxTurns:      2,
 			DisabledTools: []string{"verify_http"},
 		},
@@ -516,7 +590,7 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 	}
 	mu.Lock()
 	committed := verdictCommitted
-	proven := verdictProven
+	status := verdictStatus
 	reason := verdictReason
 	unlock := verdictUnlock
 	var lastSHA, lastPreview string
@@ -530,8 +604,11 @@ func (e *Engine) runTier1Blind(ctx context.Context, prov llm.Provider, finding *
 	if !committed {
 		return nil, fmt.Errorf("%w: tier-1 verifier finished without calling commit_verdict", ErrRetryableVerify)
 	}
-	if proven {
+	if status == db.VerifyStatusProven {
 		return e.finalize(ctx, finding, db.VerifyStatusProven, db.VerifiedByTier1, reason, "", lastSHA, lastPreview)
+	}
+	if status == db.VerifyStatusNeedsHumanConfirm {
+		return e.finalize(ctx, finding, db.VerifyStatusNeedsHumanConfirm, db.VerifiedByTier1, reason, unlock, "", "")
 	}
 	return e.finalize(ctx, finding, db.VerifyStatusRefuted, db.VerifiedByTier1, reason, unlock, "", "")
 }
@@ -675,8 +752,26 @@ func (e *Engine) buildHTTPClient(taskID int64, jar http.CookieJar, noRedirect bo
 	}
 	tr.TLSClientConfig = tlsCfg
 	if proxyAddr = strings.TrimSpace(proxyAddr); proxyAddr != "" {
-		if u, err := url.Parse(proxyAddr); err == nil {
-			tr.Proxy = http.ProxyURL(u)
+		raw := proxyAddr
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		if u, err := traffic.TransportProxyURL(raw); err == nil {
+			if caPath != "" {
+				// Local MITM recording proxy: keep routing loopback through it so traffic is
+				// captured (traffic.Traffic itself dials loopback targets directly without
+				// forwarding them to an upstream remote egress proxy).
+				tr.Proxy = http.ProxyURL(u)
+			} else {
+				// External egress proxy (e.g. Clash/VPN node): never route loopback targets
+				// (127.0.0.1 / localhost / ::1) to a remote exit node, which causes 502 Bad Gateway.
+				tr.Proxy = func(req *http.Request) (*url.URL, error) {
+					if req != nil && req.URL != nil && isLoopbackHost(req.URL.Hostname()) {
+						return nil, nil
+					}
+					return u, nil
+				}
+			}
 		}
 	}
 	client := &http.Client{
@@ -690,6 +785,39 @@ func (e *Engine) buildHTTPClient(taskID int64, jar http.CookieJar, noRedirect bo
 		}
 	}
 	return client
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func isProxyOrGatewayFailure(rep *freshReplay) bool {
+	if rep == nil {
+		return true
+	}
+	if rep.Status == http.StatusProxyAuthRequired {
+		return true
+	}
+	if rep.Status == http.StatusBadGateway || rep.Status == http.StatusServiceUnavailable || rep.Status == http.StatusGatewayTimeout {
+		if len(rep.Body) == 0 {
+			return true
+		}
+		if rep.Headers != nil && strings.TrimSpace(rep.Headers.Get("Proxy-Connection")) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func parseRawHTTPHeaders(reqHead string) map[string]string {

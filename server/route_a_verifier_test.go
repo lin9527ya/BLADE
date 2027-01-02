@@ -211,4 +211,61 @@ func TestRouteA_ThreeStageVerifierEndToEnd(t *testing.T) {
 	if _, err := es.ProveGoal(goalID, rec1.NodeID, "human confirmed"); err != nil {
 		t.Fatalf("prove_goal must succeed after human confirmation: %v", err)
 	}
+
+	// Stage 3b: Proxy 502 Bad Gateway guard — even if Tier-1 tries proven=false,
+	// Verifier must convert to needs_human_confirm and NOT refute or write is_refuted fact.
+	badProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Proxy-Connection", "keep-alive")
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer badProxy.Close()
+
+	tier1Proxy502 := &blindVerifierMockProvider{
+		step: func(call int, _ llm.CompletionRequest) llm.Message {
+			if call == 1 {
+				in, _ := json.Marshal(map[string]any{"method": "GET", "url": "http://example.com/login"})
+				return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "p1", Name: "verify_http", Input: in}}}
+			}
+			in, _ := json.Marshal(map[string]any{
+				"proven": false,
+				"reason": "all requests returned 502 Bad Gateway",
+			})
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "p2", Name: "commit_verdict", Input: in}}}
+		},
+	}
+	engProxy := verifier.New(verifier.Options{
+		PG:      pg,
+		WorkDir: workDir,
+		ResolveTier1Prov: func(int64) llm.Provider {
+			return tier1Proxy502
+		},
+		ProxySnapshot: func(int64) (string, string) {
+			return badProxy.URL, ""
+		},
+	})
+	recProxy, err := es.RecordFinding(context.Background(), db.RecordFindingInput{
+		TaskID: task.ID, ExplorationID: task.ExplorationID, IntentID: intentID,
+		VulnClass: "ssti", Name: "Real SSTI during proxy 502", Severity: db.SeverityCritical,
+		Summary: "SSTI on /card/1", Evidence: "curl http://example.com/card/1", Worker: "worker", Confidence: db.ConfidenceHigh,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pg.SetFindingVerifyPending(recProxy.FindingID, false)
+	beforeRefuted, _ := es.ListRefutedForAssets(nil, 50)
+	resProxy, err := engProxy.VerifyFinding(context.Background(), recProxy.FindingID)
+	if err != nil {
+		t.Fatalf("Stage 3b verify failed: %v", err)
+	}
+	if resProxy.VerifyStatus != db.VerifyStatusNeedsHumanConfirm {
+		t.Fatalf("proxy 502 must downgrade to needs_human_confirm instead of refuting, got %+v", resProxy)
+	}
+	fProxy, err := pg.GetFinding(recProxy.FindingID)
+	if err != nil || fProxy.Status == db.FindingRuledOut {
+		t.Fatalf("proxy 502 finding must NOT be marked ruled_out, got %+v err=%v", fProxy, err)
+	}
+	afterRefuted, _ := es.ListRefutedForAssets(nil, 50)
+	if len(afterRefuted) != len(beforeRefuted) {
+		t.Fatalf("proxy 502 must NOT add is_refuted negative fact: before=%d after=%d", len(beforeRefuted), len(afterRefuted))
+	}
 }

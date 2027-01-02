@@ -269,7 +269,12 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		if req != nil && isLoopbackTargetReq(req) {
+			return nil, nil
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
@@ -472,6 +477,31 @@ func isUpstreamProxyError(err error) bool {
 		if strings.Contains(s, m) {
 			return true
 		}
+	}
+	return false
+}
+
+func isLoopbackTargetReq(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	var host string
+	if req.URL != nil {
+		host = strings.TrimSpace(req.URL.Hostname())
+	}
+	if host == "" {
+		host = hostOnly(req.Host)
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
 	}
 	return false
 }

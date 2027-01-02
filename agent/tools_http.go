@@ -439,6 +439,21 @@ func isMetadataOrLoopbackHost(host string) bool {
 	return strings.HasSuffix(h, ".localhost")
 }
 
+func isLoopbackProxyBypassHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
 func isAlwaysBlockedRedirectIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -644,7 +659,18 @@ func newHTTPTransportFor(proxyAddr, caCert string, insecure bool, dialTLS DialTL
 		if strings.EqualFold(u.Scheme, "socks5h") {
 			u.Scheme = "socks5"
 		}
-		tr.Proxy = http.ProxyURL(u)
+		if caCert != "" {
+			tr.Proxy = http.ProxyURL(u)
+		} else {
+			// External egress proxy (no local MITM CA): bypass loopback targets so local
+			// lab services (127.0.0.1 / localhost / ::1) do not 502 via a remote exit node.
+			tr.Proxy = func(req *http.Request) (*url.URL, error) {
+				if req != nil && req.URL != nil && isLoopbackProxyBypassHost(req.URL.Hostname()) {
+					return nil, nil
+				}
+				return u, nil
+			}
+		}
 		proxyHostPort := u.Host
 		if !strings.Contains(proxyHostPort, ":") {
 			if strings.EqualFold(u.Scheme, "https") {
